@@ -92,13 +92,20 @@ impl World {
                 } else {
                     unit_cost * if turret_kill { 0.12 } else { 0.32 }
                 };
-                let base_s = unit_cost * 0.20;
+                let base_s = unit_cost * self.config.world.drone_kill_score_mult;
 
                 let gained_t = (base_t * ring_bonus).round();
                 let gained_e = (base_e * ring_bonus).round();
+                let gained_s = (base_s * ring_bonus).round() as u32;
+                let mut killer_is_hive = false;
                 if let Some(p) = self.players.get_mut(&k) {
-                    p.score += (base_s * ring_bonus).round().max(1.0) as u32;
+                    killer_is_hive = p.is_hive;
+                    p.score += gained_s;
                     p.kills += 1;
+                }
+                if self.metrics_enabled && !killer_is_hive && gained_s > 0 {
+                    let s_idx = if victim_is_hive { 3 } else { 0 };
+                    self.metrics.score_by_source[s_idx] += u64::from(gained_s);
                 }
                 self.grant_trophies(k, gained_t);
                 self.grant_energy(k, gained_e, 1.25);
@@ -253,6 +260,9 @@ impl World {
                     let gs = (total_s * share).round().max(1.0) as u32;
                     if let Some(p) = self.players.get_mut(&pid) {
                         p.score += gs;
+                        if self.metrics_enabled && !p.is_hive {
+                            self.metrics.score_by_source[3] += u64::from(gs);
+                        }
                     }
                     self.grant_trophies(pid, gt);
                     self.grant_energy(pid, ge, 1.25);
@@ -269,6 +279,9 @@ impl World {
                     if let Some(p) = self.players.get_mut(&k) {
                         p.score += gs;
                         p.buildings_destroyed += 1;
+                        if self.metrics_enabled && !p.is_hive {
+                            self.metrics.score_by_source[3] += u64::from(gs);
+                        }
                     }
                     self.grant_trophies(k, gt);
                     self.grant_energy(k, ge, 1.25);
@@ -285,6 +298,9 @@ impl World {
                 if let Some(p) = self.players.get_mut(&k) {
                     p.score += gs;
                     p.buildings_destroyed += 1;
+                    if self.metrics_enabled && !p.is_hive {
+                        self.metrics.score_by_source[3] += u64::from(gs);
+                    }
                 }
                 self.grant_trophies(k, gt);
                 self.grant_energy(k, ge, 1.25);
@@ -350,9 +366,22 @@ impl World {
 
             let gained_t = (base_t * ring_bonus).round();
             let gained_e = (base_e * ring_bonus).round();
+            let gained_s = (base_s * ring_bonus).round().max(1.0) as u32;
+            let mut killer_is_hive = false;
             if let Some(p) = self.players.get_mut(&k) {
-                p.score += (base_s * ring_bonus).round().max(1.0) as u32;
+                killer_is_hive = p.is_hive;
+                p.score += gained_s;
                 p.buildings_destroyed += 1;
+            }
+            if self.metrics_enabled && !killer_is_hive {
+                let s_idx = if is_hive_owner {
+                    3
+                } else if is_hq {
+                    2
+                } else {
+                    1
+                };
+                self.metrics.score_by_source[s_idx] += u64::from(gained_s);
             }
             self.grant_trophies(k, gained_t);
             self.grant_energy(k, gained_e, 1.25);

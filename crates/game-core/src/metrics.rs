@@ -126,4 +126,7 @@ pub struct SimMetrics {
     pub tp_escape_survived: u32,
     pub tp_escape_lv3_attempts: u32,
     pub tp_escape_lv3_survived: u32,
+
+    /// Cumulative score earned by non-hive players: [0]=drones, [1]=modules, [2]=hq, [3]=pve
+    pub score_by_source: [u64; 4],
 }

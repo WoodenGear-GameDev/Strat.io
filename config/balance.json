@@ -14,9 +14,10 @@
     "repair_energy_per_hp": 0.35,
     "teleport_base_cost": 80.0,
     "teleport_module_cost": 25.0,
-    "teleport_dist_factor": 0.22,
+    "teleport_dist_factor": 0.15,
     "teleport_ring_penalty": 0.25,
-    "teleport_charge_sec": 1.8,
+    "teleport_charge_sec": 2.4,
+    "drone_kill_score_mult": 0.04,
     "teleport_patrol_pull_speed": 320.0,
     "teleport_zone_clearance": 40.0,
     "teleport_node_clearance": 50.0,
@@ -67,7 +68,7 @@
         {
           "cost": 0.0,
           "trophy_cost": 190.0,
-          "energy_cap": 1400.0,
+          "energy_cap": 1050.0,
           "hp": 3000,
           "income_per_sec": 8.0,
           "fire_rate": 0.0,
@@ -111,7 +112,7 @@
         },
         {
           "cost": 95.0,
-          "energy_cap": 125.0,
+          "energy_cap": 95.0,
           "hp": 300,
           "income_per_sec": 4.2,
           "fire_rate": 0.0,
@@ -160,16 +161,16 @@
         {
           "cost": 360.0,
           "trophy_cost": 0.0,
-          "hp": 950,
+          "hp": 860,
           "income_per_sec": 0.0,
           "fire_rate": 1.40,
-          "damage": 42.0,
+          "damage": 38.0,
           "range": 305.0,
           "projectile_speed": 700.0,
           "spawn_interval_sec": 0.0,
           "unit_cap_bonus": 0,
-          "shot_cost": 5.0,
-          "splash_radius": 34.0
+          "shot_cost": 7.0,
+          "splash_radius": 30.0
         }
       ],
       "effects": {}
@@ -265,7 +266,7 @@
       "name": "Титан",
       "cost": 85.0,
       "radius": 14.0,
-      "hp": 800.0,
+      "hp": 860.0,
       "damage": 65.0,
       "attack_cooldown_sec": 0.85,
       "speed": 150.0,

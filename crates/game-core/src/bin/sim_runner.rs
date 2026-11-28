@@ -64,6 +64,8 @@ struct AggregatedReport {
     tp_escape_count: u32,
     escape_tp_success_pct: f64,
     escape_tp_lv3_success_pct: f64,
+    #[serde(default)]
+    score_share_by_source_pct: [f64; 4],
 }
 
 fn profile_bot_slots(bots: usize, idx: usize) -> usize {
@@ -208,6 +210,9 @@ fn run_batch(
         agg.tp_escape_survived += m.tp_escape_survived;
         agg.tp_escape_lv3_attempts += m.tp_escape_lv3_attempts;
         agg.tp_escape_lv3_survived += m.tp_escape_lv3_survived;
+        for s in 0..4 {
+            agg.score_by_source[s] += m.score_by_source[s];
+        }
     }
 
     let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
@@ -297,6 +302,15 @@ fn run_batch(
         escape_tp_lv3_success_pct: (f64::from(agg.tp_escape_lv3_survived)
             / f64::from(agg.tp_escape_lv3_attempts.max(1)))
             * 100.0,
+        score_share_by_source_pct: {
+            let sum = agg.score_by_source.iter().sum::<u64>().max(1) as f64;
+            [
+                agg.score_by_source[0] as f64 / sum * 100.0,
+                agg.score_by_source[1] as f64 / sum * 100.0,
+                agg.score_by_source[2] as f64 / sum * 100.0,
+                agg.score_by_source[3] as f64 / sum * 100.0,
+            ]
+        },
     }
 }
 
@@ -380,6 +394,13 @@ fn print_report(r: &AggregatedReport) {
     println!(
         "  teleport: atk={}  esc={}  esc_ok={:.1}%  esc_lv3_ok={:.1}%",
         r.tp_attack_count, r.tp_escape_count, r.escape_tp_success_pct, r.escape_tp_lv3_success_pct
+    );
+    println!(
+        "  score_share_by_source:       drones={:.1}%  modules={:.1}%  hq={:.1}%  pve={:.1}%",
+        r.score_share_by_source_pct[0],
+        r.score_share_by_source_pct[1],
+        r.score_share_by_source_pct[2],
+        r.score_share_by_source_pct[3],
     );
 
     println!("\n[5] Kill Matrix (rows=killer, cols=victim):");
