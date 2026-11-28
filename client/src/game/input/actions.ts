@@ -179,16 +179,24 @@ export function issueSquadOrder(
     }
   }
 
+  const focusId = findEnemyBuildingAt(ctrl, wx, wy, false) ?? 0;
   if (targetSquad === 0) {
-    ctrl.state.pendingNewSquadTarget = { x: wx, y: wy };
+    ctrl.state.pendingNewSquadTarget = {
+      x: wx,
+      y: wy,
+      focusBuildingId: focusId !== 0 ? focusId : undefined,
+    };
     ctrl.state.pendingNewSquadPrevIds = new Set(combat.map((c) => c.squad));
   }
 
-  const focusId = findEnemyBuildingAt(ctrl, wx, wy, false) ?? 0;
   ctrl.state.armyMode = 1;
   ctrl.state.rallyPoint = { x: wx, y: wy };
   if (targetSquad > 0) {
-    ctrl.state.squadOrders.set(targetSquad, { x: wx, y: wy });
+    ctrl.state.squadOrders.set(targetSquad, {
+      x: wx,
+      y: wy,
+      focusBuildingId: focusId !== 0 ? focusId : undefined,
+    });
     ctrl.renderer.resumeFollow();
   }
   if (focusId !== 0 || targetSquad > 0) {
@@ -265,6 +273,8 @@ export function handlePrimaryAction(
     ctrl.state.teleportSelectMode = false;
     ctrl.state.activeSquad = 0;
     ctrl.state.droneFreezeHold = null;
+    ctrl.state.baseMoveTarget = null;
+    ctrl.state.baseFocusBuildingId = null;
     ctrl.state.cameraAnchor = "hq";
     ctrl.callbacks.onUiChange();
     return false;
@@ -281,17 +291,24 @@ export function handlePrimaryAction(
     return false;
   }
 
-  // Base selected (squad 0): click on enemy building focuses turrets + moves Engines;
+  // Base selected (squad 0): click on specific enemy building focuses turrets + moves Engines;
   // click on empty ground moves base (if Engines exist) and clears base focus.
   const enemyBid = findEnemyBuildingAt(ctrl, w.x, w.y, isTouch);
   if (enemyBid !== null) {
+    ctrl.state.baseFocusBuildingId = enemyBid;
+    ctrl.state.baseMoveTarget = null;
     ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, enemyBid));
-    ctrl.callbacks.onToast("Фокус базы установлен");
   } else {
+    const hadFocus = ctrl.state.baseFocusBuildingId !== null;
+    ctrl.state.baseFocusBuildingId = null;
     const hasEngine = Array.from(ctrl.state.buildings.values()).some(
       (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
     );
     if (hasEngine) {
+      ctrl.state.baseMoveTarget = { x: w.x, y: w.y };
+      ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
+    } else if (hadFocus) {
+      ctrl.state.baseMoveTarget = null;
       ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
     }
   }

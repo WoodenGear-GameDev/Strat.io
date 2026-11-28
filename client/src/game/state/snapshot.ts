@@ -174,11 +174,33 @@ export function applySnapshotToState(
       cur.cnt += 1;
       liveSquads.set(u.squad, cur);
     }
-    for (const sid of Array.from(state.squadOrders.keys())) {
+    for (const [sid, ord] of state.squadOrders) {
+      if (ord.focusBuildingId) {
+        const alive =
+          state.buildings.has(ord.focusBuildingId) ||
+          state.attractors.some((a) => a.id === ord.focusBuildingId && a.hp > 0);
+        if (!alive) {
+          ord.focusBuildingId = undefined;
+        }
+      }
       const keepFrozen =
         sid === state.activeSquad && state.cameraAnchor === "drones" && state.lastSquadCentroid !== null;
       if (!liveSquads.has(sid) && sid !== state.reinforceSquad && !keepFrozen) {
         state.squadOrders.delete(sid);
+      }
+    }
+    if (state.baseFocusBuildingId !== null) {
+      const alive =
+        state.buildings.has(state.baseFocusBuildingId) ||
+        state.attractors.some((a) => a.id === state.baseFocusBuildingId && a.hp > 0);
+      if (!alive) {
+        state.baseFocusBuildingId = null;
+      }
+    }
+    if (state.baseMoveTarget !== null) {
+      const ownZ = state.zones.get(state.playerId);
+      if (!ownZ || Math.hypot(ownZ.x - state.baseMoveTarget.x, ownZ.y - state.baseMoveTarget.y) <= 16) {
+        state.baseMoveTarget = null;
       }
     }
     if (state.pendingNewSquadTarget) {

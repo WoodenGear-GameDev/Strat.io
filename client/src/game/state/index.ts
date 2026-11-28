@@ -62,11 +62,13 @@ export class ClientGameState {
   rallyPoint: Point2D = { x: 0, y: 0 };
   activeSquad = 0;
   reinforceSquad = 0;
-  squadOrders = new Map<number, Point2D>();
+  squadOrders = new Map<number, { x: number; y: number; focusBuildingId?: number }>();
   lastSquadCentroid: Point2D | null = null;
   droneFreezeHold: { squad: number; x: number; y: number } | null = null;
-  pendingNewSquadTarget: Point2D | null = null;
+  pendingNewSquadTarget: { x: number; y: number; focusBuildingId?: number } | null = null;
   pendingNewSquadPrevIds: Set<number> | null = null;
+  baseMoveTarget: Point2D | null = null;
+  baseFocusBuildingId: number | null = null;
 
   buildKind: number | null = null;
   actionMode: "upgrade" | "sell" | null = null;
@@ -233,6 +235,10 @@ export class ClientGameState {
     this.squadOrders.clear();
     this.lastSquadCentroid = null;
     this.droneFreezeHold = null;
+    this.pendingNewSquadTarget = null;
+    this.pendingNewSquadPrevIds = null;
+    this.baseMoveTarget = null;
+    this.baseFocusBuildingId = null;
     this.buildKind = null;
     this.actionMode = null;
     this.rallySelectMode = false;

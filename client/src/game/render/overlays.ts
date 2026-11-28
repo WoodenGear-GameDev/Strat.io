@@ -24,8 +24,52 @@ export function drawOverlays(
   zonePositions: Map<number, ZonePosition>,
   visionCircles: VisionCircle[],
 ): void {
-  // Squad target marker & polar trajectory: strictly per-squad, shown ONLY for the currently selected squad
+  // Unified trajectory & building-focus indicator (amber for selected drone squad, blue for base)
   if (state.playerId !== null) {
+    const resolveFocusBuilding = (
+      bid: number | null | undefined,
+    ): { x: number; y: number; r: number } | null => {
+      if (!bid) return null;
+      const b = state.buildings.get(bid);
+      if (b && b.hp > 0) {
+        const z = zonePositions.get(b.ownerId);
+        if (z) {
+          return {
+            x: z.x + b.relX,
+            y: z.y + b.relY,
+            r: getBuildingRadius(state.balance, b.kind),
+          };
+        }
+      }
+      const a = state.attractors.find((att) => att.id === bid && att.hp > 0);
+      if (a) return { x: a.x, y: a.y, r: a.radius };
+      return null;
+    };
+
+    const drawFocusReticle = (x: number, y: number, r: number, stroke: string, fill: string) => {
+      const hr = r + 7;
+      ctx.save();
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(x, y, hr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // 4 crisp target ticks around the focused building
+      const tickIn = hr - 4;
+      const tickOut = hr + 6;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const ang = (Math.PI / 2) * k + Math.PI / 4;
+        ctx.moveTo(x + Math.cos(ang) * tickIn, y + Math.sin(ang) * tickIn);
+        ctx.lineTo(x + Math.cos(ang) * tickOut, y + Math.sin(ang) * tickOut);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
     if (state.activeSquad > 0) {
       const order = state.squadOrders.get(state.activeSquad);
       if (order) {
@@ -42,37 +86,101 @@ export function drawOverlays(
         if (cnt > 0) {
           const cx = sx / cnt;
           const cy = sy / cnt;
+          const focused = resolveFocusBuilding(order.focusBuildingId);
+          const tx = focused ? focused.x : order.x;
+          const ty = focused ? focused.y : order.y;
           ctx.save();
-          ctx.strokeStyle = "rgba(232, 197, 132, 0.72)";
+          ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
           ctx.lineWidth = 1.8;
           ctx.setLineDash([6, 6]);
           ctx.beginPath();
-          tracePolarPath(ctx, cx, cy, order.x, order.y);
+          tracePolarPath(ctx, cx, cy, tx, ty);
           ctx.stroke();
           ctx.setLineDash([]);
-          ctx.beginPath();
-          ctx.arc(order.x, order.y, 9, 0, Math.PI * 2);
-          ctx.stroke();
+          if (!focused) {
+            ctx.beginPath();
+            ctx.arc(tx, ty, 9, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.restore();
+          if (focused) {
+            drawFocusReticle(
+              focused.x,
+              focused.y,
+              focused.r,
+              "rgba(232, 197, 132, 0.95)",
+              "rgba(232, 197, 132, 0.14)",
+            );
+          }
         }
       }
-    } else if (state.pendingNewSquadTarget) {
-      // Base (squad 0) is its own separate squad: show its marker only while dispatching a fresh wave
+    } else {
       const ownZone = zonePositions.get(state.playerId);
-      ctx.save();
-      ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
-      ctx.lineWidth = 1.8;
-      if (ownZone) {
+      // 1. Base (squad 0) pending drone dispatch marker
+      if (state.pendingNewSquadTarget) {
+        const focused = resolveFocusBuilding(state.pendingNewSquadTarget.focusBuildingId);
+        const tx = focused ? focused.x : state.pendingNewSquadTarget.x;
+        const ty = focused ? focused.y : state.pendingNewSquadTarget.y;
+        ctx.save();
+        ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
+        ctx.lineWidth = 1.8;
+        if (ownZone) {
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          tracePolarPath(ctx, ownZone.x, ownZone.y, tx, ty);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (!focused) {
+          ctx.beginPath();
+          ctx.arc(tx, ty, 9, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+        if (focused) {
+          drawFocusReticle(
+            focused.x,
+            focused.y,
+            focused.r,
+            "rgba(232, 197, 132, 0.95)",
+            "rgba(232, 197, 132, 0.14)",
+          );
+        }
+      }
+
+      // 2. Base movement / building-focus indicator (blue)
+      const baseFocus = resolveFocusBuilding(state.baseFocusBuildingId);
+      if (baseFocus && ownZone) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(116, 179, 255, 0.82)";
+        ctx.lineWidth = 2;
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        tracePolarPath(ctx, ownZone.x, ownZone.y, state.pendingNewSquadTarget.x, state.pendingNewSquadTarget.y);
+        tracePolarPath(ctx, ownZone.x, ownZone.y, baseFocus.x, baseFocus.y);
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.restore();
+        drawFocusReticle(
+          baseFocus.x,
+          baseFocus.y,
+          baseFocus.r,
+          "rgba(116, 179, 255, 0.95)",
+          "rgba(116, 179, 255, 0.16)",
+        );
+      } else if (state.baseMoveTarget && ownZone) {
+        ctx.save();
+        ctx.strokeStyle = "rgba(116, 179, 255, 0.80)";
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        tracePolarPath(ctx, ownZone.x, ownZone.y, state.baseMoveTarget.x, state.baseMoveTarget.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(state.baseMoveTarget.x, state.baseMoveTarget.y, 9, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
       }
-      ctx.beginPath();
-      ctx.arc(state.pendingNewSquadTarget.x, state.pendingNewSquadTarget.y, 9, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
     }
   }
 
