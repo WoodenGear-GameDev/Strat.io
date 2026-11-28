@@ -255,10 +255,16 @@ impl World {
                 continue;
             }
             let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-            let cost = (wcfg.teleport_base_cost
+            let fire_mult = if view.under_fire {
+                wcfg.teleport_under_fire_mult.max(1.0)
+            } else {
+                1.0
+            };
+            let cost = ((wcfg.teleport_base_cost
                 + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
                 + dist * wcfg.teleport_dist_factor
                 + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
+                * fire_mult)
                 .round();
             if view.energy < cost {
                 continue;
@@ -529,6 +535,15 @@ impl World {
             }
         }
 
+        let fire_mult = if view.under_fire {
+            wcfg.teleport_under_fire_mult.max(1.0)
+        } else {
+            1.0
+        };
+        let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
+        let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
+        let close_skip_pad = if profile.scout_barrack_only { 90.0 } else { 120.0 };
+
         // Look for a visible enemy base we out-DPS with our turrets
         let mut best: Option<(f32, f32, f32)> = None;
         for &(tid, ex, ey, er, is_hive, is_prot) in &view.visible_zones {
@@ -539,12 +554,12 @@ impl World {
                 .get(&tid)
                 .map(|m| m.turret_power + m.defending_unit_power * 0.7)
                 .unwrap_or(8.0);
-            if view.own_turret_power < enemy_def * 1.15 {
+            if view.own_turret_power < enemy_def * min_ratio {
                 continue;
             }
             let cur_d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
             let ideal_d = view.own_zone.radius + er + wcfg.teleport_zone_clearance + 14.0;
-            if cur_d <= ideal_d + 120.0 {
+            if cur_d <= ideal_d + close_skip_pad {
                 continue; // Already in turret siege range
             }
             let ang = (view.own_zone.y - ey).atan2(view.own_zone.x - ex);
@@ -555,12 +570,13 @@ impl World {
                 continue;
             }
             let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-            let cost = (wcfg.teleport_base_cost
+            let cost = ((wcfg.teleport_base_cost
                 + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
                 + dist * wcfg.teleport_dist_factor
                 + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
+                * fire_mult)
                 .round();
-            if view.energy < cost + view.turret_dps_drain * 7.0 {
+            if view.energy < cost + view.turret_dps_drain * drain_buf_sec {
                 continue;
             }
             let ratio = (view.own_turret_power / enemy_def.max(1.0)).min(2.5) / 2.5;

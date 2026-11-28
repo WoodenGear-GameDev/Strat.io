@@ -25,9 +25,15 @@ impl EnergyBudget {
             0.0
         };
 
-        let escape_tp_cost_est = (wcfg.teleport_base_cost
+        let fire_mult = if view.under_fire {
+            wcfg.teleport_under_fire_mult.max(1.0)
+        } else {
+            1.0
+        };
+        let escape_tp_cost_est = ((wcfg.teleport_base_cost
             + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
             + 380.0 * wcfg.teleport_dist_factor)
+            * fire_mult)
             .round();
         let escape_reserve = if profile.w_escape_tp >= 1.0 && view.hq_lvl >= 2 {
             (escape_tp_cost_est * 0.85).min(view.energy_cap * 0.45)

@@ -229,16 +229,23 @@ impl World {
             .sum();
         let dist = (target_x - zone.x).hypot(target_y - zone.y);
         let ring_pen = self.config.world.teleport_ring_penalty;
-        let cost = (self.config.world.teleport_base_cost
+        let base_cost = self.config.world.teleport_base_cost
             + (combat_level_sum as f32) * self.config.world.teleport_module_cost
             + dist * self.config.world.teleport_dist_factor
-            + (target_r - r_eq).abs() * ring_pen)
-            .round();
+            + (target_r - r_eq).abs() * ring_pen;
+        let under_fire_window = self.config.world.teleport_under_fire_window_sec;
+        let under_fire_mult = self.config.world.teleport_under_fire_mult.max(1.0);
         let charge_sec = self.config.world.teleport_charge_sec.max(0.05);
 
         let Some(player) = self.players.get_mut(&player_id) else {
             return Some(1);
         };
+        let mult = if player.is_under_fire(under_fire_window) {
+            under_fire_mult
+        } else {
+            1.0
+        };
+        let cost = (base_cost * mult).round();
         if player.energy < cost {
             return Some(2);
         }

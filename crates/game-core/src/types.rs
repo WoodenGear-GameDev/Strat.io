@@ -95,6 +95,10 @@ impl PlayerState {
     pub fn is_in_combat(&self) -> bool {
         (self.survival_sec - self.last_damaged_sec) < 6.0
     }
+
+    pub fn is_under_fire(&self, window_sec: f32) -> bool {
+        (self.survival_sec - self.last_damaged_sec) < window_sec
+    }
 }
 
 #[derive(Debug, Clone)]
