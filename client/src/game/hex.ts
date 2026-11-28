@@ -161,14 +161,12 @@ export function findLocalRhombusVerts(
 
 export function coreHexRadius(level: number): number {
   if (level <= 1) return 1;
-  if (level === 2) return 2;
-  return 3;
+  return 2;
 }
 
 export function hqZoneRadius(level: number): number {
   if (level <= 1) return DEFAULT_BALANCE.world.zone_base_radius;
-  if (level === 2) return 145;
-  return 200;
+  return 145;
 }
 
 export function beaconExtRadius(_level: number): number {

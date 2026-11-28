@@ -231,12 +231,16 @@ impl World {
 
         // Track top-3 leaderboard ticks & survival/combat ticks per profile
         let mut ranked: Vec<(PlayerId, u32, usize)> = Vec::with_capacity(self.players.len());
+        let mut lv3_bases: u64 = 0;
         for p in self.players.values_mut() {
             if !p.is_bot || p.is_hive {
                 continue;
             }
             let idx = usize::from(p.bot_archetype).min(crate::metrics::NUM_BOT_PROFILES - 1);
             self.metrics.profile_alive_ticks[idx] += 1;
+            if p.hq_level >= 3 {
+                lv3_bases += 1;
+            }
             if p.is_in_combat() {
                 self.metrics.profile_combat_ticks[idx] += 1;
             }
@@ -258,6 +262,42 @@ impl World {
         for &(_, score, idx) in ranked.iter().take(3) {
             if score > 0 {
                 self.metrics.profile_top3_ticks[idx] += 1;
+            }
+        }
+
+        // Track live Lv3 bases & their Nodes, plus alive PvP drones per ring
+        self.metrics.lv3_base_ticks += lv3_bases;
+        if lv3_bases > 0 {
+            let mut lv3_nodes: u64 = 0;
+            for b in &self.buildings {
+                if b.kind == 5
+                    && b.hp > 0
+                    && self
+                        .players
+                        .get(&b.owner_id)
+                        .is_some_and(|p| p.is_bot && !p.is_hive && p.hq_level >= 3)
+                {
+                    lv3_nodes += 1;
+                }
+            }
+            self.metrics.lv3_nodes_sum_ticks += lv3_nodes;
+        }
+        let ring1_r = self.config.world.ring1_radius;
+        let ring2_r = self.config.world.ring2_radius;
+        for u in &self.units {
+            if u.hp == 0 {
+                continue;
+            }
+            if self
+                .players
+                .get(&u.owner_id)
+                .is_some_and(|p| !p.is_hive)
+            {
+                let r_idx =
+                    usize::from(Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r))
+                        .saturating_sub(1)
+                        .min(2);
+                self.metrics.drones_alive_ring_ticks[r_idx] += 1;
             }
         }
     }

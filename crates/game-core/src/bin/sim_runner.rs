@@ -6,21 +6,27 @@ use std::time::Instant;
 use game_core::config::BalanceConfig;
 use game_core::metrics::{BotProfileId, SimMetrics, NUM_BOT_PROFILES};
 use game_core::world::World;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ProfileSummary {
-    profile: &'static str,
-    ru: &'static str,
+    profile: String,
+    ru: String,
+    #[serde(default)]
+    bot_slots: usize,
     top3_share_pct: f64,
+    #[serde(default)]
+    top3_per_slot_pct: f64,
     combat_uptime_pct: f64,
     median_score: u32,
     kills: u32,
     deaths: u32,
+    #[serde(default)]
+    lives_count: u32,
     kd: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct AggregatedReport {
     balance_path: String,
     seeds: usize,
@@ -41,7 +47,15 @@ struct AggregatedReport {
     turret_starvation_pct: f64,
     cross_ring_kills: u32,
     pressure_field_drone_deaths: u32,
+    #[serde(default)]
+    pressure_field_deaths_by_src: [u32; 3],
+    #[serde(default)]
+    pressure_field_deaths_by_profile: [u32; 2],
     hive_intercept_kills: u32,
+    #[serde(default)]
+    avg_drones_alive_ring: [f64; 3],
+    #[serde(default)]
+    avg_nodes_per_lv3_base: f64,
     bfs_cascade_loss_pct: f64,
     repair_uses: u32,
     repair_save_rate_pct: f64,
@@ -50,6 +64,12 @@ struct AggregatedReport {
     tp_escape_count: u32,
     escape_tp_success_pct: f64,
     escape_tp_lv3_success_pct: f64,
+}
+
+fn profile_bot_slots(bots: usize, idx: usize) -> usize {
+    let base = bots / NUM_BOT_PROFILES;
+    let rem = bots % NUM_BOT_PROFILES;
+    base + usize::from(idx < rem)
 }
 
 fn percentile_f32(vals: &mut [f32], pct: f32) -> f32 {
@@ -150,6 +170,7 @@ fn run_batch(
             agg.profile_combat_ticks[i] += m.profile_combat_ticks[i];
             agg.profile_deaths[i] += m.profile_deaths[i];
             agg.profile_kills[i] += m.profile_kills[i];
+            agg.profile_spawns[i] += m.profile_spawns[i];
             agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
             for j in 0..NUM_BOT_PROFILES {
                 agg.kill_matrix[i][j] += m.kill_matrix[i][j];
@@ -163,7 +184,14 @@ fn run_batch(
             agg.pvp_hq_kills_by_ring[r] += m.pvp_hq_kills_by_ring[r];
             agg.pvp_unit_kills_by_ring[r] += m.pvp_unit_kills_by_ring[r];
             agg.hq_death_causes[r] += m.hq_death_causes[r];
+            agg.pressure_field_deaths_by_src[r] += m.pressure_field_deaths_by_src[r];
+            agg.drones_alive_ring_ticks[r] += m.drones_alive_ring_ticks[r];
         }
+        for p in 0..2 {
+            agg.pressure_field_deaths_by_profile[p] += m.pressure_field_deaths_by_profile[p];
+        }
+        agg.lv3_base_ticks += m.lv3_base_ticks;
+        agg.lv3_nodes_sum_ticks += m.lv3_nodes_sum_ticks;
         agg.turret_ready_with_target_ticks += m.turret_ready_with_target_ticks;
         agg.turret_starved_ticks += m.turret_starved_ticks;
         agg.cross_ring_kills += m.cross_ring_kills;
@@ -188,19 +216,26 @@ fn run_batch(
         let alive = agg.profile_alive_ticks[i].max(1);
         let k = agg.profile_kills[i];
         let d = agg.profile_deaths[i];
+        let slots = profile_bot_slots(bots, i);
+        let top3_pct = (agg.profile_top3_ticks[i] as f64 / total_top3 as f64) * 100.0;
+        let top3_per_slot = top3_pct / (slots.max(1) as f64);
         profiles.push(ProfileSummary {
-            profile: pid.name(),
-            ru: pid.short_ru(),
-            top3_share_pct: (agg.profile_top3_ticks[i] as f64 / total_top3 as f64) * 100.0,
+            profile: pid.name().to_string(),
+            ru: pid.short_ru().to_string(),
+            bot_slots: slots,
+            top3_share_pct: top3_pct,
+            top3_per_slot_pct: top3_per_slot,
             combat_uptime_pct: (agg.profile_combat_ticks[i] as f64 / alive as f64) * 100.0,
             median_score: median_u32(&mut agg.profile_final_scores[i]),
             kills: k,
             deaths: d,
+            lives_count: agg.profile_spawns[i],
             kd: f64::from(k) / f64::from(d.max(1)),
         });
     }
 
     let total_min = (agg.total_sec / 60.0).max(0.001);
+    let total_ticks = agg.ticks.max(1) as f64;
     let total_causes = agg.hq_death_causes.iter().sum::<u32>().max(1) as f64;
 
     AggregatedReport {
@@ -237,7 +272,15 @@ fn run_batch(
             * 100.0,
         cross_ring_kills: agg.cross_ring_kills,
         pressure_field_drone_deaths: agg.pressure_field_drone_deaths,
+        pressure_field_deaths_by_src: agg.pressure_field_deaths_by_src,
+        pressure_field_deaths_by_profile: agg.pressure_field_deaths_by_profile,
         hive_intercept_kills: agg.hive_intercept_kills,
+        avg_drones_alive_ring: [
+            agg.drones_alive_ring_ticks[0] as f64 / total_ticks,
+            agg.drones_alive_ring_ticks[1] as f64 / total_ticks,
+            agg.drones_alive_ring_ticks[2] as f64 / total_ticks,
+        ],
+        avg_nodes_per_lv3_base: agg.lv3_nodes_sum_ticks as f64 / agg.lv3_base_ticks.max(1) as f64,
         bfs_cascade_loss_pct: (agg.bfs_cascade_modules_lost as f64
             / agg.total_modules_destroyed.max(1) as f64)
             * 100.0,
@@ -264,13 +307,22 @@ fn print_report(r: &AggregatedReport) {
     );
     println!("\n[1] Archetype Matrix:");
     println!(
-        "{:<15} {:>8} {:>9} {:>8} {:>6} {:>6} {:>6}",
-        "Profile", "Top3%", "Combat%", "MedScr", "Kills", "Death", "K/D"
+        "{:<15} {:>5} {:>8} {:>9} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6}",
+        "Profile", "Slots", "Top3%", "Top3/Sl%", "Combat%", "MedScr", "Kills", "Death", "Lives", "K/D"
     );
     for p in &r.profiles {
         println!(
-            "{:<15} {:>7.1}% {:>8.1}% {:>8} {:>6} {:>6} {:>6.2}",
-            p.profile, p.top3_share_pct, p.combat_uptime_pct, p.median_score, p.kills, p.deaths, p.kd
+            "{:<15} {:>5} {:>7.1}% {:>8.2}% {:>8.1}% {:>8} {:>6} {:>6} {:>6} {:>6.2}",
+            p.profile,
+            p.bot_slots,
+            p.top3_share_pct,
+            p.top3_per_slot_pct,
+            p.combat_uptime_pct,
+            p.median_score,
+            p.kills,
+            p.deaths,
+            p.lives_count,
+            p.kd
         );
     }
 
@@ -295,15 +347,30 @@ fn print_report(r: &AggregatedReport) {
         r.pvp_unit_kills_per_min_ring[0], r.pvp_unit_kills_per_min_ring[1], r.pvp_unit_kills_per_min_ring[2]
     );
     println!(
+        "  Avg drones alive:   R1={:.1}  R2={:.1}  R3={:.1}",
+        r.avg_drones_alive_ring[0], r.avg_drones_alive_ring[1], r.avg_drones_alive_ring[2]
+    );
+    println!(
         "  HQ Death Causes:    Drones={:.1}%  TurretDrop={:.1}%  Combined={:.1}%",
         r.hq_death_causes_pct[0], r.hq_death_causes_pct[1], r.hq_death_causes_pct[2]
     );
 
     println!("\n[4] Mechanical Diagnostics:");
     println!("  turret_starvation_pct:       {:.2}%", r.turret_starvation_pct);
+    println!("  avg_nodes_per_lv3_base:      {:.2}", r.avg_nodes_per_lv3_base);
     println!(
         "  cross_ring_kills / pressure_deaths / hive_intercepts: {} / {} / {}",
         r.cross_ring_kills, r.pressure_field_drone_deaths, r.hive_intercept_kills
+    );
+    println!(
+        "  pressure_deaths_by_src:      garrison={}  combat={}  reinforce={}",
+        r.pressure_field_deaths_by_src[0],
+        r.pressure_field_deaths_by_src[1],
+        r.pressure_field_deaths_by_src[2]
+    );
+    println!(
+        "  pressure_deaths_by_profile:  border_bully={}  other={}",
+        r.pressure_field_deaths_by_profile[0], r.pressure_field_deaths_by_profile[1]
     );
     println!("  bfs_cascade_loss_pct:        {:.2}%", r.bfs_cascade_loss_pct);
     println!(
@@ -331,7 +398,7 @@ fn print_report(r: &AggregatedReport) {
 }
 
 fn print_diff(a: &AggregatedReport, b: &AggregatedReport) {
-    println!("\n=== A/B Diff (B - A) ===");
+    println!("\n=== A/B Diff (New - Baseline) ===");
     println!(
         "  Lv1 lifetime med: {:+.0}s | Lv2 med: {:+.0}s | Lv3 med: {:+.0}s",
         b.lv1_lifetime_med_sec - a.lv1_lifetime_med_sec,
@@ -339,16 +406,34 @@ fn print_diff(a: &AggregatedReport, b: &AggregatedReport) {
         b.pacing_lv3_med_sec - a.pacing_lv3_med_sec,
     );
     println!(
-        "  Turret starvation: {:+.2}% | BFS cascade: {:+.2}% | Escape Lv3 ok: {:+.1}%",
+        "  Turret starvation: {:+.2}% | BFS cascade: {:+.2}% | Escape Lv3 ok: {:+.1}% | Pressure deaths: {:+}",
         b.turret_starvation_pct - a.turret_starvation_pct,
         b.bfs_cascade_loss_pct - a.bfs_cascade_loss_pct,
         b.escape_tp_lv3_success_pct - a.escape_tp_lv3_success_pct,
+        (b.pressure_field_drone_deaths as i64) - (a.pressure_field_drone_deaths as i64),
+    );
+    println!(
+        "  PvP Unit kills/min: R1={:+.1}  R2={:+.1}  R3={:+.1}",
+        b.pvp_unit_kills_per_min_ring[0] - a.pvp_unit_kills_per_min_ring[0],
+        b.pvp_unit_kills_per_min_ring[1] - a.pvp_unit_kills_per_min_ring[1],
+        b.pvp_unit_kills_per_min_ring[2] - a.pvp_unit_kills_per_min_ring[2],
     );
     for i in 0..NUM_BOT_PROFILES {
+        let a_slots = if a.profiles[i].bot_slots > 0 {
+            a.profiles[i].bot_slots
+        } else {
+            profile_bot_slots(a.bots, i)
+        };
+        let a_per_slot = if a.profiles[i].top3_per_slot_pct > 0.0 {
+            a.profiles[i].top3_per_slot_pct
+        } else {
+            a.profiles[i].top3_share_pct / (a_slots.max(1) as f64)
+        };
         println!(
-            "  {:<14} Top3%: {:+.1}%  MedScore: {:+}",
-            a.profiles[i].profile,
+            "  {:<14} Top3%: {:+.1}%  Top3/Sl%: {:+.2}%  MedScore: {:+}",
+            b.profiles[i].profile,
             b.profiles[i].top3_share_pct - a.profiles[i].top3_share_pct,
+            b.profiles[i].top3_per_slot_pct - a_per_slot,
             (b.profiles[i].median_score as i64) - (a.profiles[i].median_score as i64),
         );
     }
@@ -410,9 +495,16 @@ fn main() {
     print_report(&report_a);
 
     if let Some(ref cmp) = compare_path {
-        let report_b = run_batch(cmp, seeds, seed_start, minutes, bots, threads);
-        print_report(&report_b);
-        print_diff(&report_a, &report_b);
+        let raw_cmp = fs::read_to_string(cmp)
+            .unwrap_or_else(|e| panic!("Failed to read --compare {cmp}: {e}"));
+        if let Ok(baseline_report) = serde_json::from_str::<AggregatedReport>(&raw_cmp) {
+            println!("\nLoaded baseline report from {cmp}");
+            print_diff(&baseline_report, &report_a);
+        } else {
+            let report_b = run_batch(cmp, seeds, seed_start, minutes, bots, threads);
+            print_report(&report_b);
+            print_diff(&report_a, &report_b);
+        }
     }
 
     if let Some(ref out_path) = json_out {

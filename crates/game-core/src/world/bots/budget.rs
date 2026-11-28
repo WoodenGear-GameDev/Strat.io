@@ -48,9 +48,39 @@ impl EnergyBudget {
         }
     }
 
-    /// Returns a pause/unpause `ConfigureBuilding` command if a barrack needs toggling to protect turret energy.
-    pub fn pick_barrack_pause_cmd(&self, view: &BotView) -> Option<ClientMessage> {
-        if view.barracks == 0 || view.turrets == 0 {
+    /// Returns a pause/unpause `ConfigureBuilding` command if a barrack needs toggling to protect turret energy
+    /// or cap scout Raiders for `TurretDropper`.
+    pub fn pick_barrack_pause_cmd(&self, view: &BotView, profile: &BotProfile) -> Option<ClientMessage> {
+        if view.barracks == 0 {
+            return None;
+        }
+        if profile.scout_barrack_only {
+            let should_pause =
+                view.own_units_count >= 3 || self.starved_for_combat || view.energy < self.reserve;
+            let should_resume = view.own_units_count < 2
+                && !self.starved_for_combat
+                && view.energy >= self.reserve + 20.0;
+            for b in &view.own_buildings {
+                if b.kind != 3 {
+                    continue;
+                }
+                let is_paused = (b.meta & 0x01) != 0;
+                if should_pause && !is_paused {
+                    return Some(ClientMessage::ConfigureBuilding {
+                        building_id: b.id,
+                        meta: b.meta | 0x01,
+                    });
+                }
+                if should_resume && is_paused {
+                    return Some(ClientMessage::ConfigureBuilding {
+                        building_id: b.id,
+                        meta: b.meta & !0x01,
+                    });
+                }
+            }
+            return None;
+        }
+        if view.turrets == 0 {
             return None;
         }
         if self.starved_for_combat {

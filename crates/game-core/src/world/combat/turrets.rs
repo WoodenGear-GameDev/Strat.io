@@ -65,9 +65,9 @@ impl World {
                 let mut best_dist2 = base_range * base_range;
                 let mut target_info: Option<(EntityId, usize, bool, f32, f32)> = None;
 
-                // 1. Immediate self-defense: enemy units within <= 120 px of base edge or turret
-                let close_zone_r2 = (zone.radius + 120.0) * (zone.radius + 120.0);
-                let close_turret_r2 = 120.0 * 120.0;
+                // 1. Immediate self-defense: enemy units within <= 65 px of base edge or turret
+                let close_zone_r2 = (zone.radius + 65.0) * (zone.radius + 65.0);
+                let close_turret_r2 = 65.0 * 65.0;
                 let mut urgent_hp = u16::MAX;
                 let mut urgent_d2 = base_range * base_range;
                 unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {

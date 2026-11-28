@@ -129,8 +129,7 @@ pub fn tri_neighbors((q, r, s): TriCoord) -> [TriCoord; 3] {
 pub fn core_hex_radius(level: u8) -> i32 {
     match level {
         0 | 1 => 1,
-        2 => 2,
-        _ => 3,
+        _ => 2,
     }
 }
 
@@ -152,8 +151,7 @@ pub(super) fn insert_hex_disk(
 pub fn hq_zone_radius(_base: f32, level: u8) -> f32 {
     match level {
         0 | 1 => 95.0,
-        2 => 145.0,
-        _ => 200.0,
+        _ => 145.0,
     }
 }
 
@@ -217,8 +215,14 @@ impl World {
     }
 
     /// Computes movement direction from `(ux, uy)` to `(tx, ty)` in polar coordinates `(r, theta)`
-    /// so long routes curve along arena rings instead of cutting through inner radiation rings.
-    pub(super) fn polar_move_dir(ux: f32, uy: f32, tx: f32, ty: f32) -> (f32, f32) {
+    /// so long routes curve along arena rings and never chord-cut into lower-ring pressure fields.
+    pub(super) fn polar_move_dir(
+        ux: f32,
+        uy: f32,
+        tx: f32,
+        ty: f32,
+        min_safe_r: f32,
+    ) -> (f32, f32) {
         let dx = tx - ux;
         let dy = ty - uy;
         let dist2 = dx * dx + dy * dy;
@@ -228,11 +232,15 @@ impl World {
         let dist = dist2.sqrt();
         let ur2 = ux * ux + uy * uy;
         let tr2 = tx * tx + ty * ty;
-        if dist2 < 180.0 * 180.0 || ur2 < 90.0 * 90.0 || tr2 < 90.0 * 90.0 {
-            return (dx / dist, dy / dist);
-        }
         let ur = ur2.sqrt();
         let tr = tr2.sqrt();
+        let need_ring_guard = min_safe_r > 0.0 && tr >= min_safe_r;
+        if !need_ring_guard && (dist2 < 180.0 * 180.0 || ur2 < 90.0 * 90.0 || tr2 < 90.0 * 90.0) {
+            return (dx / dist, dy / dist);
+        }
+        if ur < 1.0 {
+            return (dx / dist, dy / dist);
+        }
         let ut = uy.atan2(ux);
         let tt = ty.atan2(tx);
         let mut dtheta = tt - ut;
@@ -246,15 +254,18 @@ impl World {
         if dtheta.abs() > 2.85 {
             dtheta = dtheta.abs();
         }
-        if dtheta.abs() < 0.04 {
+        if !need_ring_guard && dtheta.abs() < 0.04 {
             return (dx / dist, dy / dist);
         }
         let rx = ux / ur;
         let ry = uy / ur;
         let tx_hat = -ry;
         let ty_hat = rx;
-        let dr = tr - ur;
-        let arc = ((ur + tr) * 0.5) * dtheta;
+        let mut dr = tr - ur;
+        if need_ring_guard && ur < min_safe_r + 24.0 {
+            dr = dr.max(min_safe_r + 28.0 - ur);
+        }
+        let arc = ((ur + tr) * 0.5).max(min_safe_r) * dtheta;
         let vx = rx * dr + tx_hat * arc;
         let vy = ry * dr + ty_hat * arc;
         let len2 = vx * vx + vy * vy;

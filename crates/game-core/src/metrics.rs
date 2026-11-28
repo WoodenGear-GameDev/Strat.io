@@ -76,6 +76,7 @@ pub struct SimMetrics {
     pub profile_combat_ticks: [u64; NUM_BOT_PROFILES],
     pub profile_deaths: [u32; NUM_BOT_PROFILES],
     pub profile_kills: [u32; NUM_BOT_PROFILES],
+    pub profile_spawns: [u32; NUM_BOT_PROFILES],
     pub profile_final_scores: [Vec<u32>; NUM_BOT_PROFILES],
 
     // Killer x Victim HQ kill matrix (only bot-vs-bot)
@@ -100,7 +101,17 @@ pub struct SimMetrics {
 
     pub cross_ring_kills: u32,
     pub pressure_field_drone_deaths: u32,
+    /// [0]=garrison_squad0, [1]=combat_squads, [2]=reinforce_in_transit
+    pub pressure_field_deaths_by_src: [u32; 3],
+    /// [0]=border_bully_deaths, [1]=other_profiles_deaths
+    pub pressure_field_deaths_by_profile: [u32; 2],
     pub hive_intercept_kills: u32,
+
+    /// Cumulative alive non-hive drones per ring across ticks (divide by ticks -> avg)
+    pub drones_alive_ring_ticks: [u64; 3],
+    /// Cumulative live Lv3 non-hive bases and their live Nodes across ticks
+    pub lv3_base_ticks: u64,
+    pub lv3_nodes_sum_ticks: u64,
 
     pub total_modules_destroyed: u64,
     pub bfs_cascade_modules_lost: u64,

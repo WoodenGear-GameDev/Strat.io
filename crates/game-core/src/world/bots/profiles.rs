@@ -30,12 +30,13 @@ pub(super) struct BotProfile {
     pub prefer_border_camp: bool,
     pub prefer_opportunist: bool,
     pub prefer_node_snipe: bool,
+    pub scout_barrack_only: bool,
     pub reserve_turret_sec: f32,
 }
 
 pub(super) fn bot_profile(arch: u8) -> BotProfile {
     match BotProfileId::from_u8(arch) {
-        // 0: TurretDropper (Пушечник) — 0 barracks, pure generators + turrets, aggressive base-drops
+        // 0: TurretDropper (Пушечник) — 1 scout barrack Lv1 (Raiders) + generators + turrets, aggressive base-drops
         BotProfileId::TurretDropper => BotProfile {
             id: BotProfileId::TurretDropper,
             turret_share: 1.0,
@@ -50,7 +51,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             w_escape_tp: 1.15,
             w_repair: 0.95,
             w_recall: 0.0,
-            w_scout: 0.0,
+            w_scout: 1.15,
             wave_min: 99,
             wave_cap_pct: 100,
             min_win_ratio: 1.1,
@@ -58,6 +59,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: false,
             prefer_node_snipe: false,
+            scout_barrack_only: true,
             reserve_turret_sec: 7.0,
         },
         // 1: SwarmSiege (Кукловод) — 0 turrets, pure barracks + gens, Titans+Archers + reinforce + recall
@@ -83,6 +85,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: false,
             prefer_node_snipe: false,
+            scout_barrack_only: false,
             reserve_turret_sec: 0.0,
         },
         // 2: TempoHybrid (Универсал) — 38% turrets / 62% barracks, balanced tempo & scouting
@@ -108,6 +111,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: false,
             prefer_node_snipe: false,
+            scout_barrack_only: false,
             reserve_turret_sec: 4.5,
         },
         // 3: BorderBully (Пограничник) — hugs inner ring edge, pokes lower ring with turrets & drones
@@ -133,6 +137,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: true,
             prefer_opportunist: false,
             prefer_node_snipe: false,
+            scout_barrack_only: false,
             reserve_turret_sec: 5.0,
         },
         // 4: Opportunist (Шакал) — avoids fair 1v1, hunts Beacons, red fog, and wounded winners
@@ -158,6 +163,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: true,
             prefer_node_snipe: false,
+            scout_barrack_only: false,
             reserve_turret_sec: 4.0,
         },
         // 5: NodeSniper (BFS-хирург) — Raider-heavy surgical strikes on Generators & Nodes
@@ -183,6 +189,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: false,
             prefer_node_snipe: true,
+            scout_barrack_only: false,
             reserve_turret_sec: 3.5,
         },
         // 6: GreedyTurtle (Черепаха) — max gens + turrets + aggressive point repair, tests stall/kiting
@@ -208,6 +215,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             prefer_border_camp: false,
             prefer_opportunist: false,
             prefer_node_snipe: false,
+            scout_barrack_only: false,
             reserve_turret_sec: 8.0,
         },
     }
@@ -272,6 +280,9 @@ impl World {
                     1,
                     best_arch as u8,
                 );
+                if self.metrics_enabled {
+                    self.metrics.profile_spawns[best_arch] += 1;
+                }
             }
             return;
         }

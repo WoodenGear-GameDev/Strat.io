@@ -148,6 +148,7 @@ pub struct Unit {
     pub target_id: EntityId,
     pub target_idx: usize,
     pub target_is_building: bool,
+    pub is_reinforce: bool,
 }
 
 #[derive(Debug, Clone)]

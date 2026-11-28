@@ -242,10 +242,10 @@ fn default_tp_patrol_pull_speed() -> f32 {
     320.0
 }
 fn default_tp_zone_clearance() -> f32 {
-    120.0
+    40.0
 }
 fn default_tp_node_clearance() -> f32 {
-    100.0
+    50.0
 }
 fn default_turret_vision_per_turret() -> f32 {
     20.0

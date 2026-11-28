@@ -1,18 +1,32 @@
 use std::collections::HashMap;
 
+use crate::metrics::BotProfileId;
 use crate::types::{PlayerId, Projectile, SquadOrder};
 
+use super::super::hex::beacon_ext_radius;
 use super::super::World;
 use super::{formation_offset, UnitStepCtx};
 
 impl World {
     /// Outward mass gravity: bases with HQ Lv 2+ are pushed outward into their target ring
-    /// (`r >= min_radius_for_hq`). Clears HQ upgrade shield early once target ring is reached.
+    /// (`r >= min_radius_for_hq`), including Node extension disks so Ring 3 wings never overhang Ring 2.
+    /// Clears HQ upgrade shield early once target ring is reached.
     pub(in super::super) fn step_mass_gravity(&mut self, dt: f32) {
         let push_speed = self.config.world.gravity_pull_strength;
         let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let map_r = self.config.world.map_radius;
+
+        let mut player_nodes: HashMap<PlayerId, Vec<(f32, f32, f32)>> = HashMap::new();
+        for b in &self.buildings {
+            if b.kind == 5 && b.hp > 0 {
+                player_nodes
+                    .entry(b.owner_id)
+                    .or_default()
+                    .push((b.rel_x, b.rel_y, beacon_ext_radius(b.level)));
+            }
+        }
+
         let mut reached_ring: Vec<PlayerId> = Vec::new();
         {
             let players = &self.players;
@@ -23,24 +37,41 @@ impl World {
                 if p.is_hive {
                     continue;
                 }
-                let min_r = match p.hq_level {
+                let ring_border = match p.hq_level {
                     0 | 1 => 0.0,
-                    2 => (ring1_r + z.radius + 60.0).min(map_r - z.radius),
-                    _ => (ring2_r + z.radius + 60.0).min(map_r - z.radius),
+                    2 => ring1_r,
+                    _ => ring2_r,
                 };
-                if min_r <= 0.0 {
+                if ring_border <= 0.0 {
                     continue;
                 }
-                let d2 = z.x * z.x + z.y * z.y;
-                if d2 < min_r * min_r {
-                    let d = d2.sqrt();
+                let min_r = (ring_border + z.radius + 60.0).min(map_r - z.radius);
+                let d = z.x.hypot(z.y);
+                let mut deficit = (min_r - d).max(0.0);
+
+                // Also ensure Node extension disks stay outside the inner ring border
+                if let Some(nodes) = player_nodes.get(&pid) {
+                    for &(rx, ry, ext_r) in nodes {
+                        let node_r = (z.x + rx).hypot(z.y + ry);
+                        let node_min_r = ring_border + ext_r + 20.0;
+                        let node_def = (node_min_r - node_r).max(0.0);
+                        if node_def > deficit {
+                            deficit = node_def;
+                        }
+                    }
+                }
+
+                let max_z_r = (map_r - z.radius).max(0.0);
+                let max_outward = (max_z_r - d).max(0.0);
+                deficit = deficit.min(max_outward);
+
+                if deficit > 0.5 {
                     let (nx, ny) = if d > 0.001 {
                         (z.x / d, z.y / d)
                     } else {
                         let a = (pid as f32) * 1.618;
                         (a.cos(), a.sin())
                     };
-                    let deficit = min_r - d;
                     let step = deficit.min(push_speed * dt);
                     z.x += nx * step;
                     z.y += ny * step;
@@ -65,7 +96,22 @@ impl World {
         keys.sort_unstable();
         let max_step = self.config.world.zone_repulsion_strength * dt;
         let map_r = self.config.world.map_radius;
-        let clearance = self.config.world.teleport_zone_clearance;
+        let zone_clearance = self.config.world.teleport_zone_clearance;
+        let node_clearance = self.config.world.teleport_node_clearance;
+
+        // Collect live Node disks per player for deterministic Node<->HQ and Node<->Node repulsion
+        let mut player_nodes: HashMap<PlayerId, Vec<(f32, f32, f32)>> = HashMap::new();
+        for b in &self.buildings {
+            if b.kind == 5 && b.hp > 0 {
+                player_nodes
+                    .entry(b.owner_id)
+                    .or_default()
+                    .push((b.rel_x, b.rel_y, beacon_ext_radius(b.level)));
+            }
+        }
+
+        let mut disks_a: Vec<(f32, f32, f32, bool)> = Vec::with_capacity(8);
+        let mut disks_b: Vec<(f32, f32, f32, bool)> = Vec::with_capacity(8);
 
         for i in 0..keys.len() {
             for j in (i + 1)..keys.len() {
@@ -80,26 +126,74 @@ impl World {
                     (zb.x, zb.y, zb.radius)
                 };
 
-                let dx = bx - ax;
-                let dy = by - ay;
-                let min_dist = ar + br + clearance;
-                let d2 = dx * dx + dy * dy;
-                if d2 < min_dist * min_dist {
-                    let dist = d2.sqrt();
-                    let overlap = min_dist - dist;
-                    let push = (overlap * 0.5).min(max_step);
-                    let (nx, ny) = if dist > 0.001 {
-                        (dx / dist, dy / dist)
-                    } else {
-                        (1.0, 0.0)
-                    };
+                // Quick bounding-sphere reject (max possible reach of HQ + Node wing <= ~520 px)
+                let center_d2 = (bx - ax) * (bx - ax) + (by - ay) * (by - ay);
+                let has_nodes_a = player_nodes.contains_key(&id_a);
+                let has_nodes_b = player_nodes.contains_key(&id_b);
+                let broad_r = ar
+                    + br
+                    + zone_clearance
+                    + if has_nodes_a { 340.0 } else { 0.0 }
+                    + if has_nodes_b { 340.0 } else { 0.0 };
+                if center_d2 >= broad_r * broad_r {
+                    continue;
+                }
+
+                disks_a.clear();
+                disks_a.push((ax, ay, ar, false));
+                if let Some(na) = player_nodes.get(&id_a) {
+                    for &(rx, ry, ext_r) in na {
+                        disks_a.push((ax + rx, ay + ry, ext_r, true));
+                    }
+                }
+                disks_b.clear();
+                disks_b.push((bx, by, br, false));
+                if let Some(nb) = player_nodes.get(&id_b) {
+                    for &(rx, ry, ext_r) in nb {
+                        disks_b.push((bx + rx, by + ry, ext_r, true));
+                    }
+                }
+
+                let mut best_overlap = 0.0_f32;
+                let mut best_nx = 1.0_f32;
+                let mut best_ny = 0.0_f32;
+                for &(dax, day, dar, a_is_node) in &disks_a {
+                    for &(dbx, dby, dbr, b_is_node) in &disks_b {
+                        let clr = if a_is_node || b_is_node {
+                            node_clearance
+                        } else {
+                            zone_clearance
+                        };
+                        let min_dist = dar + dbr + clr;
+                        let dx = dbx - dax;
+                        let dy = dby - day;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 < min_dist * min_dist {
+                            let dist = d2.sqrt();
+                            let overlap = min_dist - dist;
+                            if overlap > best_overlap {
+                                best_overlap = overlap;
+                                if dist > 0.001 {
+                                    best_nx = dx / dist;
+                                    best_ny = dy / dist;
+                                } else {
+                                    best_nx = 1.0;
+                                    best_ny = 0.0;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if best_overlap > 0.0 {
+                    let push = (best_overlap * 0.5).min(max_step);
                     if let Some(za) = self.zones.get_mut(&id_a) {
-                        za.x -= nx * push;
-                        za.y -= ny * push;
+                        za.x -= best_nx * push;
+                        za.y -= best_ny * push;
                     }
                     if let Some(zb) = self.zones.get_mut(&id_b) {
-                        zb.x += nx * push;
-                        zb.y += ny * push;
+                        zb.x += best_nx * push;
+                        zb.y += best_ny * push;
                     }
                 }
             }
@@ -135,6 +229,8 @@ impl World {
         let mut building_damage_events: Vec<(usize, u16, PlayerId, u8)> = Vec::new();
         let mut new_projectiles: Vec<Projectile> = Vec::new();
         let mut pressure_field_deaths: u32 = 0;
+        let mut pressure_deaths_by_src: [u32; 3] = [0; 3];
+        let mut pressure_deaths_by_profile: [u32; 2] = [0; 2];
         let max_sep_query = titan_r * 2.0 + 6.0;
         let max_b_coll_r = self.config.pve.attractor_radius.max(30.0) + titan_r + 6.0;
         let map_r = self.config.world.map_radius;
@@ -167,21 +263,26 @@ impl World {
                     u.attack_cooldown_left = (u.attack_cooldown_left - dt).max(0.0);
                 }
 
-                let (owner_is_bot, owner_is_hive, owner_hq_lvl, raw_order) = if u.owner_id != 0 {
-                    ctx.players
-                        .get(&u.owner_id)
-                        .map(|p| {
-                            let ord = if u.squad > 0 {
-                                p.squads.get(&u.squad).copied()
-                            } else {
-                                p.base_rally
-                            };
-                            (p.is_bot, p.is_hive, p.hq_level, ord)
-                        })
-                        .unwrap_or((false, false, 1, None))
-                } else {
-                    (false, false, 1, None)
-                };
+                let (owner_is_bot, owner_is_hive, owner_hq_lvl, owner_arch, raw_order) =
+                    if u.owner_id != 0 {
+                        ctx.players
+                            .get(&u.owner_id)
+                            .map(|p| {
+                                let ord = if u.squad > 0 {
+                                    p.squads.get(&u.squad).copied()
+                                } else {
+                                    p.base_rally
+                                };
+                                (p.is_bot, p.is_hive, p.hq_level, p.bot_archetype, ord)
+                            })
+                            .unwrap_or((false, false, 1, 0, None))
+                    } else {
+                        (false, false, 1, 0, None)
+                    };
+
+                if u.is_reinforce && u.squad == 0 {
+                    u.is_reinforce = false;
+                }
 
                 // Gradient cross-ring pressure field: tier_diff = owner_hq_level - drone_ring
                 let tier_diff = if !owner_is_hive && owner_hq_lvl >= 2 {
@@ -200,6 +301,21 @@ impl World {
                         if u.hp == 0 {
                             u.last_hit_by = None;
                             pressure_field_deaths += 1;
+                            let src_idx = if u.squad == 0 {
+                                0
+                            } else if u.is_reinforce {
+                                2
+                            } else {
+                                1
+                            };
+                            pressure_deaths_by_src[src_idx] += 1;
+                            let prof_idx =
+                                if owner_is_bot && owner_arch == BotProfileId::BorderBully as u8 {
+                                    0
+                                } else {
+                                    1
+                                };
+                            pressure_deaths_by_profile[prof_idx] += 1;
                             continue;
                         }
                     }
@@ -265,6 +381,9 @@ impl World {
                     let dy = o.target_y - u.y;
                     dx * dx + dy * dy
                 });
+                if u.is_reinforce && dist_to_order_sq.is_some_and(|d2| d2 <= 160.0 * 160.0) {
+                    u.is_reinforce = false;
+                }
                 let hold_course =
                     strict_manual || dist_to_order_sq.is_some_and(|d2| d2 > 85.0 * 85.0);
 
@@ -305,14 +424,29 @@ impl World {
                     &mut building_damage_events,
                 );
 
+                let min_safe_r = if !owner_is_hive && owner_hq_lvl >= 2 {
+                    if owner_hq_lvl == 2 {
+                        ring1_r
+                    } else {
+                        ring2_r
+                    }
+                } else {
+                    0.0
+                };
+
                 if target.hold_course {
                     if let Some(order) = squad_order {
                         let d2 = dist_to_order_sq.unwrap_or(0.0);
                         if d2 > 64.0 {
                             let dist = d2.sqrt();
                             let slow = (dist / 24.0).clamp(0.25, 1.0);
-                            let (dir_x, dir_y) =
-                                Self::polar_move_dir(u.x, u.y, order.target_x, order.target_y);
+                            let (dir_x, dir_y) = Self::polar_move_dir(
+                                u.x,
+                                u.y,
+                                order.target_x,
+                                order.target_y,
+                                min_safe_r,
+                            );
                             vx = dir_x * speed * slow;
                             vy = dir_y * speed * slow;
                         }
@@ -323,8 +457,13 @@ impl World {
                         if d2 > 64.0 {
                             let dist = d2.sqrt();
                             let slow = (dist / 24.0).clamp(0.25, 1.0);
-                            let (dir_x, dir_y) =
-                                Self::polar_move_dir(u.x, u.y, order.target_x, order.target_y);
+                            let (dir_x, dir_y) = Self::polar_move_dir(
+                                u.x,
+                                u.y,
+                                order.target_x,
+                                order.target_y,
+                                min_safe_r,
+                            );
                             vx = dir_x * speed * slow;
                             vy = dir_y * speed * slow;
                         }
@@ -360,6 +499,29 @@ impl World {
                             if dlen > 0.001 {
                                 vx = (dir_x / dlen) * patrol_speed;
                                 vy = (dir_y / dlen) * patrol_speed;
+                            }
+                            // Clamp garrison patrol orbit to r >= min_ring_r + 15 px so idle garrison
+                            // never burns passively in the lower-ring pressure field.
+                            if min_safe_r > 0.0 {
+                                let safe_r = min_safe_r + 15.0;
+                                let next_r = (u.x + vx * dt).hypot(u.y + vy * dt);
+                                if next_r < safe_r {
+                                    let ur = u.x.hypot(u.y).max(0.001);
+                                    let out_x = u.x / ur;
+                                    let out_y = u.y / ur;
+                                    let rad_v = vx * out_x + vy * out_y;
+                                    if ur < safe_r {
+                                        let min_out = patrol_speed * 0.65;
+                                        if rad_v < min_out {
+                                            let add = min_out - rad_v;
+                                            vx += out_x * add;
+                                            vy += out_y * add;
+                                        }
+                                    } else if rad_v < 0.0 {
+                                        vx -= out_x * rad_v;
+                                        vy -= out_y * rad_v;
+                                    }
+                                }
                             }
                         }
                     }
@@ -405,6 +567,13 @@ impl World {
 
         if self.metrics_enabled && pressure_field_deaths > 0 {
             self.metrics.pressure_field_drone_deaths += pressure_field_deaths;
+            for idx in 0..3 {
+                self.metrics.pressure_field_deaths_by_src[idx] += pressure_deaths_by_src[idx];
+            }
+            for idx in 0..2 {
+                self.metrics.pressure_field_deaths_by_profile[idx] +=
+                    pressure_deaths_by_profile[idx];
+            }
         }
         if !new_projectiles.is_empty() {
             for p in &mut new_projectiles {

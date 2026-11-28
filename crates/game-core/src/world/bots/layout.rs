@@ -1,3 +1,4 @@
+use crate::metrics::BotProfileId;
 use crate::protocol::ClientMessage;
 use crate::types::PlayerId;
 
@@ -11,15 +12,37 @@ impl World {
     /// - Generators (kind 1) in inner/core rhombuses (3 per hex)
     /// - Barracks (kind 3) in middle ring
     /// - Turrets (kind 2) on outer perimeter with spacing
-    /// - Nodes (kind 5) on outer hexes adjacent to turrets so chokepoints aren't trivially BFS-sniped
+    /// - Nodes (kind 5) on outer hexes: forward combat wing for TurretDropper,
+    ///   rear/flank eco-factory wing for SwarmSiege & TempoHybrid.
     pub(super) fn solve_hex_slot(
         &mut self,
         pid: PlayerId,
         build_kind: u8,
         view: &BotView,
+        profile: &BotProfile,
     ) -> Option<(f32, f32)> {
         let _ = self.ensure_base_grid(pid);
         let cache = self.base_grid_cache.get(&pid)?;
+
+        // Nearest visible non-hive enemy direction (for forward vs rear wing placement)
+        let nearest_enemy_dir: Option<(f32, f32)> = view
+            .visible_zones
+            .iter()
+            .filter(|&&(_, _, _, _, is_hive, _)| !is_hive)
+            .map(|&(_, ex, ey, _, _, _)| {
+                let dx = ex - view.own_zone.x;
+                let dy = ey - view.own_zone.y;
+                (dx, dy, dx * dx + dy * dy)
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .and_then(|(dx, dy, d2)| {
+                let d = d2.sqrt();
+                (d > 1.0).then_some((dx / d, dy / d))
+            });
+
+        let own_r = view.own_zone.x.hypot(view.own_zone.y).max(1.0);
+        let out_ux = view.own_zone.x / own_r;
+        let out_uy = view.own_zone.y / own_r;
 
         if is_large_building(build_kind) {
             let mut best: Option<((f32, f32), f32)> = None;
@@ -38,21 +61,40 @@ impl World {
                         dist_hq * 0.85 + min_t_dist * 0.45
                     }
                     5 => {
-                        // Nodes: outer hexes, prefer having a nearby turret guarding the chokepoint
+                        // Nodes: outer hexes, spread apart from existing nodes
                         let min_n_dist = view
                             .own_buildings
                             .iter()
                             .filter(|b| b.kind == 5)
                             .map(|b| (cx - b.rel_x).hypot(cy - b.rel_y))
                             .fold(200.0_f32, f32::min);
-                        let turret_guard_bonus = view
+                        let near_turrets = view
                             .own_buildings
                             .iter()
-                            .filter(|b| b.kind == 2)
-                            .any(|b| (cx - b.rel_x).hypot(cy - b.rel_y) <= 95.0)
-                            .then_some(120.0_f32)
-                            .unwrap_or(0.0);
-                        dist_hq * 1.2 + min_n_dist.min(180.0) + turret_guard_bonus
+                            .filter(|b| b.kind == 2 && (cx - b.rel_x).hypot(cy - b.rel_y) <= 105.0)
+                            .count() as f32;
+                        let dir_x = if dist_hq > 1.0 { cx / dist_hq } else { 0.0 };
+                        let dir_y = if dist_hq > 1.0 { cy / dist_hq } else { 0.0 };
+                        // Outward bias keeps Ring 3 node wings from poking toward Ring 2 border
+                        let outward_dot = dir_x * out_ux + dir_y * out_uy;
+                        let wing_bias = match profile.id {
+                            BotProfileId::TurretDropper => {
+                                // Forward combat wing with strong turret guard at base of node
+                                let enemy_align = nearest_enemy_dir
+                                    .map(|(ex, ey)| (dir_x * ex + dir_y * ey) * 70.0)
+                                    .unwrap_or(0.0);
+                                near_turrets * 90.0 + enemy_align + outward_dot * 25.0
+                            }
+                            BotProfileId::SwarmSiege | BotProfileId::TempoHybrid => {
+                                // Rear/flank eco & factory wing away from enemy front
+                                let rear_align = nearest_enemy_dir
+                                    .map(|(ex, ey)| -(dir_x * ex + dir_y * ey) * 65.0)
+                                    .unwrap_or(0.0);
+                                near_turrets * 45.0 + rear_align + outward_dot * 55.0
+                            }
+                            _ => near_turrets * 65.0 + outward_dot * 40.0,
+                        };
+                        dist_hq * 1.25 + min_n_dist.min(180.0) + wing_bias
                     }
                     _ => {
                         // Barracks: middle ring (protected behind turrets, outside inner gen core)
@@ -97,7 +139,9 @@ impl World {
             }
             let slot = barrack_idx % 4;
             barrack_idx += 1;
-            let desired_utype = if profile.prefer_node_snipe {
+            let desired_utype = if profile.scout_barrack_only {
+                0_u8
+            } else if profile.prefer_node_snipe {
                 // NodeSniper: Raider-heavy for +30% vs Generators & fast surgical strikes
                 match b.level {
                     3.. => [0_u8, 0, 1, 0][slot],
