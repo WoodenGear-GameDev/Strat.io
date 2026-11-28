@@ -24,6 +24,10 @@ struct ProfileSummary {
     #[serde(default)]
     lives_count: u32,
     kd: f64,
+    #[serde(default)]
+    avg_engines_per_base: f64,
+    #[serde(default)]
+    avg_base_speed: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +70,12 @@ struct AggregatedReport {
     escape_tp_lv3_success_pct: f64,
     #[serde(default)]
     score_share_by_source_pct: [f64; 4],
+    #[serde(default)]
+    factories_destroyed_per_min: f64,
+    #[serde(default)]
+    engines_destroyed_per_min: f64,
+    #[serde(default)]
+    los_redirected_shots_pct: f64,
 }
 
 fn profile_bot_slots(bots: usize, idx: usize) -> usize {
@@ -173,6 +183,8 @@ fn run_batch(
             agg.profile_deaths[i] += m.profile_deaths[i];
             agg.profile_kills[i] += m.profile_kills[i];
             agg.profile_spawns[i] += m.profile_spawns[i];
+            agg.profile_engines_ticks[i] += m.profile_engines_ticks[i];
+            agg.profile_base_speed_sum_ticks[i] += m.profile_base_speed_sum_ticks[i];
             agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
             for j in 0..NUM_BOT_PROFILES {
                 agg.kill_matrix[i][j] += m.kill_matrix[i][j];
@@ -213,6 +225,10 @@ fn run_batch(
         for s in 0..4 {
             agg.score_by_source[s] += m.score_by_source[s];
         }
+        agg.factories_destroyed += m.factories_destroyed;
+        agg.engines_destroyed += m.engines_destroyed;
+        agg.los_total_shots += m.los_total_shots;
+        agg.los_redirected_shots += m.los_redirected_shots;
     }
 
     let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
@@ -236,6 +252,8 @@ fn run_batch(
             deaths: d,
             lives_count: agg.profile_spawns[i],
             kd: f64::from(k) / f64::from(d.max(1)),
+            avg_engines_per_base: agg.profile_engines_ticks[i] as f64 / alive as f64,
+            avg_base_speed: agg.profile_base_speed_sum_ticks[i] / alive as f64,
         });
     }
 
@@ -311,6 +329,11 @@ fn run_batch(
                 agg.score_by_source[3] as f64 / sum * 100.0,
             ]
         },
+        factories_destroyed_per_min: f64::from(agg.factories_destroyed) / total_min,
+        engines_destroyed_per_min: f64::from(agg.engines_destroyed) / total_min,
+        los_redirected_shots_pct: (agg.los_redirected_shots as f64
+            / agg.los_total_shots.max(1) as f64)
+            * 100.0,
     }
 }
 
@@ -321,12 +344,12 @@ fn print_report(r: &AggregatedReport) {
     );
     println!("\n[1] Archetype Matrix:");
     println!(
-        "{:<15} {:>5} {:>8} {:>9} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6}",
-        "Profile", "Slots", "Top3%", "Top3/Sl%", "Combat%", "MedScr", "Kills", "Death", "Lives", "K/D"
+        "{:<15} {:>5} {:>8} {:>9} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6} {:>5} {:>6}",
+        "Profile", "Slots", "Top3%", "Top3/Sl%", "Combat%", "MedScr", "Kills", "Death", "Lives", "K/D", "Eng", "Spd"
     );
     for p in &r.profiles {
         println!(
-            "{:<15} {:>5} {:>7.1}% {:>8.2}% {:>8.1}% {:>8} {:>6} {:>6} {:>6} {:>6.2}",
+            "{:<15} {:>5} {:>7.1}% {:>8.2}% {:>8.1}% {:>8} {:>6} {:>6} {:>6} {:>6.2} {:>5.2} {:>6.1}",
             p.profile,
             p.bot_slots,
             p.top3_share_pct,
@@ -336,7 +359,9 @@ fn print_report(r: &AggregatedReport) {
             p.kills,
             p.deaths,
             p.lives_count,
-            p.kd
+            p.kd,
+            p.avg_engines_per_base,
+            p.avg_base_speed
         );
     }
 
@@ -401,6 +426,10 @@ fn print_report(r: &AggregatedReport) {
         r.score_share_by_source_pct[1],
         r.score_share_by_source_pct[2],
         r.score_share_by_source_pct[3],
+    );
+    println!(
+        "  factories/engines destr/min: {:.2} / {:.2} | los_redirected_shots_pct: {:.1}%",
+        r.factories_destroyed_per_min, r.engines_destroyed_per_min, r.los_redirected_shots_pct
     );
 
     println!("\n[5] Kill Matrix (rows=killer, cols=victim):");

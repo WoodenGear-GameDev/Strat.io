@@ -83,7 +83,11 @@ impl World {
                             player.rally_x = target_x;
                             player.rally_y = target_y;
                             player.base_rally = if outside_zone {
-                                Some(SquadOrder { target_x, target_y })
+                                Some(SquadOrder {
+                                    target_x,
+                                    target_y,
+                                    focus_building_id: 0,
+                                })
                             } else {
                                 None
                             };
@@ -100,9 +104,14 @@ impl World {
                                 .find(|id| !player.squads.contains_key(id))
                                 .unwrap_or_else(|| *player.squads.keys().min().unwrap_or(&1));
                             player.next_squad_id = new_id;
-                            player
-                                .squads
-                                .insert(new_id, SquadOrder { target_x, target_y });
+                            player.squads.insert(
+                                new_id,
+                                SquadOrder {
+                                    target_x,
+                                    target_y,
+                                    focus_building_id: 0,
+                                },
+                            );
                             assigned_squad = Some(new_id);
                         }
                         if let Some(sid) = assigned_squad {
@@ -127,9 +136,14 @@ impl World {
                         player.army_mode = ArmyMode::Rally;
                         player.rally_x = target_x;
                         player.rally_y = target_y;
-                        player
-                            .squads
-                            .insert(squad, SquadOrder { target_x, target_y });
+                        player.squads.insert(
+                            squad,
+                            SquadOrder {
+                                target_x,
+                                target_y,
+                                focus_building_id: 0,
+                            },
+                        );
                     }
                     for u in &mut self.units {
                         if u.owner_id == player_id && u.hp > 0 && u.squad == squad {
@@ -156,6 +170,131 @@ impl World {
                         zone_ring,
                         json!({"to_ring": to_ring}),
                     );
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn cmd_set_base_move_or_focus(
+        &mut self,
+        player_id: PlayerId,
+        target_x: f32,
+        target_y: f32,
+        focus_building_id: u32,
+    ) -> Option<u8> {
+        if !target_x.is_finite() || !target_y.is_finite() {
+            return Some(3);
+        }
+        if focus_building_id != 0 {
+            let valid = self.buildings.iter().any(|b| {
+                b.id == focus_building_id && b.hp > 0 && b.owner_id != player_id
+            });
+            if !valid {
+                if let Some(p) = self.players.get_mut(&player_id) {
+                    p.base_focus_building_id = 0;
+                }
+                return Some(4);
+            }
+            if let Some(p) = self.players.get_mut(&player_id) {
+                p.base_focus_building_id = focus_building_id;
+                p.base_move_target = None;
+            }
+            return None;
+        }
+        let max_r = self.config.world.map_radius;
+        let r = target_x.hypot(target_y);
+        let (tx, ty) = if r > max_r && r > 0.001 {
+            (target_x / r * max_r, target_y / r * max_r)
+        } else {
+            (target_x, target_y)
+        };
+        if let Some(p) = self.players.get_mut(&player_id) {
+            p.base_focus_building_id = 0;
+            p.base_move_target = Some((tx, ty));
+        }
+        None
+    }
+
+    pub(super) fn cmd_set_squad_target(
+        &mut self,
+        player_id: PlayerId,
+        squad: u8,
+        mut target_x: f32,
+        mut target_y: f32,
+        focus_building_id: u32,
+    ) -> Option<u8> {
+        if !target_x.is_finite() || !target_y.is_finite() {
+            return Some(3);
+        }
+        let mut resolved_focus = 0_u32;
+        if focus_building_id != 0 {
+            if let Some(b) = self
+                .buildings
+                .iter()
+                .find(|b| b.id == focus_building_id && b.hp > 0 && b.owner_id != player_id)
+            {
+                resolved_focus = b.id;
+                if b.owner_id == 0 {
+                    target_x = b.rel_x;
+                    target_y = b.rel_y;
+                } else if let Some(z) = self.zones.get(&b.owner_id) {
+                    target_x = z.x + b.rel_x;
+                    target_y = z.y + b.rel_y;
+                }
+            }
+        }
+        let order = SquadOrder {
+            target_x,
+            target_y,
+            focus_building_id: resolved_focus,
+        };
+        if squad == 0 {
+            let has_base_units = self
+                .units
+                .iter()
+                .any(|u| u.owner_id == player_id && u.hp > 0 && u.squad == 0);
+            if !has_base_units {
+                return None;
+            }
+            let assigned = if let Some(player) = self.players.get_mut(&player_id) {
+                player.army_mode = ArmyMode::Rally;
+                player.rally_x = target_x;
+                player.rally_y = target_y;
+                player.base_rally = None;
+                let new_id = (1..=5_u8)
+                    .find(|id| !player.squads.contains_key(id))
+                    .unwrap_or_else(|| *player.squads.keys().min().unwrap_or(&1));
+                player.next_squad_id = new_id;
+                player.squads.insert(new_id, order);
+                Some(new_id)
+            } else {
+                None
+            };
+            if let Some(sid) = assigned {
+                for u in &mut self.units {
+                    if u.owner_id == player_id && u.hp > 0 && u.squad == 0 {
+                        u.squad = sid;
+                        u.target_id = 0;
+                    }
+                }
+            }
+        } else {
+            let has_squad_units = self
+                .units
+                .iter()
+                .any(|u| u.owner_id == player_id && u.hp > 0 && u.squad == squad);
+            if has_squad_units {
+                if let Some(player) = self.players.get_mut(&player_id) {
+                    player.army_mode = ArmyMode::Rally;
+                    player.rally_x = target_x;
+                    player.rally_y = target_y;
+                    player.squads.insert(squad, order);
+                }
+                for u in &mut self.units {
+                    if u.owner_id == player_id && u.hp > 0 && u.squad == squad {
+                        u.target_id = 0;
+                    }
                 }
             }
         }

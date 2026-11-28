@@ -39,6 +39,17 @@ impl World {
             ClientMessage::RepairBuilding { building_id } => {
                 self.cmd_repair_building(player_id, building_id)
             }
+            ClientMessage::SetBaseMoveOrFocus {
+                target_x,
+                target_y,
+                focus_building_id,
+            } => self.cmd_set_base_move_or_focus(player_id, target_x, target_y, focus_building_id),
+            ClientMessage::SetSquadTarget {
+                squad,
+                target_x,
+                target_y,
+                focus_building_id,
+            } => self.cmd_set_squad_target(player_id, squad, target_x, target_y, focus_building_id),
             _ => None,
         }
     }

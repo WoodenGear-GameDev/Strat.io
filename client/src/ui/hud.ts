@@ -198,11 +198,12 @@ export class HudController {
           costEl.textContent = c > 0 ? String(c) : "—";
         }
       }
+      const hk = kind === 5 ? 4 : kind === 6 ? 5 : kind;
       btn.title = beaconLocked
         ? "Узел [4] (нужно Ядро Ур. 3)"
         : tc > 0
-          ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${kind === 5 ? 4 : kind}] (${c}⚡ + ${tc}⚔)`
-          : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${kind === 5 ? 4 : kind}]`;
+          ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c}⚡ + ${tc}⚔)`
+          : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}]`;
       btn.classList.toggle(
         "cant-afford",
         !beaconLocked &&

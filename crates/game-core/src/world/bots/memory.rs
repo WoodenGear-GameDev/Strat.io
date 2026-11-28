@@ -60,6 +60,8 @@ pub(super) struct BotView {
     pub turrets: usize,
     pub barracks: usize,
     pub nodes: usize,
+    pub engines: usize,
+    pub base_focus_building_id: EntityId,
     pub combat_level_sum: u32,
     pub turret_dps_drain: f32,
     pub own_turret_power: f32,
@@ -75,6 +77,8 @@ pub(super) struct BotView {
     /// Only enemies visible inside `vision_circles` (or global Top-3 / red fog / beacons / intruder wake)
     pub enemy_threat_power: f32,
     pub visible_zones: Vec<(PlayerId, f32, f32, f32, bool, bool)>, // (pid, x, y, r, is_hive, is_protected)
+    /// (building_id, owner_id, kind, wx, wy, hp)
+    pub visible_enemy_buildings: Vec<(EntityId, PlayerId, u8, f32, f32, u16)>,
     pub visible_enemy_units: Vec<VisibleEnemyUnit>,
     pub attractors: Vec<VisibleAttractor>,
     pub red_fog: Vec<(f32, f32, f32)>, // (x, y, power)
@@ -118,6 +122,7 @@ impl World {
         let mut turrets = 0;
         let mut barracks = 0;
         let mut nodes = 0;
+        let mut engines = 0;
         let mut combat_level_sum = 0_u32;
         let mut turret_dps_drain = 0.0_f32;
         let mut own_turret_power = 0.0_f32;
@@ -168,6 +173,9 @@ impl World {
                     combat_level_sum += u32::from(b.level);
                     let vr = beacon_ext_radius(b.level) + 220.0;
                     vision_circles.push((own_zone.x + b.rel_x, own_zone.y + b.rel_y, vr));
+                }
+                6 => {
+                    engines += 1;
                 }
                 _ => {}
             }
@@ -294,6 +302,7 @@ impl World {
 
         // Scan visible buildings & global attractors
         let mut attractors = Vec::new();
+        let mut visible_enemy_buildings = Vec::new();
         let mut vis_b_stats: HashMap<PlayerId, (u8, u16, u16, u16, f32)> = HashMap::new(); // (hq_lvl, hq_hp, hq_max, gens, turret_pwr)
         for b in &self.buildings {
             if b.hp == 0 {
@@ -325,6 +334,7 @@ impl World {
             if !in_vis {
                 continue;
             }
+            visible_enemy_buildings.push((b.id, b.owner_id, b.kind, bx, by, b.hp));
             let e = vis_b_stats.entry(b.owner_id).or_insert((1, 1400, 1400, 0, 0.0));
             match b.kind {
                 0 => {
@@ -479,6 +489,8 @@ impl World {
             turrets,
             barracks,
             nodes,
+            engines,
+            base_focus_building_id: player.base_focus_building_id,
             combat_level_sum,
             turret_dps_drain,
             own_turret_power,
@@ -491,6 +503,7 @@ impl World {
             squad_unit_positions,
             enemy_threat_power,
             visible_zones,
+            visible_enemy_buildings,
             visible_enemy_units,
             attractors,
             red_fog,

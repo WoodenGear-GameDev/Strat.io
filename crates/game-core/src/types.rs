@@ -7,6 +7,7 @@ pub type EntityId = u32;
 pub struct SquadOrder {
     pub target_x: f32,
     pub target_y: f32,
+    pub focus_building_id: EntityId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +90,8 @@ pub struct PlayerState {
     pub repair_save_deadline: f32,
     pub escape_tp_deadline: f32,
     pub escape_tp_was_lv3: bool,
+    pub base_move_target: Option<(f32, f32)>,
+    pub base_focus_building_id: EntityId,
 }
 
 impl PlayerState {

@@ -8,6 +8,168 @@ use super::super::World;
 use super::{formation_offset, UnitStepCtx};
 
 impl World {
+    /// Computes base movement speed from live Engines (kind 6) and total base mass.
+    /// Returns 0.0 when no live Engines exist; capped at `max_base_speed` (125 px/s).
+    pub fn base_speed_of(&self, player_id: PlayerId) -> f32 {
+        let hq_lvl = self.hq_level_of(player_id);
+        let hq_mass = match hq_lvl {
+            0 | 1 => 4.0_f32,
+            2 => 6.5,
+            _ => 8.0,
+        };
+        let mut mass = hq_mass;
+        let mut thrust = 0.0_f32;
+        let engine_cfg = self.config.building_by_kind(6);
+        for b in &self.buildings {
+            if b.owner_id != player_id || b.hp == 0 {
+                continue;
+            }
+            match b.kind {
+                1 => mass += 0.15,
+                2 => {
+                    mass += match b.level {
+                        1 => 0.6,
+                        2 => 1.0,
+                        _ => 1.4,
+                    };
+                }
+                3 => {
+                    mass += match b.level {
+                        1 => 0.8,
+                        2 => 1.3,
+                        _ => 1.8,
+                    };
+                }
+                5 => mass += 2.0,
+                6 => {
+                    mass += 0.2;
+                    if let Some(lvl) = engine_cfg
+                        .and_then(|c| c.levels.get((b.level as usize).saturating_sub(1)))
+                    {
+                        thrust += lvl.thrust;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if thrust <= 0.0 {
+            0.0
+        } else {
+            (thrust / mass.max(1.0)).min(self.config.world.max_base_speed)
+        }
+    }
+
+    /// Moves bases equipped with Engines (kind 6) toward `base_move_target` or `base_focus_building_id`
+    /// while respecting ring boundaries (cannot fly into forbidden lower rings).
+    pub(in super::super) fn step_engine_movement(&mut self, dt: f32) {
+        let mut keys: Vec<PlayerId> = self.zones.keys().copied().collect();
+        keys.sort_unstable();
+        let map_r = self.config.world.map_radius;
+        let turret_cfg = self.config.building_by_kind(2).cloned();
+
+        for pid in keys {
+            let Some(p) = self.players.get(&pid) else {
+                continue;
+            };
+            if p.is_hive || p.pending_teleport.is_some() {
+                continue;
+            }
+            let focus_id = p.base_focus_building_id;
+            let move_target = p.base_move_target;
+            if focus_id == 0 && move_target.is_none() {
+                continue;
+            }
+            let hq_lvl = p.hq_level;
+            let speed = self.base_speed_of(pid);
+            if speed <= 0.0 {
+                continue;
+            }
+
+            let Some((zx, zy, zr)) = self.zones.get(&pid).map(|z| (z.x, z.y, z.radius)) else {
+                continue;
+            };
+
+            let (tx, ty, stop_dist) = if focus_id != 0 {
+                let Some((f_owner, f_rx, f_ry)) = self
+                    .buildings
+                    .iter()
+                    .find(|b| b.id == focus_id && b.hp > 0 && b.owner_id != pid)
+                    .map(|b| (b.owner_id, b.rel_x, b.rel_y))
+                else {
+                    if let Some(pl) = self.players.get_mut(&pid) {
+                        pl.base_focus_building_id = 0;
+                    }
+                    continue;
+                };
+                let (fx, fy) = if f_owner == 0 {
+                    (f_rx, f_ry)
+                } else if let Some(fz) = self.zones.get(&f_owner) {
+                    (fz.x + f_rx, fz.y + f_ry)
+                } else {
+                    continue;
+                };
+                // Desired approach distance: front turrets at ~85% of their max range from focus building
+                let max_t_range = self
+                    .buildings
+                    .iter()
+                    .filter(|b| b.owner_id == pid && b.kind == 2 && b.hp > 0)
+                    .filter_map(|b| {
+                        turret_cfg
+                            .as_ref()
+                            .and_then(|c| c.levels.get((b.level as usize).saturating_sub(1)))
+                            .map(|l| l.range)
+                    })
+                    .fold(0.0_f32, f32::max);
+                let front_reach = if max_t_range > 0.0 {
+                    zr + max_t_range * 0.85 - 28.0
+                } else {
+                    zr + 120.0
+                };
+                (fx, fy, front_reach.max(zr + 50.0))
+            } else if let Some((mx, my)) = move_target {
+                (mx, my, 6.0)
+            } else {
+                continue;
+            };
+
+            let dx = tx - zx;
+            let dy = ty - zy;
+            let dist = dx.hypot(dy);
+            if dist <= stop_dist {
+                if focus_id == 0 {
+                    if let Some(pl) = self.players.get_mut(&pid) {
+                        pl.base_move_target = None;
+                    }
+                }
+                continue;
+            }
+
+            let step = (dist - stop_dist).min(speed * dt);
+            let mut nx = zx + (dx / dist) * step;
+            let mut ny = zy + (dy / dist) * step;
+
+            // Never allow flying into a forbidden lower ring (or outside map)
+            let min_r = self.min_radius_for_hq(hq_lvl, zr);
+            let max_r = (map_r - zr).max(0.0);
+            let cur_r = zx.hypot(zy);
+            let new_r = nx.hypot(ny);
+            if min_r > 0.0 && cur_r >= min_r - 1.0 && new_r < min_r && new_r > 0.001 {
+                nx = nx / new_r * min_r;
+                ny = ny / new_r * min_r;
+            }
+            let clamped_r = nx.hypot(ny);
+            if clamped_r > max_r && clamped_r > 0.001 {
+                nx = nx / clamped_r * max_r;
+                ny = ny / clamped_r * max_r;
+            }
+
+            if let Some(z) = self.zones.get_mut(&pid) {
+                z.x = nx;
+                z.y = ny;
+            }
+        }
+    }
+
     /// Outward mass gravity: bases with HQ Lv 2+ are pushed outward into their target ring
     /// (`r >= min_radius_for_hq`), including Node extension disks so Ring 3 wings never overhang Ring 2.
     /// Clears HQ upgrade shield early once target ring is reached.
@@ -359,6 +521,24 @@ impl World {
                 };
                 let damage = unit_base_dmg.round() as u16;
 
+                let raw_order = raw_order.map(|mut o| {
+                    if o.focus_building_id != 0 {
+                        if let Some((_, _, fx, fy, _, fhp, _)) = ctx
+                            .building_snapshot
+                            .iter()
+                            .flatten()
+                            .copied()
+                            .find(|b| b.0 == o.focus_building_id)
+                        {
+                            if fhp > 0 {
+                                o.target_x = fx;
+                                o.target_y = fy;
+                            }
+                        }
+                    }
+                    o
+                });
+
                 let squad_order = raw_order.map(|o| {
                     let c = squad_counters.entry((u.owner_id, u.squad)).or_insert(0);
                     let slot = *c;
@@ -367,6 +547,7 @@ impl World {
                     SquadOrder {
                         target_x: o.target_x + slot_ox,
                         target_y: o.target_y + slot_oy,
+                        focus_building_id: o.focus_building_id,
                     }
                 });
                 let strict_manual = squad_order.is_some() && !owner_is_bot;

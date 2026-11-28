@@ -14,6 +14,7 @@ export interface BuildingLevelConfig {
   unit_cap_bonus?: number;
   shot_cost?: number;
   splash_radius?: number;
+  thrust?: number;
 }
 
 export interface BuildingEffectsConfig {
@@ -62,6 +63,7 @@ export interface WorldBalanceConfig {
   teleport_dist_factor: number;
   teleport_ring_penalty: number;
   teleport_charge_sec: number;
+  max_base_speed?: number;
   teleport_patrol_pull_speed: number;
   teleport_zone_clearance: number;
   teleport_node_clearance: number;

@@ -23,7 +23,7 @@ const HEX_CORNERS: [(f32, f32); 6] = [
 ];
 
 pub fn is_large_building(kind: u8) -> bool {
-    kind == 0 || kind == 2 || kind == 3 || kind == 5
+    kind == 0 || kind == 2 || kind == 3 || kind == 5 || kind == 6
 }
 
 #[inline]

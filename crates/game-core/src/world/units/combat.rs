@@ -187,7 +187,7 @@ impl World {
                 true
             });
 
-        for _pass in 0..2 {
+        for _pass in 0..3 {
             let ux1 = u.x;
             let uy1 = u.y;
             let mut pushed = false;

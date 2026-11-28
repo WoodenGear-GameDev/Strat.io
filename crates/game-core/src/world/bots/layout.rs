@@ -51,14 +51,19 @@ impl World {
                 let dist_hq = cx.hypot(cy);
                 let score = match build_kind {
                     2 => {
-                        // Turrets: outer perimeter + spread apart from other turrets
+                        // Turrets: outer perimeter + spread apart; TempoHybrid strongly prioritizes outer shell
                         let min_t_dist = view
                             .own_buildings
                             .iter()
                             .filter(|b| b.kind == 2)
                             .map(|b| (cx - b.rel_x).hypot(cy - b.rel_y))
                             .fold(150.0_f32, f32::min);
-                        dist_hq * 0.85 + min_t_dist * 0.45
+                        let outer_w = if profile.id == BotProfileId::TempoHybrid {
+                            1.45
+                        } else {
+                            0.85
+                        };
+                        dist_hq * outer_w + min_t_dist * 0.45
                     }
                     5 => {
                         // Nodes: outer hexes, spread apart from existing nodes
@@ -96,10 +101,28 @@ impl World {
                         };
                         dist_hq * 1.25 + min_n_dist.min(180.0) + wing_bias
                     }
+                    6 => {
+                        // Engines: protected inner/rear layer shielded by turrets
+                        let near_turrets = view
+                            .own_buildings
+                            .iter()
+                            .filter(|b| b.kind == 2 && (cx - b.rel_x).hypot(cy - b.rel_y) <= 115.0)
+                            .count() as f32;
+                        let dir_x = if dist_hq > 1.0 { cx / dist_hq } else { 0.0 };
+                        let dir_y = if dist_hq > 1.0 { cy / dist_hq } else { 0.0 };
+                        let rear_align = nearest_enemy_dir
+                            .map(|(ex, ey)| -(dir_x * ex + dir_y * ey) * 55.0)
+                            .unwrap_or(0.0);
+                        near_turrets * 75.0 + rear_align - dist_hq * 0.45
+                    }
                     _ => {
-                        // Barracks: middle ring (protected behind turrets, outside inner gen core)
-                        let ideal_r = if view.hq_lvl >= 2 { 85.0 } else { 60.0 };
-                        -((dist_hq - ideal_r).abs())
+                        // Barracks: TempoHybrid tucks fragile factories into inner ring behind outer turrets
+                        if profile.id == BotProfileId::TempoHybrid {
+                            -((dist_hq - 58.0).abs()) * 1.5
+                        } else {
+                            let ideal_r = if view.hq_lvl >= 2 { 85.0 } else { 60.0 };
+                            -((dist_hq - ideal_r).abs())
+                        }
                     }
                 };
                 if best.as_ref().is_none_or(|&(_, bs)| score > bs) {

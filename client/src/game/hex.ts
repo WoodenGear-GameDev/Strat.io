@@ -43,7 +43,7 @@ export function triKey(q: number, r: number, s: number): string {
 }
 
 export function isLargeBuilding(kind: number): boolean {
-  return kind === 0 || kind === 2 || kind === 3 || kind === 5;
+  return kind === 0 || kind === 2 || kind === 3 || kind === 5 || kind === 6;
 }
 
 export function hexToRel(q: number, r: number): Point2D {

@@ -129,4 +129,12 @@ pub struct SimMetrics {
 
     /// Cumulative score earned by non-hive players: [0]=drones, [1]=modules, [2]=hq, [3]=pve
     pub score_by_source: [u64; 4],
+
+    /// Per-profile live Engine counts and base speeds summed over alive ticks
+    pub profile_engines_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_base_speed_sum_ticks: [f64; NUM_BOT_PROFILES],
+    pub factories_destroyed: u32,
+    pub engines_destroyed: u32,
+    pub los_total_shots: u64,
+    pub los_redirected_shots: u64,
 }

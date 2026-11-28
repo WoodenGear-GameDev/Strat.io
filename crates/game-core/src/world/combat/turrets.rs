@@ -5,12 +5,15 @@ use crate::telemetry::{SRC_TURRET_1, SRC_TURRET_2, SRC_TURRET_3};
 use crate::types::{EntityId, PlayerId, Projectile};
 
 use super::super::World;
+use super::los::raycast_first_enemy_building;
 
 impl World {
     pub(in super::super) fn step_turrets(&mut self, dt: f32) {
         let mut new_projectiles: Vec<Projectile> = Vec::new();
         let mut turret_ready_ticks: u64 = 0;
         let mut turret_starved_ticks: u64 = 0;
+        let mut los_total_shots: u64 = 0;
+        let mut los_redirected_shots: u64 = 0;
         let mut player_energy: HashMap<PlayerId, f32> = self
             .players
             .iter()
@@ -64,39 +67,98 @@ impl World {
                 let mut best_hp = u16::MAX;
                 let mut best_dist2 = base_range * base_range;
                 let mut target_info: Option<(EntityId, usize, bool, f32, f32)> = None;
+                let mut was_los_redirected = false;
+
+                // 0. Base focus target (SetBaseMoveOrFocus): turrets in range of the focus ray
+                // shoot strictly along the focus ray (auto-chewing blocking enemy modules), ignoring drones.
+                // Turrets out of range fall through to normal auto-defense.
+                let focus_id = players
+                    .get(&owner_id)
+                    .map(|p| p.base_focus_building_id)
+                    .unwrap_or(0);
+                if focus_id != 0 {
+                    if let Some((fb_id, _f_owner, fx, fy, f_br, _f_hp, _)) = building_snap
+                        .iter()
+                        .flatten()
+                        .copied()
+                        .find(|b| b.0 == focus_id && b.5 > 0 && b.1 != owner_id)
+                    {
+                        let f_protected = _f_owner != 0
+                            && players
+                                .get(&_f_owner)
+                                .is_some_and(|p| p.spawn_protection_left > 0.0);
+                        if !f_protected {
+                            if let Some((hit_id, hit_idx, hx, hy, h_br, _)) =
+                                raycast_first_enemy_building(
+                                    bx,
+                                    by,
+                                    fx,
+                                    fy,
+                                    owner_id,
+                                    0.0,
+                                    building_grid,
+                                    building_snap,
+                                    players,
+                                )
+                            {
+                                let hd2 = (hx - bx) * (hx - bx) + (hy - by) * (hy - by);
+                                let reach = base_range + h_br;
+                                if hd2 <= reach * reach {
+                                    target_info = Some((hit_id, hit_idx, true, hx, hy));
+                                    if hit_id != fb_id {
+                                        was_los_redirected = true;
+                                    }
+                                }
+                            } else {
+                                let fd2 = (fx - bx) * (fx - bx) + (fy - by) * (fy - by);
+                                let reach = base_range + f_br;
+                                if fd2 <= reach * reach {
+                                    if let Some(f_idx) = building_snap
+                                        .iter()
+                                        .position(|s| s.is_some_and(|x| x.0 == fb_id))
+                                    {
+                                        target_info = Some((fb_id, f_idx, true, fx, fy));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // 1. Immediate self-defense: enemy units within <= 65 px of base edge or turret
-                let close_zone_r2 = (zone.radius + 65.0) * (zone.radius + 65.0);
-                let close_turret_r2 = 65.0 * 65.0;
-                let mut urgent_hp = u16::MAX;
-                let mut urgent_d2 = base_range * base_range;
-                unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
-                    let u = &units[ui];
-                    if u.owner_id == owner_id || u.hp == 0 {
-                        return;
-                    }
-                    if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
-                        return;
-                    }
-                    let zdx = ux - zone.x;
-                    let zdy = uy - zone.y;
-                    if d2 > close_turret_r2 && (zdx * zdx + zdy * zdy) > close_zone_r2 {
-                        return;
-                    }
-                    if !(u.hp < urgent_hp || (u.hp == urgent_hp && d2 < urgent_d2)) {
-                        return;
-                    }
-                    if u.owner_id != 0
-                        && players
-                            .get(&u.owner_id)
-                            .is_some_and(|p| p.spawn_protection_left > 0.0)
-                    {
-                        return;
-                    }
-                    urgent_hp = u.hp;
-                    urgent_d2 = d2;
-                    target_info = Some((u.id, ui, false, ux, uy));
-                });
+                if target_info.is_none() {
+                    let close_zone_r2 = (zone.radius + 65.0) * (zone.radius + 65.0);
+                    let close_turret_r2 = 65.0 * 65.0;
+                    let mut urgent_hp = u16::MAX;
+                    let mut urgent_d2 = base_range * base_range;
+                    unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
+                        let u = &units[ui];
+                        if u.owner_id == owner_id || u.hp == 0 {
+                            return;
+                        }
+                        if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
+                            return;
+                        }
+                        let zdx = ux - zone.x;
+                        let zdy = uy - zone.y;
+                        if d2 > close_turret_r2 && (zdx * zdx + zdy * zdy) > close_zone_r2 {
+                            return;
+                        }
+                        if !(u.hp < urgent_hp || (u.hp == urgent_hp && d2 < urgent_d2)) {
+                            return;
+                        }
+                        if u.owner_id != 0
+                            && players
+                                .get(&u.owner_id)
+                                .is_some_and(|p| p.spawn_protection_left > 0.0)
+                        {
+                            return;
+                        }
+                        urgent_hp = u.hp;
+                        urgent_d2 = d2;
+                        target_info = Some((u.id, ui, false, ux, uy));
+                    });
+                }
 
                 // 2. Siege priority: enemy HQ (kind=0) or enemy Turret (kind=2) in range
                 if target_info.is_none() {
@@ -174,7 +236,31 @@ impl World {
                     });
                 }
 
-                if let Some((target_id, target_idx, target_is_building, tx, ty)) = target_info {
+                if let Some((mut target_id, mut target_idx, mut target_is_building, mut tx, mut ty)) =
+                    target_info
+                {
+                    // Strict physical LoS check: enemy buildings always shield inner modules/HQ
+                    if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
+                        bx,
+                        by,
+                        tx,
+                        ty,
+                        owner_id,
+                        0.0,
+                        building_grid,
+                        building_snap,
+                        players,
+                    ) {
+                        if !target_is_building || hit_id != target_id {
+                            target_id = hit_id;
+                            target_idx = hit_idx;
+                            target_is_building = true;
+                            tx = hx;
+                            ty = hy;
+                            was_los_redirected = true;
+                        }
+                    }
+
                     let shot_cost = lvl.shot_cost;
                     turret_ready_ticks += 1;
                     if shot_cost > 0.0 {
@@ -185,6 +271,10 @@ impl World {
                             continue;
                         }
                         player_energy.insert(owner_id, cur_e - shot_cost);
+                    }
+                    los_total_shots += 1;
+                    if was_los_redirected {
+                        los_redirected_shots += 1;
                     }
                     let fire_rate = lvl.fire_rate;
                     let base_dmg = lvl.damage;
@@ -240,6 +330,8 @@ impl World {
         if self.metrics_enabled {
             self.metrics.turret_ready_with_target_ticks += turret_ready_ticks;
             self.metrics.turret_starved_ticks += turret_starved_ticks;
+            self.metrics.los_total_shots += los_total_shots;
+            self.metrics.los_redirected_shots += los_redirected_shots;
         }
         if !new_projectiles.is_empty() {
             for p in &mut new_projectiles {

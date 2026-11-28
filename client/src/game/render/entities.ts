@@ -154,6 +154,19 @@ export function drawBuildings(
         ctx.fillStyle = isOwn ? "#a8c7fa" : isHive ? "#86efac" : "#f2b8b5";
         drawPolygon(ctx, x, y, 8, 3);
         break;
+      case 6: // Движок (Large 1-hex thruster module)
+        ctx.fillStyle = isOwn ? "#4f6d9a" : isHive ? "#2e8b57" : "#a65545";
+        drawPolygon(ctx, x, y, 30, 6);
+        ctx.fillStyle = isOwn ? "#263b5c" : isHive ? "#1b5e3a" : "#6e3229";
+        ctx.beginPath();
+        ctx.arc(x, y, 15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = isOwn ? "#7dd3fc" : isHive ? "#86efac" : "#fda4af";
+        ctx.beginPath();
+        ctx.arc(x, y, 7.5 + Math.sin(now * 0.01) * 1.4, 0, Math.PI * 2);
+        ctx.fill();
+        break;
       default:
         ctx.beginPath();
         ctx.arc(x, y, radius, 0, Math.PI * 2);

@@ -67,7 +67,12 @@ impl World {
             candidates.push((u * profile.w_eco, UtilityAction::Cmd(cmd)));
         }
 
-        // 5. OffensiveBaseDrop (TurretDropper / BorderBully / Hybrid jump to 120px clearance)
+        // 5a. BaseFocus & Engine pursuit (turret bases focus fire and fly in on Engines)
+        if let Some((u, cmd)) = self.eval_base_focus_and_move(view, profile, memory) {
+            candidates.push((u, UtilityAction::Cmd(cmd)));
+        }
+
+        // 5b. OffensiveBaseDrop (TurretDropper / BorderBully / Hybrid jump to clearance)
         if !view.pending_teleport && profile.w_base_drop > 0.05 {
             if let Some((u, tx, ty)) = self.eval_offensive_base_drop(pid, view, profile, memory) {
                 candidates.push((u * profile.w_base_drop, UtilityAction::OffensiveTp(tx, ty)));
@@ -392,6 +397,17 @@ impl World {
                 || (view.turrets as f32) < (combat_total as f32 + 1.0) * profile.turret_share);
         let want_barrack = profile.barrack_share > 0.0 && !want_turret;
 
+        let target_engines = if view.hq_lvl >= 3 {
+            profile.target_engines_lv3
+        } else {
+            profile.target_engines_lv12
+        };
+        let engine_t_cost = self
+            .config
+            .building_by_kind(6)
+            .and_then(|c| c.levels.first())
+            .map(|l| l.trophy_cost)
+            .unwrap_or(15.0);
         let node_t_cost = self.node_trophy_cost(view.nodes as i32);
         let hybrid_ring3_nodes =
             profile.id == BotProfileId::TempoHybrid && view.nodes < profile.desired_nodes;
@@ -426,6 +442,12 @@ impl World {
         } else if reserve_last_hex_for_node {
             // Keep the last open hex available until enough energy/essence is saved for a Node
             None
+        } else if view.engines < target_engines
+            && free_hexes > 0
+            && combat_total >= 2
+            && view.trophies >= engine_t_cost
+        {
+            Some((6, if profile.scout_barrack_only { 0.83 } else { 0.80 }))
         } else if view.gens < target_gens && free_rhombuses > 0 && (free_hexes >= 2 || combat_total >= 2) {
             Some((1, 0.74))
         } else if free_hexes > 0 {
@@ -445,7 +467,13 @@ impl World {
         let mut best_build: Option<(f32, u8)> = None;
         if let Some((bk, score)) = build_kind_cand {
             let e_cost = self.building_build_cost(bk);
-            let t_cost = if bk == 5 { node_t_cost } else { 0.0 };
+            let t_cost = if bk == 5 {
+                node_t_cost
+            } else if bk == 6 {
+                engine_t_cost
+            } else {
+                0.0
+            };
             if avail_e >= e_cost && view.trophies >= t_cost {
                 best_build = Some((score, bk));
             }
@@ -470,6 +498,7 @@ impl World {
             let score = match b.kind {
                 2 => if view.in_combat { 0.84 } else { 0.76 },
                 3 => if b.level == 1 { 0.82 } else { 0.75 },
+                6 => if profile.scout_barrack_only { 0.78 } else { 0.71 },
                 1 => if !view.in_combat { 0.73 } else { 0.55 },
                 5 => 0.52,
                 _ => 0.4,
@@ -500,6 +529,69 @@ impl World {
             }
             (None, None) => None,
         }
+    }
+
+    fn eval_base_focus_and_move(
+        &self,
+        view: &BotView,
+        profile: &BotProfile,
+        memory: &HashMap<PlayerId, BotKnownTarget>,
+    ) -> Option<(f32, ClientMessage)> {
+        if view.turrets < 2 {
+            return None;
+        }
+        let max_engage_d = if view.engines > 0 { 1150.0 } else { 520.0 };
+        let mut best: Option<(f32, u32, f32, f32)> = None;
+        for &(tid, ex, ey, _er, is_hive, is_prot) in &view.visible_zones {
+            if is_prot || is_hive {
+                continue;
+            }
+            let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
+            if d > max_engage_d {
+                continue;
+            }
+            let enemy_def = memory
+                .get(&tid)
+                .map(|m| m.turret_power + m.defending_unit_power * 0.65)
+                .unwrap_or(8.0);
+            if view.own_turret_power < enemy_def * 0.90 && d > 520.0 {
+                continue;
+            }
+            // Pick highest-priority visible building of this enemy (HQ -> Factory -> Turret -> Node -> any)
+            let focus_b = view
+                .visible_enemy_buildings
+                .iter()
+                .filter(|b| b.1 == tid)
+                .min_by_key(|b| match b.2 {
+                    0 => 0_u8,
+                    3 => 1,
+                    2 => 2,
+                    5 => 3,
+                    6 => 4,
+                    _ => 5,
+                });
+            let Some(&(bid, _, _, bx, by, _)) = focus_b else {
+                continue;
+            };
+            let score = ((view.own_turret_power / enemy_def.max(1.0)).min(2.2) * 0.45)
+                / (1.0 + d / 900.0)
+                * if profile.scout_barrack_only { 1.35 } else { 1.0 };
+            if best.is_none_or(|(bs, _, _, _)| score > bs) {
+                best = Some((score, bid, bx, by));
+            }
+        }
+        let (score, bid, bx, by) = best?;
+        if view.base_focus_building_id == bid {
+            return None;
+        }
+        Some((
+            score.clamp(0.55, 0.94),
+            ClientMessage::SetBaseMoveOrFocus {
+                target_x: bx,
+                target_y: by,
+                focus_building_id: bid,
+            },
+        ))
     }
 
     fn eval_offensive_base_drop(
@@ -541,7 +633,14 @@ impl World {
 
         let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
         let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
-        let close_skip_pad = if profile.scout_barrack_only { 90.0 } else { 120.0 };
+        // If equipped with Engines, fly in for close/medium targets and reserve TP for long jumps
+        let close_skip_pad = if view.engines > 0 {
+            520.0
+        } else if profile.scout_barrack_only {
+            90.0
+        } else {
+            120.0
+        };
 
         // Look for a visible enemy base we out-DPS with our turrets
         let mut best: Option<(f32, f32, f32)> = None;
@@ -628,7 +727,7 @@ impl World {
             (1.0 - (est_sec * dps_pct).clamp(0.0, 0.96)).max(0.04)
         };
 
-        let mut best_target: Option<(f32, f32, f32)> = None; // (utility, tx, ty)
+        let mut best_target: Option<(f32, f32, f32, u32)> = None; // (utility, tx, ty, focus_bid)
 
         // 1. Evaluate global Beacons (Attractors) with pressure-field survival accounting
         if view.own_combat_power >= 3.0 && profile.w_beacon > 0.1 {
@@ -641,8 +740,8 @@ impl World {
                 let hp_ratio = f32::from(a.hp) / f32::from(a.max_hp.max(1));
                 let finish = if hp_ratio < 0.55 { 1.45 } else { 1.0 };
                 let u = ((0.78 * finish * surv) / (1.0 + d / 1600.0)) * profile.w_beacon;
-                if best_target.is_none_or(|(bu, _, _)| u > bu) {
-                    best_target = Some((u, a.x, a.y));
+                if best_target.is_none_or(|(bu, _, _, _)| u > bu) {
+                    best_target = Some((u, a.x, a.y, 0));
                 }
             }
         }
@@ -682,44 +781,74 @@ impl World {
             } else {
                 1.0
             };
+            // Honest bonus against undefended / turretless bases observed in BotView/SpatialMemory
+            let naked_bonus = if !kt.is_hive && (kt.turret_power < 0.5 || kt.defending_unit_power < 0.5) {
+                1.35
+            } else {
+                1.0
+            };
             let w = if kt.is_hive { profile.w_hive } else { profile.w_attack };
-            let u = ((0.65 * finish * opp_bonus * win_ratio.min(2.0) * 0.5) / (1.0 + d / 1500.0)) * w;
-            if best_target.is_none_or(|(bu, _, _)| u > bu) {
-                best_target = Some((u, kt.x, kt.y));
+            let u = ((0.65 * finish * opp_bonus * naked_bonus * win_ratio.min(2.0) * 0.5)
+                / (1.0 + d / 1500.0))
+                * w;
+            // Pick a visible enemy building to focus-chew (Factories -> Engines -> Nodes -> HQ)
+            let focus_b = view
+                .visible_enemy_buildings
+                .iter()
+                .filter(|b| b.1 == tid)
+                .min_by_key(|b| {
+                    let prio = match b.2 {
+                        3 => 0_u8,
+                        6 => 1,
+                        5 => 2,
+                        0 => 3,
+                        _ => 4,
+                    };
+                    (prio, b.5)
+                });
+            let (fx, fy, fbid) = focus_b
+                .map(|&(bid, _, _, bx, by, _)| (bx, by, bid))
+                .unwrap_or((kt.x, kt.y, 0));
+            if best_target.is_none_or(|(bu, _, _, _)| u > bu) {
+                best_target = Some((u, fx, fy, fbid));
             }
         }
 
-        let (best_u, tx, ty) = best_target?;
+        let (best_u, tx, ty, focus_bid) = best_target?;
 
-        // Pick squad to send (existing squad or garrison)
-        let cmd = if let Some(&(sq, _, _, _)) = view.live_squads.first() {
-            let already = view.squad_orders.get(&sq).is_some_and(|o| {
-                (o.target_x - tx).powi(2) + (o.target_y - ty).powi(2) <= 130.0 * 130.0
-            });
-            if !already {
+        let make_cmd = |sq: u8| -> ClientMessage {
+            if focus_bid != 0 {
+                ClientMessage::SetSquadTarget {
+                    squad: sq,
+                    target_x: tx,
+                    target_y: ty,
+                    focus_building_id: focus_bid,
+                }
+            } else {
                 ClientMessage::ArmyCommand {
                     squad: sq,
                     mode: 1,
                     target_x: tx,
                     target_y: ty,
                 }
+            }
+        };
+
+        // Pick squad to send (existing squad or garrison)
+        let cmd = if let Some(&(sq, _, _, _)) = view.live_squads.first() {
+            let already = view.squad_orders.get(&sq).is_some_and(|o| {
+                o.focus_building_id == focus_bid
+                    && (o.target_x - tx).powi(2) + (o.target_y - ty).powi(2) <= 130.0 * 130.0
+            });
+            if !already {
+                make_cmd(sq)
             } else if garrison_ready {
-                ClientMessage::ArmyCommand {
-                    squad: 0,
-                    mode: 1,
-                    target_x: tx,
-                    target_y: ty,
-                }
+                make_cmd(0)
             } else {
                 return None;
             }
         } else {
-            ClientMessage::ArmyCommand {
-                squad: 0,
-                mode: 1,
-                target_x: tx,
-                target_y: ty,
-            }
+            make_cmd(0)
         };
 
         let target_in_safe_ring = border_r <= 0.0 || tx.hypot(ty) >= border_r;

@@ -3,6 +3,8 @@ import {
   encodeArmyCommand,
   encodeBuild,
   encodeSellBuilding,
+  encodeSetBaseMoveOrFocus,
+  encodeSetSquadTarget,
   encodeTeleportZone,
   encodeUpgradeBuilding,
 } from "../protocol.ts";
@@ -29,6 +31,38 @@ export function findOwnBuildingAt(
     if (d <= r + pad && d < bestDist) {
       bestDist = d;
       foundId = b.id;
+    }
+  }
+  return foundId;
+}
+
+export function findEnemyBuildingAt(
+  ctrl: InputController,
+  wx: number,
+  wy: number,
+  isTouch: boolean,
+): number | null {
+  if (ctrl.state.playerId === null) return null;
+  const pad = isTouch ? 10 : 6;
+  let foundId: number | null = null;
+  let bestDist = Infinity;
+  for (const b of ctrl.state.buildings.values()) {
+    if (b.ownerId === ctrl.state.playerId || b.hp <= 0) continue;
+    const z = ctrl.state.zones.get(b.ownerId);
+    if (!z) continue;
+    const r = getBuildingRadius(ctrl.state.balance, b.kind);
+    const d = Math.hypot(wx - (z.x + b.relX), wy - (z.y + b.relY));
+    if (d <= r + pad && d < bestDist) {
+      bestDist = d;
+      foundId = b.id;
+    }
+  }
+  for (const a of ctrl.state.attractors) {
+    if (a.hp <= 0) continue;
+    const d = Math.hypot(wx - a.x, wy - a.y);
+    if (d <= a.radius + pad && d < bestDist) {
+      bestDist = d;
+      foundId = a.id;
     }
   }
   return foundId;
@@ -150,13 +184,18 @@ export function issueSquadOrder(
     ctrl.state.pendingNewSquadPrevIds = new Set(combat.map((c) => c.squad));
   }
 
+  const focusId = findEnemyBuildingAt(ctrl, wx, wy, false) ?? 0;
   ctrl.state.armyMode = 1;
   ctrl.state.rallyPoint = { x: wx, y: wy };
   if (targetSquad > 0) {
     ctrl.state.squadOrders.set(targetSquad, { x: wx, y: wy });
     ctrl.renderer.resumeFollow();
   }
-  ctrl.transport.send(encodeArmyCommand(targetSquad, 1, wx, wy));
+  if (focusId !== 0 || targetSquad > 0) {
+    ctrl.transport.send(encodeSetSquadTarget(targetSquad, wx, wy, focusId));
+  } else {
+    ctrl.transport.send(encodeArmyCommand(targetSquad, 1, wx, wy));
+  }
 }
 
 export function handlePrimaryAction(
@@ -240,6 +279,21 @@ export function handlePrimaryAction(
   if (ctrl.state.rallySelectMode) {
     ctrl.sendRally(screenX, screenY);
     return false;
+  }
+
+  // Base selected (squad 0): click on enemy building focuses turrets + moves Engines;
+  // click on empty ground moves base (if Engines exist) and clears base focus.
+  const enemyBid = findEnemyBuildingAt(ctrl, w.x, w.y, isTouch);
+  if (enemyBid !== null) {
+    ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, enemyBid));
+    ctrl.callbacks.onToast("Фокус базы установлен");
+  } else {
+    const hasEngine = Array.from(ctrl.state.buildings.values()).some(
+      (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
+    );
+    if (hasEngine) {
+      ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
+    }
   }
 
   ctrl.callbacks.onUiChange();

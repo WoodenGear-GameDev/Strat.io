@@ -1,5 +1,6 @@
 use crate::types::{EntityId, SquadOrder, Unit};
 
+use super::super::combat::los::raycast_first_enemy_building;
 use super::super::World;
 use super::{UnitStepCtx, UnitTarget};
 
@@ -21,6 +22,53 @@ impl World {
         unit_hit_r: f32,
     ) -> UnitTarget {
         let should_rescan = ((cur_tick.wrapping_add(u.id)) & 3) == 0;
+        let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
+
+        // 0. Squad focus_building_id (SetSquadTarget): break through to the focused enemy building,
+        // ignoring enemy drones; if blocked by another enemy module on the ray, chew through the blocker first.
+        if let Some(ro) = raw_order {
+            if ro.focus_building_id != 0 {
+                if let Some((fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind)) = ctx
+                    .building_snapshot
+                    .iter()
+                    .flatten()
+                    .copied()
+                    .find(|b| b.0 == ro.focus_building_id && b.5 > 0 && b.1 != u.owner_id)
+                {
+                    if !ctx.is_protected(f_owner) {
+                        let resolved = if let Some((bid, bi, bx, by, br, bkind)) =
+                            raycast_first_enemy_building(
+                                u.x,
+                                u.y,
+                                fx,
+                                fy,
+                                u.owner_id,
+                                los_pad,
+                                ctx.b_grid,
+                                ctx.building_snapshot,
+                                ctx.players,
+                            ) {
+                            Some((bid, bi, bx, by, br, bkind))
+                        } else {
+                            ctx.building_snapshot
+                                .iter()
+                                .position(|s| s.is_some_and(|x| x.0 == fb_id))
+                                .map(|bi| (fb_id, bi, fx, fy, f_br, f_kind))
+                        };
+                        if let Some((bid, bi, bx, by, br, bkind)) = resolved {
+                            u.target_id = bid;
+                            u.target_idx = bi;
+                            u.target_is_building = true;
+                            return UnitTarget {
+                                unit: None,
+                                building: Some((bid, bi, bx, by, br, bkind)),
+                                hold_course: false,
+                            };
+                        }
+                    }
+                }
+            }
+        }
 
         // 1. O(1) validation of cached target (avoids 75%+ of spatial queries)
         if u.target_id != 0 {
@@ -102,6 +150,33 @@ impl World {
                         };
                         if valid {
                             if !should_rescan {
+                                // Enforce physical LoS even on cached building target
+                                if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) =
+                                    raycast_first_enemy_building(
+                                        u.x,
+                                        u.y,
+                                        bx,
+                                        by,
+                                        u.owner_id,
+                                        los_pad,
+                                        ctx.b_grid,
+                                        ctx.building_snapshot,
+                                        ctx.players,
+                                    )
+                                {
+                                    u.target_id = h_bid;
+                                    u.target_idx = h_bi;
+                                    u.target_is_building = true;
+                                    return UnitTarget {
+                                        unit: None,
+                                        building: Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)),
+                                        hold_course: if at_manual_target {
+                                            false
+                                        } else {
+                                            hold_course
+                                        },
+                                    };
+                                }
                                 return UnitTarget {
                                     unit: None,
                                     building: Some((bid, u.target_idx, bx, by, br, bkind)),
@@ -387,6 +462,27 @@ impl World {
                             target_building = Some((bid, bi, bx, by, br, bkind));
                         }
                     });
+            }
+        }
+
+        // Physical LoS enforcement: if chosen building target is shielded by another live enemy module,
+        // redirect attack to the closest blocking enemy module on the ray.
+        if let Some((bid, _, bx, by, _, _)) = target_building {
+            let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
+            if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) = raycast_first_enemy_building(
+                u.x,
+                u.y,
+                bx,
+                by,
+                u.owner_id,
+                los_pad,
+                ctx.b_grid,
+                ctx.building_snapshot,
+                ctx.players,
+            ) {
+                if h_bid != bid {
+                    target_building = Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind));
+                }
             }
         }
 

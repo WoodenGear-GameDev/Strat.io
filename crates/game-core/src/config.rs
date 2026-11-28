@@ -180,6 +180,8 @@ pub struct WorldConfig {
     pub teleport_ring_penalty: f32,
     #[serde(default = "default_tp_charge_sec")]
     pub teleport_charge_sec: f32,
+    #[serde(default = "default_max_base_speed")]
+    pub max_base_speed: f32,
     #[serde(default = "default_drone_kill_score_mult")]
     pub drone_kill_score_mult: f32,
     #[serde(default = "default_module_kill_score_mult")]
@@ -241,6 +243,9 @@ fn default_tp_ring() -> f32 {
 }
 fn default_tp_charge_sec() -> f32 {
     2.1
+}
+fn default_max_base_speed() -> f32 {
+    125.0
 }
 fn default_drone_kill_score_mult() -> f32 {
     0.04
@@ -324,6 +329,8 @@ pub struct BuildingLevelConfig {
     pub shot_cost: f32,
     #[serde(default)]
     pub splash_radius: f32,
+    #[serde(default)]
+    pub thrust: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

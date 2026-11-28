@@ -204,6 +204,7 @@ impl World {
 
         self.step_bots(dt);
         self.step_pve(dt);
+        self.step_engine_movement(dt);
         self.step_mass_gravity(dt);
         self.step_zone_repulsion(dt);
         self.step_income_and_spawning(dt);
@@ -300,6 +301,34 @@ impl World {
                 self.metrics.drones_alive_ring_ticks[r_idx] += 1;
             }
         }
+
+        // Track per-profile live Engine count and base speed
+        let mut engine_counts_by_owner: std::collections::HashMap<PlayerId, u64> =
+            std::collections::HashMap::new();
+        for b in &self.buildings {
+            if b.kind == 6 && b.hp > 0 {
+                *engine_counts_by_owner.entry(b.owner_id).or_insert(0) += 1;
+            }
+        }
+        let speed_samples: Vec<(usize, u64, f64)> = self
+            .players
+            .values()
+            .filter(|p| p.is_bot && !p.is_hive)
+            .map(|p| {
+                let idx = usize::from(p.bot_archetype).min(crate::metrics::NUM_BOT_PROFILES - 1);
+                let eng = engine_counts_by_owner.get(&p.id).copied().unwrap_or(0);
+                let spd = if eng > 0 {
+                    f64::from(self.base_speed_of(p.id))
+                } else {
+                    0.0
+                };
+                (idx, eng, spd)
+            })
+            .collect();
+        for (idx, eng, spd) in speed_samples {
+            self.metrics.profile_engines_ticks[idx] += eng;
+            self.metrics.profile_base_speed_sum_ticks[idx] += spd;
+        }
     }
 
     pub fn step_profiled(&mut self, dt: f32, timings: &mut StepTimings) -> Vec<GameOverEvent> {
@@ -317,6 +346,7 @@ impl World {
         self.step_bots(dt);
         self.step_pve(dt);
         let t1 = Instant::now();
+        self.step_engine_movement(dt);
         self.step_mass_gravity(dt);
         self.step_zone_repulsion(dt);
         let t2 = Instant::now();

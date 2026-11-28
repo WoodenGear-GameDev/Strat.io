@@ -38,6 +38,17 @@ pub enum ClientMessage {
     RepairBuilding {
         building_id: u32,
     },
+    SetBaseMoveOrFocus {
+        target_x: f32,
+        target_y: f32,
+        focus_building_id: u32,
+    },
+    SetSquadTarget {
+        squad: u8,
+        target_x: f32,
+        target_y: f32,
+        focus_building_id: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +287,17 @@ impl ClientMessage {
             }),
             0x0B => Ok(Self::RepairBuilding {
                 building_id: r.read_u32()?,
+            }),
+            0x0C => Ok(Self::SetBaseMoveOrFocus {
+                target_x: r.read_f32()?,
+                target_y: r.read_f32()?,
+                focus_building_id: r.read_u32()?,
+            }),
+            0x0D => Ok(Self::SetSquadTarget {
+                squad: r.read_u8()?,
+                target_x: r.read_f32()?,
+                target_y: r.read_f32()?,
+                focus_building_id: r.read_u32()?,
             }),
             other => Err(ProtocolError::UnknownOpcode(other)),
         }

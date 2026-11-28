@@ -204,6 +204,36 @@ export function encodeRepairBuilding(buildingId: number): Uint8Array {
   return new Uint8Array(buf);
 }
 
+export function encodeSetBaseMoveOrFocus(
+  targetX: number,
+  targetY: number,
+  focusBuildingId = 0,
+): Uint8Array {
+  const buf = new ArrayBuffer(13);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x0c);
+  view.setFloat32(1, targetX, true);
+  view.setFloat32(5, targetY, true);
+  view.setUint32(9, focusBuildingId >>> 0, true);
+  return new Uint8Array(buf);
+}
+
+export function encodeSetSquadTarget(
+  squad: number,
+  targetX: number,
+  targetY: number,
+  focusBuildingId = 0,
+): Uint8Array {
+  const buf = new ArrayBuffer(14);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x0d);
+  view.setUint8(1, squad & 0xff);
+  view.setFloat32(2, targetX, true);
+  view.setFloat32(6, targetY, true);
+  view.setUint32(10, focusBuildingId >>> 0, true);
+  return new Uint8Array(buf);
+}
+
 export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
   if (data.length === 0) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);

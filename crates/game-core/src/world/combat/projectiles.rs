@@ -4,6 +4,7 @@ use crate::telemetry::DST_BUILDING_OFFSET;
 use crate::types::PlayerId;
 
 use super::super::World;
+use super::los::raycast_first_enemy_building;
 
 impl World {
     pub(in super::super) fn step_projectiles(&mut self, dt: f32) {
@@ -37,6 +38,7 @@ impl World {
 
         {
             let unit_grid = &self.unit_grid;
+            let building_grid = &self.building_grid;
             let unit_snap = &mut self.unit_world_snap;
             let building_snap = &mut self.building_world_snap;
             let units = &mut self.units;
@@ -46,10 +48,38 @@ impl World {
             let attractor_damage = &mut self.attractor_damage;
 
             projectiles.retain_mut(|p| {
+                let prev_x = p.x;
+                let prev_y = p.y;
                 p.ttl -= dt;
+                let step_dt = if p.ttl > 0.0 { dt } else { (dt + p.ttl).max(0.0) };
+                let next_x = if p.ttl > 0.0 { prev_x + p.vx * step_dt } else { p.target_x };
+                let next_y = if p.ttl > 0.0 { prev_y + p.vy * step_dt } else { p.target_y };
+
+                // Strict in-flight physical LoS: projectile always hits the first enemy building on its path
+                if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
+                    prev_x,
+                    prev_y,
+                    next_x,
+                    next_y,
+                    p.owner_id,
+                    0.0,
+                    building_grid,
+                    building_snap,
+                    players,
+                ) {
+                    if !p.target_is_building || hit_id != p.target_id {
+                        p.target_id = hit_id;
+                        p.target_idx = hit_idx;
+                        p.target_is_building = true;
+                        p.target_x = hx;
+                        p.target_y = hy;
+                        p.ttl = 0.0;
+                    }
+                }
+
                 if p.ttl > 0.0 {
-                    p.x += p.vx * dt;
-                    p.y += p.vy * dt;
+                    p.x = next_x;
+                    p.y = next_y;
                     return true;
                 }
 

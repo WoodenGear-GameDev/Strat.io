@@ -6,6 +6,7 @@ use crate::telemetry::{tag_name, DST_BUILDING_OFFSET};
 use crate::types::{GameOverEvent, PlayerId};
 
 use super::super::World;
+use super::los::find_next_focus_toward_hq;
 
 impl World {
     pub(in super::super) fn step_cleanup(&mut self) -> Vec<GameOverEvent> {
@@ -127,6 +128,8 @@ impl World {
         // (attractor_id, max_hp, ring, last_hit_by)
         let mut dead_attractors: Vec<(u32, u16, u8, Option<PlayerId>)> = Vec::new();
         let mut hq_destroyed_owners: Vec<(PlayerId, Option<PlayerId>, u8)> = Vec::new();
+        // (destroyed_id, victim_owner, rel_x, rel_y) for focus auto-advance toward victim HQ
+        let mut destroyed_non_hq: Vec<(u32, PlayerId, f32, f32)> = Vec::new();
         let mut affected_owners: HashMap<PlayerId, (Option<PlayerId>, u8, bool, u8)> =
             HashMap::new();
         let mut b_heat_events: Vec<(f32, f32, f32)> = Vec::new();
@@ -191,6 +194,7 @@ impl World {
                     if b.kind == 0 {
                         hq_destroyed_owners.push((b.owner_id, b.last_hit_by, b.last_hit_src));
                     } else {
+                        destroyed_non_hq.push((b.id, b.owner_id, b.rel_x, b.rel_y));
                         affected_owners
                             .entry(b.owner_id)
                             .and_modify(|e| {
@@ -209,6 +213,45 @@ impl World {
 
         for (hx, hy, hw) in b_heat_events {
             self.record_combat_heat(hx, hy, hw);
+        }
+
+        // Auto-advance base & squad focus targets to next module toward victim HQ when focus target dies
+        if !destroyed_non_hq.is_empty() {
+            for (dead_id, victim_owner, from_rx, from_ry) in destroyed_non_hq {
+                let next_id = find_next_focus_toward_hq(
+                    &self.buildings,
+                    victim_owner,
+                    dead_id,
+                    from_rx,
+                    from_ry,
+                );
+                let next_pos = if next_id != 0 {
+                    self.buildings
+                        .iter()
+                        .find(|b| b.id == next_id)
+                        .and_then(|b| {
+                            self.zones
+                                .get(&b.owner_id)
+                                .map(|z| (z.x + b.rel_x, z.y + b.rel_y))
+                        })
+                } else {
+                    None
+                };
+                for p in self.players.values_mut() {
+                    if p.base_focus_building_id == dead_id {
+                        p.base_focus_building_id = next_id;
+                    }
+                    for ord in p.squads.values_mut() {
+                        if ord.focus_building_id == dead_id {
+                            ord.focus_building_id = next_id;
+                            if let Some((nx, ny)) = next_pos {
+                                ord.target_x = nx;
+                                ord.target_y = ny;
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Honest fixed-point BFS detachment on any destroyed non-HQ module (sorted for determinism);
@@ -319,6 +362,11 @@ impl World {
             let is_hq = bkind == 0;
             if self.metrics_enabled && !is_hive_owner && !is_hq {
                 self.metrics.total_modules_destroyed += 1;
+                if bkind == 3 {
+                    self.metrics.factories_destroyed += 1;
+                } else if bkind == 6 {
+                    self.metrics.engines_destroyed += 1;
+                }
             }
             if self.metrics_enabled && is_hive_owner && is_hq {
                 if let Some(kp) = self.players.get(&k) {

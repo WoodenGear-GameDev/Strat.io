@@ -172,6 +172,8 @@ impl World {
             repair_save_deadline: 0.0,
             escape_tp_deadline: 0.0,
             escape_tp_was_lv3: false,
+            base_move_target: None,
+            base_focus_building_id: 0,
         };
 
         let zone = Zone {
