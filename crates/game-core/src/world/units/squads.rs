@@ -19,7 +19,8 @@ impl World {
             }
         }
 
-        let player_ids: Vec<PlayerId> = self.players.keys().copied().collect();
+        let mut player_ids: Vec<PlayerId> = self.players.keys().copied().collect();
+        player_ids.sort_unstable();
         for pid in player_ids {
             let Some(mut squad_map) = per_player.remove(&pid) else {
                 if let Some(pl) = self.players.get_mut(&pid) {

@@ -54,7 +54,8 @@ export function computeSellRefundOf(state: ClientGameState, b: SnapshotBuilding)
   for (let i = 0; i < b.level; i++) {
     invested += cfg.levels[i]?.cost ?? 0;
   }
-  return Math.round(invested * state.balance.world.sell_refund_ratio);
+  const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+  return Math.round(invested * state.balance.world.sell_refund_ratio * hpRatio);
 }
 
 export function computeSellTrophyRefundOf(state: ClientGameState, b: SnapshotBuilding): number {
@@ -65,7 +66,8 @@ export function computeSellTrophyRefundOf(state: ClientGameState, b: SnapshotBui
   for (let i = 1; i < b.level; i++) {
     trophies += cfg.levels[i]?.trophy_cost ?? 0;
   }
-  return Math.round(trophies * 0.5);
+  const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+  return Math.round(trophies * 0.5 * hpRatio);
 }
 
 export function getEnergyCapOf(state: ClientGameState): number {
@@ -83,16 +85,17 @@ export function getEnergyCapOf(state: ClientGameState): number {
   return cap;
 }
 
-export function maxRadiusForHqOf(
+export function minRadiusForHqOf(
   state: ClientGameState,
   hqLevel: number,
   zoneRadius: number,
 ): number {
-  const ring3R = state.balance.world.ring3_radius;
+  const ring1R = state.balance.world.ring1_radius;
   const ring2R = state.balance.world.ring2_radius;
-  if (hqLevel <= 1) return Math.max(0, state.mapRadius - zoneRadius);
-  if (hqLevel === 2) return Math.max(0, ring2R - zoneRadius - 60);
-  return Math.max(0, ring3R - zoneRadius - 60);
+  const maxMapR = Math.max(0, state.mapRadius - zoneRadius);
+  if (hqLevel <= 1) return 0;
+  if (hqLevel === 2) return Math.min(maxMapR, ring1R + zoneRadius + 60);
+  return Math.min(maxMapR, ring2R + zoneRadius + 60);
 }
 
 export function getSquadSummariesOf(
@@ -222,7 +225,17 @@ export function getVisionCirclesOf(
         zy = prevZ.y + (ownZone.y - prevZ.y) * alpha;
       }
     }
-    circles.push({ x: zx, y: zy, r: ownZone.radius + 360 });
+    let turretsCount = 0;
+    for (const b of state.buildings.values()) {
+      if (b.ownerId === state.playerId && b.kind === 2 && b.hp > 0) {
+        turretsCount++;
+      }
+    }
+    const turretBonus = Math.min(
+      state.balance.world.turret_vision_cap ?? 240,
+      turretsCount * (state.balance.world.turret_vision_per_turret ?? 20),
+    );
+    circles.push({ x: zx, y: zy, r: ownZone.radius + 360 + turretBonus });
     for (const b of state.buildings.values()) {
       if (b.ownerId === state.playerId && b.kind === 5) {
         circles.push({
@@ -251,8 +264,22 @@ export function computeTeleportCostOf(state: ClientGameState, tx: number, ty: nu
   if (!zone) return 0;
   const dist = Math.hypot(tx - zone.x, ty - zone.y);
   const targetR = Math.hypot(tx, ty);
-  const { teleport_base_cost, teleport_dist_factor, teleport_ring_penalty } = state.balance.world;
+  let combatLevelSum = 0;
+  for (const b of state.buildings.values()) {
+    if (b.ownerId === state.playerId && b.hp > 0 && (b.kind === 2 || b.kind === 3 || b.kind === 5)) {
+      combatLevelSum += b.level;
+    }
+  }
+  const {
+    teleport_base_cost,
+    teleport_module_cost,
+    teleport_dist_factor,
+    teleport_ring_penalty,
+  } = state.balance.world;
   const raw =
-    teleport_base_cost + dist * teleport_dist_factor + Math.abs(targetR - state.rEq) * teleport_ring_penalty;
+    teleport_base_cost +
+    combatLevelSum * (teleport_module_cost ?? 25) +
+    dist * teleport_dist_factor +
+    Math.abs(targetR - state.rEq) * teleport_ring_penalty;
   return Math.round(raw);
 }

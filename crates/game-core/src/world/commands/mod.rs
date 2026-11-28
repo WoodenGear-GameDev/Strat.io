@@ -36,7 +36,9 @@ impl World {
             ClientMessage::TeleportZone { target_x, target_y } => {
                 self.cmd_teleport_zone(player_id, target_x, target_y)
             }
-            ClientMessage::ToggleBaseRegen => self.cmd_toggle_base_regen(player_id),
+            ClientMessage::RepairBuilding { building_id } => {
+                self.cmd_repair_building(player_id, building_id)
+            }
             _ => None,
         }
     }

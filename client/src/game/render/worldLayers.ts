@@ -52,13 +52,13 @@ export function drawArenaBorder(ctx: CanvasRenderingContext2D, mapRadius: number
 }
 
 export function drawCoreAndRings(ctx: CanvasRenderingContext2D, state: ClientGameState): void {
-  const ring3R = state.balance.world.ring3_radius;
+  const ring1R = state.balance.world.ring1_radius;
   const ring2R = state.balance.world.ring2_radius;
 
-  // Dense central Ring 3 tint (no empty core void)
-  ctx.fillStyle = "rgba(186, 165, 224, 0.045)";
+  // Center Ring 1 soft starter tint
+  ctx.fillStyle = "rgba(129, 201, 149, 0.035)";
   ctx.beginPath();
-  ctx.arc(0, 0, ring3R, 0, Math.PI * 2);
+  ctx.arc(0, 0, ring1R, 0, Math.PI * 2);
   ctx.fill();
 
   // Subtle equilibrium radius ring for own player
@@ -73,15 +73,15 @@ export function drawCoreAndRings(ctx: CanvasRenderingContext2D, state: ClientGam
     ctx.setLineDash([]);
   }
 
-  // Ring boundaries: Ring 3 (center, 0..ring3R), Ring 2 (ring3R..ring2R), Ring 1 (outer, ring2R..mapR)
-  ctx.strokeStyle = "rgba(186, 165, 224, 0.28)";
+  // Ring boundaries: Ring 1 (center 0..ring1R), Ring 2 (ring1R..ring2R), Ring 3 (outer ring2R..mapR)
+  ctx.strokeStyle = "rgba(129, 201, 149, 0.24)";
   ctx.lineWidth = 2;
   ctx.setLineDash([16, 12]);
   ctx.beginPath();
-  ctx.arc(0, 0, ring3R, 0, Math.PI * 2);
+  ctx.arc(0, 0, ring1R, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = "rgba(168, 199, 250, 0.20)";
+  ctx.strokeStyle = "rgba(186, 165, 224, 0.28)";
   ctx.beginPath();
   ctx.arc(0, 0, ring2R, 0, Math.PI * 2);
   ctx.stroke();
@@ -91,9 +91,9 @@ export function drawCoreAndRings(ctx: CanvasRenderingContext2D, state: ClientGam
   ctx.fillStyle = "rgba(194, 199, 207, 0.44)";
   ctx.font = "600 13px system-ui, sans-serif";
   ctx.textAlign = "center";
-  ctx.fillText("Кольцо 3 · Центр (Ядро 3+ / Узлы)", 0, -(ring3R - 22));
+  ctx.fillText("Кольцо 1 · Старт (Ядро 1 / Ульи)", 0, -(ring1R - 22));
   ctx.fillText("Кольцо 2 · Мидгейм (Ядро 2)", 0, -(ring2R - 22));
-  ctx.fillText("Кольцо 1 · Старт (Ядро 1)", 0, -(state.mapRadius - 36));
+  ctx.fillText("Кольцо 3 · Эндгейм (Ядро 3+ / Узлы)", 0, -(state.mapRadius - 36));
 }
 
 export function drawZones(

@@ -160,20 +160,20 @@ pub struct WorldConfig {
     pub zone_repulsion_strength: f32,
     pub sell_refund_ratio: f32,
     pub starting_energy: f32,
-    #[serde(default = "default_ring3_radius")]
-    pub ring3_radius: f32,
+    #[serde(default = "default_ring1_radius")]
+    pub ring1_radius: f32,
     #[serde(default = "default_ring2_radius")]
     pub ring2_radius: f32,
     #[serde(default = "default_gravity_pull")]
     pub gravity_pull_strength: f32,
-    #[serde(default = "default_base_regen_pct")]
-    pub base_regen_hp_per_sec_pct: f32,
-    #[serde(default = "default_base_regen_hq_mult")]
-    pub base_regen_hq_mult: f32,
-    #[serde(default = "default_base_regen_energy_per_hp")]
-    pub base_regen_energy_per_hp: f32,
+    #[serde(default = "default_hq_upgrade_shield_sec")]
+    pub hq_upgrade_shield_sec: f32,
+    #[serde(default = "default_repair_energy_per_hp")]
+    pub repair_energy_per_hp: f32,
     #[serde(default = "default_tp_base")]
     pub teleport_base_cost: f32,
+    #[serde(default = "default_tp_module")]
+    pub teleport_module_cost: f32,
     #[serde(default = "default_tp_dist")]
     pub teleport_dist_factor: f32,
     #[serde(default = "default_tp_ring")]
@@ -186,6 +186,20 @@ pub struct WorldConfig {
     pub teleport_zone_clearance: f32,
     #[serde(default = "default_tp_node_clearance")]
     pub teleport_node_clearance: f32,
+    #[serde(default = "default_turret_vision_per_turret")]
+    pub turret_vision_per_turret: f32,
+    #[serde(default = "default_turret_vision_cap")]
+    pub turret_vision_cap: f32,
+    #[serde(default = "default_minimap_leader_min_score")]
+    pub minimap_leader_min_score: u32,
+    #[serde(default = "default_cross_ring_drone_speed_step")]
+    pub cross_ring_drone_speed_step: f32,
+    #[serde(default = "default_cross_ring_drone_dps_per_tier")]
+    pub cross_ring_drone_dps_per_tier: f32,
+    #[serde(default = "default_lv1_spawn_max_radius")]
+    pub lv1_spawn_max_radius: f32,
+    #[serde(default = "default_intruder_detect_bonus")]
+    pub intruder_detect_bonus: f32,
     #[serde(default = "default_camera_wasd_speed")]
     pub camera_wasd_speed: f32,
     #[serde(default = "default_hex_size")]
@@ -194,32 +208,32 @@ pub struct WorldConfig {
     pub bot_count: usize,
 }
 
-fn default_ring3_radius() -> f32 {
-    1050.0
+fn default_ring1_radius() -> f32 {
+    2050.0
 }
 fn default_ring2_radius() -> f32 {
-    2150.0
+    3300.0
 }
 fn default_gravity_pull() -> f32 {
-    65.0
+    140.0
 }
-fn default_base_regen_pct() -> f32 {
-    0.04
+fn default_hq_upgrade_shield_sec() -> f32 {
+    12.0
 }
-fn default_base_regen_hq_mult() -> f32 {
-    0.4
-}
-fn default_base_regen_energy_per_hp() -> f32 {
-    0.09
+fn default_repair_energy_per_hp() -> f32 {
+    0.35
 }
 fn default_tp_base() -> f32 {
-    150.0
+    80.0
+}
+fn default_tp_module() -> f32 {
+    25.0
 }
 fn default_tp_dist() -> f32 {
-    0.11
+    0.15
 }
 fn default_tp_ring() -> f32 {
-    0.30
+    0.25
 }
 fn default_tp_charge_sec() -> f32 {
     1.8
@@ -228,10 +242,31 @@ fn default_tp_patrol_pull_speed() -> f32 {
     320.0
 }
 fn default_tp_zone_clearance() -> f32 {
-    150.0
+    120.0
 }
 fn default_tp_node_clearance() -> f32 {
-    120.0
+    100.0
+}
+fn default_turret_vision_per_turret() -> f32 {
+    20.0
+}
+fn default_turret_vision_cap() -> f32 {
+    240.0
+}
+fn default_minimap_leader_min_score() -> u32 {
+    1400
+}
+fn default_cross_ring_drone_speed_step() -> f32 {
+    0.25
+}
+fn default_cross_ring_drone_dps_per_tier() -> f32 {
+    0.09
+}
+fn default_lv1_spawn_max_radius() -> f32 {
+    1350.0
+}
+fn default_intruder_detect_bonus() -> f32 {
+    900.0
 }
 fn default_camera_wasd_speed() -> f32 {
     650.0
@@ -328,10 +363,11 @@ pub struct PveConfig {
     pub hive_target_nodes: usize,
     pub hive_target_barracks: usize,
     pub hive_target_generators: usize,
+    pub hive_energy_cap: f32,
     pub hive_regrow_interval_sec: f32,
     pub hive_respawn_sec: f32,
     pub hive_aggro_range: f32,
-    pub hive_gen_trigger_count: usize,
+    pub hive_intruder_aggro_range: f32,
     pub hive_wave_size: usize,
     pub hive_hq_trophy_reward: f32,
     pub hive_hq_energy_reward: f32,
@@ -349,14 +385,15 @@ impl Default for PveConfig {
         Self {
             hive_count: 3,
             hive_hq_level: 2,
-            hive_target_nodes: 2,
-            hive_target_barracks: 4,
-            hive_target_generators: 12,
+            hive_target_nodes: 0,
+            hive_target_barracks: 2,
+            hive_target_generators: 6,
+            hive_energy_cap: 550.0,
             hive_regrow_interval_sec: 3.0,
             hive_respawn_sec: 25.0,
-            hive_aggro_range: 1150.0,
-            hive_gen_trigger_count: 6,
-            hive_wave_size: 7,
+            hive_aggro_range: 650.0,
+            hive_intruder_aggro_range: 1300.0,
+            hive_wave_size: 5,
             hive_hq_trophy_reward: 120.0,
             hive_hq_energy_reward: 240.0,
             attractor_max_active: 2,

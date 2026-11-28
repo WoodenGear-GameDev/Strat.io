@@ -2,8 +2,8 @@ import { getBuildingConfigByKind, getUnitConfigByKind } from "../game/balance.ts
 import type { InputController } from "../game/input.ts";
 import {
   encodeConfigureBuilding,
+  encodeRepairBuilding,
   encodeSellBuilding,
-  encodeToggleBaseRegen,
   encodeUpgradeBuilding,
   type LeaderboardEntry,
 } from "../game/protocol.ts";
@@ -116,7 +116,9 @@ export class HudController {
     });
 
     this.bcardHqRegen.addEventListener("click", () => {
-      this.transport.send(encodeToggleBaseRegen());
+      if (this.state.selectedBuildingId !== null) {
+        this.transport.send(encodeRepairBuilding(this.state.selectedBuildingId));
+      }
     });
 
     this.bcardBarracksPause.addEventListener("click", () => {
@@ -257,17 +259,20 @@ export class HudController {
         const nextLvl = cfg?.levels[b.level];
         const maxAllowedLvl = Math.min(3, hqLevel + 1);
         const tierBlocked = b.kind !== 0 && b.level >= maxAllowedLvl;
-        const showHq = b.kind === 0;
+        const missingHp = Math.max(0, Math.ceil(b.maxHp - b.hp));
+        const showRepair = missingHp > 0;
         const showBarracks = b.kind === 3;
 
-        this.bcardHq.classList.toggle("hidden", !showHq);
+        this.bcardHq.classList.toggle("hidden", !showRepair);
         this.bcardBarracks.classList.toggle("hidden", !showBarracks);
         this.bcardUpgrade.classList.remove("hidden");
 
-        if (showHq) {
-          const regenOn = this.state.isBaseRegenEnabled();
-          this.bcardHqRegen.classList.toggle("active", regenOn);
-          this.bcardHqRegen.textContent = regenOn ? "Реген базы: ВКЛ" : "Реген базы: ВЫКЛ";
+        if (showRepair) {
+          const perHp = this.state.balance.world.repair_energy_per_hp ?? 0.35;
+          const repairCost = Math.ceil(missingHp * perHp);
+          this.bcardHqRegen.classList.remove("active");
+          this.bcardHqRegen.disabled = this.state.energy < perHp;
+          this.bcardHqRegen.textContent = `Ремонт (+${missingHp} HP · ${repairCost}⚡)`;
         }
 
         if (showBarracks) {

@@ -17,12 +17,13 @@ impl World {
             return;
         }
 
-        let live_hives: Vec<PlayerId> = self
+        let mut live_hives: Vec<PlayerId> = self
             .players
             .values()
             .filter(|p| p.is_hive)
             .map(|p| p.id)
             .collect();
+        live_hives.sort_unstable();
 
         if live_hives.len() < target_count {
             self.hive_respawn_accum -= dt;
@@ -64,17 +65,48 @@ impl World {
         let player_id = self.next_player_id;
         self.next_player_id = self.next_player_id.wrapping_add(1).max(1);
 
-        let ring2_r = self.config.world.ring2_radius;
-        let map_r = self.config.world.map_radius;
-        let min_r = ring2_r + 260.0;
-        let max_r = (map_r - 280.0).max(min_r + 60.0);
+        let ring1_r = self.config.world.ring1_radius;
+        let min_r = 260.0_f32;
+        let max_r = (ring1_r - 260.0).max(min_r + 60.0);
         let hq_lvl = self.config.pve.hive_hq_level.clamp(1, 3);
         let zone_r = hq_zone_radius(self.config.world.zone_base_radius, hq_lvl);
 
-        let (mut spawn_x, mut spawn_y) = (min_r, 0.0_f32);
+        // Pick the center of the largest angular gap between existing hives for even Ring 1 distribution
+        let mut hive_angles: Vec<f32> = self
+            .players
+            .values()
+            .filter(|p| p.is_hive)
+            .filter_map(|p| self.zones.get(&p.id))
+            .map(|z| z.y.atan2(z.x).rem_euclid(TAU))
+            .collect();
+        let base_angle = if hive_angles.is_empty() {
+            self.rng.gen_range(0.0..TAU)
+        } else {
+            hive_angles.sort_by(|a, b| a.total_cmp(b));
+            let mut best_gap = -1.0_f32;
+            let mut best_mid = 0.0_f32;
+            let n = hive_angles.len();
+            for i in 0..n {
+                let a0 = hive_angles[i];
+                let a1 = if i + 1 < n {
+                    hive_angles[i + 1]
+                } else {
+                    hive_angles[0] + TAU
+                };
+                let gap = a1 - a0;
+                if gap > best_gap {
+                    best_gap = gap;
+                    best_mid = (a0 + gap * 0.5).rem_euclid(TAU);
+                }
+            }
+            best_mid
+        };
+
+        let (mut spawn_x, mut spawn_y) = (base_angle.cos() * ((min_r + max_r) * 0.5), base_angle.sin() * ((min_r + max_r) * 0.5));
         let mut best_clearance = f32::NEG_INFINITY;
-        for _ in 0..24 {
-            let angle = self.rng.gen_range(0.0..TAU);
+        for attempt in 0..24 {
+            let spread = if attempt < 12 { 0.22 } else { 0.65 };
+            let angle = (base_angle + self.rng.gen_range(-spread..=spread)).rem_euclid(TAU);
             let dist = self.rng.gen_range(min_r..=max_r);
             let cx = angle.cos() * dist;
             let cy = angle.sin() * dist;
@@ -127,8 +159,7 @@ impl World {
             spawn_counter: 0,
             last_damaged_sec: -100.0,
             bot_archetype: 0,
-            regen_accum: 0.0,
-            regen_enabled: false,
+            hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),
             bot_scout_angle: 0.0,
             last_teleport_sec: -100.0,
@@ -136,6 +167,11 @@ impl World {
             next_squad_id: 1,
             base_rally: None,
             reinforce_squad: None,
+            hq_drone_dmg_taken: 0,
+            hq_turret_dmg_taken: 0,
+            repair_save_deadline: 0.0,
+            escape_tp_deadline: 0.0,
+            escape_tp_was_lv3: false,
         };
 
         let zone = Zone {
@@ -306,11 +342,15 @@ impl World {
         let Some(hz) = self.zones.get(&pid).cloned() else {
             return;
         };
-        let aggro_r = self.config.pve.hive_aggro_range;
-        let aggro_r2 = aggro_r * aggro_r;
-        let ring2_r = self.config.world.ring2_radius;
-        let gen_trigger = self.config.pve.hive_gen_trigger_count;
-        let wave_min = self.config.pve.hive_wave_size.max(3);
+        let normal_r = self.config.pve.hive_aggro_range;
+        let normal_r2 = normal_r * normal_r;
+        let intruder_r = self.config.pve.hive_intruder_aggro_range.max(normal_r);
+        let intruder_r2 = intruder_r * intruder_r;
+        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
+        let under_attack = self
+            .players
+            .get(&pid)
+            .is_some_and(|p| (p.survival_sec - p.last_damaged_sec) < 8.0);
 
         let mut garrison = 0_usize;
         let mut active_squads = 0_usize;
@@ -328,12 +368,12 @@ impl World {
                 }
             }
         }
-        if garrison < 3 {
+        if garrison < 2 || active_squads >= 2 {
             return;
         }
 
-        // Priority 1: Instant aggro on any Tier 2+ player drone intruding in Ring 1 near the hive
-        let mut high_tier_target: Option<(f32, f32, f32)> = None;
+        // Split aggro: 650 px on attack retaliation, 1300 px on Tier 2+ intrusion inside Ring 1
+        let mut best_target: Option<(f32, f32, f32)> = None;
         for u in &self.units {
             if u.owner_id == 0 || u.owner_id == pid || u.hp == 0 {
                 continue;
@@ -341,70 +381,20 @@ impl World {
             let Some(op) = self.players.get(&u.owner_id) else {
                 continue;
             };
-            if op.is_hive || op.spawn_protection_left > 0.0 || op.hq_level < 2 {
-                continue;
-            }
-            let ur2 = u.x * u.x + u.y * u.y;
-            if ur2 < ring2_r * ring2_r {
+            if op.is_hive || op.spawn_protection_left > 0.0 {
                 continue;
             }
             let dx = u.x - hz.x;
             let dy = u.y - hz.y;
             let d2 = dx * dx + dy * dy;
-            if d2 <= aggro_r2 && high_tier_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
-                high_tier_target = Some((u.x, u.y, d2));
+            let is_ring1_intruder = op.hq_level >= 2 && (u.x * u.x + u.y * u.y) < ring1_r2;
+            let triggered = (is_ring1_intruder && d2 <= intruder_r2)
+                || (under_attack && d2 <= normal_r2);
+            if triggered && best_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                best_target = Some((u.x, u.y, d2));
             }
         }
-        if let Some((tx, ty, _)) = high_tier_target {
-            if active_squads < 2 {
-                let _ = self.apply_command(
-                    pid,
-                    ClientMessage::ArmyCommand {
-                        squad: 0,
-                        mode: 1,
-                        target_x: tx,
-                        target_y: ty,
-                    },
-                );
-            }
-            return;
-        }
-
-        // Priority 2: Send wave against nearby Ring 1 bases with excess generators
-        if garrison < wave_min || active_squads >= 2 {
-            return;
-        }
-        let mut gen_counts: HashMap<PlayerId, usize> = HashMap::new();
-        for b in &self.buildings {
-            if b.kind == 1 && b.hp > 0 && b.owner_id != pid && b.owner_id != 0 {
-                *gen_counts.entry(b.owner_id).or_insert(0) += 1;
-            }
-        }
-        let mut greedy_target: Option<(f32, f32, f32)> = None;
-        for (opid, count) in gen_counts {
-            if count < gen_trigger {
-                continue;
-            }
-            let Some(op) = self.players.get(&opid) else {
-                continue;
-            };
-            if op.is_hive || op.spawn_protection_left > 0.0 {
-                continue;
-            }
-            let Some(oz) = self.zones.get(&opid) else {
-                continue;
-            };
-            if oz.x * oz.x + oz.y * oz.y < ring2_r * ring2_r {
-                continue;
-            }
-            let dx = oz.x - hz.x;
-            let dy = oz.y - hz.y;
-            let d2 = dx * dx + dy * dy;
-            if d2 <= aggro_r2 && greedy_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
-                greedy_target = Some((oz.x, oz.y, d2));
-            }
-        }
-        if let Some((tx, ty, _)) = greedy_target {
+        if let Some((tx, ty, _)) = best_target {
             let _ = self.apply_command(
                 pid,
                 ClientMessage::ArmyCommand {

@@ -1,0 +1,423 @@
+use std::env;
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
+
+use game_core::config::BalanceConfig;
+use game_core::metrics::{BotProfileId, SimMetrics, NUM_BOT_PROFILES};
+use game_core::world::World;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+struct ProfileSummary {
+    profile: &'static str,
+    ru: &'static str,
+    top3_share_pct: f64,
+    combat_uptime_pct: f64,
+    median_score: u32,
+    kills: u32,
+    deaths: u32,
+    kd: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct AggregatedReport {
+    balance_path: String,
+    seeds: usize,
+    minutes: f32,
+    bots: usize,
+    wall_sec: f64,
+    profiles: Vec<ProfileSummary>,
+    kill_matrix: [[u32; NUM_BOT_PROFILES]; NUM_BOT_PROFILES],
+    pacing_lv2_med_sec: f32,
+    pacing_lv2_p90_sec: f32,
+    pacing_lv3_med_sec: f32,
+    pacing_lv3_p90_sec: f32,
+    pacing_hive_med_sec: f32,
+    lv1_lifetime_med_sec: f32,
+    pvp_hq_kills_per_min_ring: [f64; 3],
+    pvp_unit_kills_per_min_ring: [f64; 3],
+    hq_death_causes_pct: [f64; 3],
+    turret_starvation_pct: f64,
+    cross_ring_kills: u32,
+    pressure_field_drone_deaths: u32,
+    hive_intercept_kills: u32,
+    bfs_cascade_loss_pct: f64,
+    repair_uses: u32,
+    repair_save_rate_pct: f64,
+    repair_energy_share_pct: f64,
+    tp_attack_count: u32,
+    tp_escape_count: u32,
+    escape_tp_success_pct: f64,
+    escape_tp_lv3_success_pct: f64,
+}
+
+fn percentile_f32(vals: &mut [f32], pct: f32) -> f32 {
+    if vals.is_empty() {
+        return 0.0;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let idx = (((vals.len() - 1) as f32) * pct).round() as usize;
+    vals[idx.min(vals.len() - 1)]
+}
+
+fn median_u32(vals: &mut [u32]) -> u32 {
+    if vals.is_empty() {
+        return 0;
+    }
+    vals.sort_unstable();
+    vals[vals.len() / 2]
+}
+
+fn run_single_seed(config: &BalanceConfig, seed: u64, minutes: f32, bots: usize) -> SimMetrics {
+    let mut cfg = config.clone();
+    cfg.world.bot_count = bots;
+    let tick_rate = cfg.world.tick_rate.max(1);
+    let dt = 1.0 / f32::from(tick_rate);
+    let total_ticks = ((minutes * 60.0) * f32::from(tick_rate)).round() as u32;
+
+    let mut world = World::new(cfg, seed);
+    world.sim_fair_respawn = true;
+    world.metrics_enabled = true;
+
+    for _ in 0..total_ticks {
+        let _ = world.step(dt);
+    }
+
+    // Record final scores of still-living bots
+    for p in world.players.values() {
+        if p.is_bot && !p.is_hive {
+            let idx = usize::from(p.bot_archetype).min(NUM_BOT_PROFILES - 1);
+            world.metrics.profile_final_scores[idx].push(p.score);
+        }
+    }
+    world.metrics
+}
+
+fn run_batch(
+    balance_path: &str,
+    seeds: usize,
+    seed_start: u64,
+    minutes: f32,
+    bots: usize,
+    threads: usize,
+) -> AggregatedReport {
+    let raw = fs::read_to_string(balance_path)
+        .unwrap_or_else(|e| panic!("Failed to read {balance_path}: {e}"));
+    let config = BalanceConfig::from_json(&raw)
+        .unwrap_or_else(|e| panic!("Failed to parse {balance_path}: {e}"));
+
+    let started = Instant::now();
+    let next_idx = AtomicUsize::new(0);
+    let worker_count = threads.max(1).min(seeds.max(1));
+
+    let per_seed: Vec<SimMetrics> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let cfg_ref = &config;
+            let idx_ref = &next_idx;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                    if i >= seeds {
+                        break;
+                    }
+                    let seed = seed_start + (i as u64);
+                    local.push((i, run_single_seed(cfg_ref, seed, minutes, bots)));
+                }
+                local
+            }));
+        }
+        let mut collected: Vec<(usize, SimMetrics)> = Vec::with_capacity(seeds);
+        for h in handles {
+            collected.extend(h.join().expect("sim worker panicked"));
+        }
+        collected.sort_unstable_by_key(|&(i, _)| i);
+        collected.into_iter().map(|(_, m)| m).collect()
+    });
+
+    let wall_sec = started.elapsed().as_secs_f64();
+
+    // Aggregate across all seeds
+    let mut agg = SimMetrics::default();
+    for m in per_seed {
+        agg.ticks += m.ticks;
+        agg.total_sec += m.total_sec;
+        for i in 0..NUM_BOT_PROFILES {
+            agg.profile_top3_ticks[i] += m.profile_top3_ticks[i];
+            agg.profile_alive_ticks[i] += m.profile_alive_ticks[i];
+            agg.profile_combat_ticks[i] += m.profile_combat_ticks[i];
+            agg.profile_deaths[i] += m.profile_deaths[i];
+            agg.profile_kills[i] += m.profile_kills[i];
+            agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
+            for j in 0..NUM_BOT_PROFILES {
+                agg.kill_matrix[i][j] += m.kill_matrix[i][j];
+            }
+        }
+        agg.time_to_lv2_sec.extend(m.time_to_lv2_sec);
+        agg.time_to_lv3_sec.extend(m.time_to_lv3_sec);
+        agg.time_to_hive_kill_sec.extend(m.time_to_hive_kill_sec);
+        agg.lv1_lifetimes_sec.extend(m.lv1_lifetimes_sec);
+        for r in 0..3 {
+            agg.pvp_hq_kills_by_ring[r] += m.pvp_hq_kills_by_ring[r];
+            agg.pvp_unit_kills_by_ring[r] += m.pvp_unit_kills_by_ring[r];
+            agg.hq_death_causes[r] += m.hq_death_causes[r];
+        }
+        agg.turret_ready_with_target_ticks += m.turret_ready_with_target_ticks;
+        agg.turret_starved_ticks += m.turret_starved_ticks;
+        agg.cross_ring_kills += m.cross_ring_kills;
+        agg.pressure_field_drone_deaths += m.pressure_field_drone_deaths;
+        agg.hive_intercept_kills += m.hive_intercept_kills;
+        agg.total_modules_destroyed += m.total_modules_destroyed;
+        agg.bfs_cascade_modules_lost += m.bfs_cascade_modules_lost;
+        agg.repair_uses += m.repair_uses;
+        agg.repair_energy_spent += m.repair_energy_spent;
+        agg.total_energy_earned_all += m.total_energy_earned_all;
+        agg.repair_saves += m.repair_saves;
+        agg.tp_attack_count += m.tp_attack_count;
+        agg.tp_escape_count += m.tp_escape_count;
+        agg.tp_escape_survived += m.tp_escape_survived;
+        agg.tp_escape_lv3_attempts += m.tp_escape_lv3_attempts;
+        agg.tp_escape_lv3_survived += m.tp_escape_lv3_survived;
+    }
+
+    let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
+    let mut profiles = Vec::with_capacity(NUM_BOT_PROFILES);
+    for (i, &pid) in BotProfileId::ALL.iter().enumerate() {
+        let alive = agg.profile_alive_ticks[i].max(1);
+        let k = agg.profile_kills[i];
+        let d = agg.profile_deaths[i];
+        profiles.push(ProfileSummary {
+            profile: pid.name(),
+            ru: pid.short_ru(),
+            top3_share_pct: (agg.profile_top3_ticks[i] as f64 / total_top3 as f64) * 100.0,
+            combat_uptime_pct: (agg.profile_combat_ticks[i] as f64 / alive as f64) * 100.0,
+            median_score: median_u32(&mut agg.profile_final_scores[i]),
+            kills: k,
+            deaths: d,
+            kd: f64::from(k) / f64::from(d.max(1)),
+        });
+    }
+
+    let total_min = (agg.total_sec / 60.0).max(0.001);
+    let total_causes = agg.hq_death_causes.iter().sum::<u32>().max(1) as f64;
+
+    AggregatedReport {
+        balance_path: balance_path.to_string(),
+        seeds,
+        minutes,
+        bots,
+        wall_sec,
+        profiles,
+        kill_matrix: agg.kill_matrix,
+        pacing_lv2_med_sec: percentile_f32(&mut agg.time_to_lv2_sec, 0.50),
+        pacing_lv2_p90_sec: percentile_f32(&mut agg.time_to_lv2_sec, 0.90),
+        pacing_lv3_med_sec: percentile_f32(&mut agg.time_to_lv3_sec, 0.50),
+        pacing_lv3_p90_sec: percentile_f32(&mut agg.time_to_lv3_sec, 0.90),
+        pacing_hive_med_sec: percentile_f32(&mut agg.time_to_hive_kill_sec, 0.50),
+        lv1_lifetime_med_sec: percentile_f32(&mut agg.lv1_lifetimes_sec, 0.50),
+        pvp_hq_kills_per_min_ring: [
+            f64::from(agg.pvp_hq_kills_by_ring[0]) / total_min,
+            f64::from(agg.pvp_hq_kills_by_ring[1]) / total_min,
+            f64::from(agg.pvp_hq_kills_by_ring[2]) / total_min,
+        ],
+        pvp_unit_kills_per_min_ring: [
+            f64::from(agg.pvp_unit_kills_by_ring[0]) / total_min,
+            f64::from(agg.pvp_unit_kills_by_ring[1]) / total_min,
+            f64::from(agg.pvp_unit_kills_by_ring[2]) / total_min,
+        ],
+        hq_death_causes_pct: [
+            f64::from(agg.hq_death_causes[0]) / total_causes * 100.0,
+            f64::from(agg.hq_death_causes[1]) / total_causes * 100.0,
+            f64::from(agg.hq_death_causes[2]) / total_causes * 100.0,
+        ],
+        turret_starvation_pct: (agg.turret_starved_ticks as f64
+            / agg.turret_ready_with_target_ticks.max(1) as f64)
+            * 100.0,
+        cross_ring_kills: agg.cross_ring_kills,
+        pressure_field_drone_deaths: agg.pressure_field_drone_deaths,
+        hive_intercept_kills: agg.hive_intercept_kills,
+        bfs_cascade_loss_pct: (agg.bfs_cascade_modules_lost as f64
+            / agg.total_modules_destroyed.max(1) as f64)
+            * 100.0,
+        repair_uses: agg.repair_uses,
+        repair_save_rate_pct: (f64::from(agg.repair_saves) / f64::from(agg.repair_uses.max(1)))
+            * 100.0,
+        repair_energy_share_pct: (agg.repair_energy_spent / agg.total_energy_earned_all.max(1.0))
+            * 100.0,
+        tp_attack_count: agg.tp_attack_count,
+        tp_escape_count: agg.tp_escape_count,
+        escape_tp_success_pct: (f64::from(agg.tp_escape_survived)
+            / f64::from(agg.tp_escape_count.max(1)))
+            * 100.0,
+        escape_tp_lv3_success_pct: (f64::from(agg.tp_escape_lv3_survived)
+            / f64::from(agg.tp_escape_lv3_attempts.max(1)))
+            * 100.0,
+    }
+}
+
+fn print_report(r: &AggregatedReport) {
+    println!(
+        "\n=== Stratio sim-runner | {} | {} seeds x {:.0}m | {} bots | wall {:.2}s ===",
+        r.balance_path, r.seeds, r.minutes, r.bots, r.wall_sec
+    );
+    println!("\n[1] Archetype Matrix:");
+    println!(
+        "{:<15} {:>8} {:>9} {:>8} {:>6} {:>6} {:>6}",
+        "Profile", "Top3%", "Combat%", "MedScr", "Kills", "Death", "K/D"
+    );
+    for p in &r.profiles {
+        println!(
+            "{:<15} {:>7.1}% {:>8.1}% {:>8} {:>6} {:>6} {:>6.2}",
+            p.profile, p.top3_share_pct, p.combat_uptime_pct, p.median_score, p.kills, p.deaths, p.kd
+        );
+    }
+
+    println!("\n[2] Pacing & Survival:");
+    println!(
+        "  Lv1->Lv2: med {:.0}s / p90 {:.0}s | Lv2->Lv3: med {:.0}s / p90 {:.0}s | Hive kill: med {:.0}s | Lv1 lifetime: med {:.0}s",
+        r.pacing_lv2_med_sec,
+        r.pacing_lv2_p90_sec,
+        r.pacing_lv3_med_sec,
+        r.pacing_lv3_p90_sec,
+        r.pacing_hive_med_sec,
+        r.lv1_lifetime_med_sec,
+    );
+
+    println!("\n[3] Ring Activity & HQ Death Causes:");
+    println!(
+        "  PvP HQ kills/min:   R1={:.2}  R2={:.2}  R3={:.2}",
+        r.pvp_hq_kills_per_min_ring[0], r.pvp_hq_kills_per_min_ring[1], r.pvp_hq_kills_per_min_ring[2]
+    );
+    println!(
+        "  PvP Unit kills/min: R1={:.1}  R2={:.1}  R3={:.1}",
+        r.pvp_unit_kills_per_min_ring[0], r.pvp_unit_kills_per_min_ring[1], r.pvp_unit_kills_per_min_ring[2]
+    );
+    println!(
+        "  HQ Death Causes:    Drones={:.1}%  TurretDrop={:.1}%  Combined={:.1}%",
+        r.hq_death_causes_pct[0], r.hq_death_causes_pct[1], r.hq_death_causes_pct[2]
+    );
+
+    println!("\n[4] Mechanical Diagnostics:");
+    println!("  turret_starvation_pct:       {:.2}%", r.turret_starvation_pct);
+    println!(
+        "  cross_ring_kills / pressure_deaths / hive_intercepts: {} / {} / {}",
+        r.cross_ring_kills, r.pressure_field_drone_deaths, r.hive_intercept_kills
+    );
+    println!("  bfs_cascade_loss_pct:        {:.2}%", r.bfs_cascade_loss_pct);
+    println!(
+        "  repair: uses={}  save_rate={:.1}%  energy_share={:.2}%",
+        r.repair_uses, r.repair_save_rate_pct, r.repair_energy_share_pct
+    );
+    println!(
+        "  teleport: atk={}  esc={}  esc_ok={:.1}%  esc_lv3_ok={:.1}%",
+        r.tp_attack_count, r.tp_escape_count, r.escape_tp_success_pct, r.escape_tp_lv3_success_pct
+    );
+
+    println!("\n[5] Kill Matrix (rows=killer, cols=victim):");
+    print!("{:<14}", "");
+    for p in BotProfileId::ALL {
+        print!("{:>6}", &p.name()[..5]);
+    }
+    println!();
+    for (i, p) in BotProfileId::ALL.iter().enumerate() {
+        print!("{:<14}", p.name());
+        for j in 0..NUM_BOT_PROFILES {
+            print!("{:>6}", r.kill_matrix[i][j]);
+        }
+        println!();
+    }
+}
+
+fn print_diff(a: &AggregatedReport, b: &AggregatedReport) {
+    println!("\n=== A/B Diff (B - A) ===");
+    println!(
+        "  Lv1 lifetime med: {:+.0}s | Lv2 med: {:+.0}s | Lv3 med: {:+.0}s",
+        b.lv1_lifetime_med_sec - a.lv1_lifetime_med_sec,
+        b.pacing_lv2_med_sec - a.pacing_lv2_med_sec,
+        b.pacing_lv3_med_sec - a.pacing_lv3_med_sec,
+    );
+    println!(
+        "  Turret starvation: {:+.2}% | BFS cascade: {:+.2}% | Escape Lv3 ok: {:+.1}%",
+        b.turret_starvation_pct - a.turret_starvation_pct,
+        b.bfs_cascade_loss_pct - a.bfs_cascade_loss_pct,
+        b.escape_tp_lv3_success_pct - a.escape_tp_lv3_success_pct,
+    );
+    for i in 0..NUM_BOT_PROFILES {
+        println!(
+            "  {:<14} Top3%: {:+.1}%  MedScore: {:+}",
+            a.profiles[i].profile,
+            b.profiles[i].top3_share_pct - a.profiles[i].top3_share_pct,
+            (b.profiles[i].median_score as i64) - (a.profiles[i].median_score as i64),
+        );
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    let mut balance_path = "config/balance.json".to_string();
+    let mut compare_path: Option<String> = None;
+    let mut json_out: Option<String> = None;
+    let mut seeds: usize = 20;
+    let mut seed_start: u64 = 1000;
+    let mut minutes: f32 = 20.0;
+    let mut bots: usize = 16;
+    let mut threads: usize = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--balance" if i + 1 < args.len() => {
+                balance_path = args[i + 1].clone();
+                i += 2;
+            }
+            "--compare" if i + 1 < args.len() => {
+                compare_path = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--json" if i + 1 < args.len() => {
+                json_out = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--seeds" if i + 1 < args.len() => {
+                seeds = args[i + 1].parse().unwrap_or(20);
+                i += 2;
+            }
+            "--seed-start" if i + 1 < args.len() => {
+                seed_start = args[i + 1].parse().unwrap_or(1000);
+                i += 2;
+            }
+            "--minutes" if i + 1 < args.len() => {
+                minutes = args[i + 1].parse().unwrap_or(20.0);
+                i += 2;
+            }
+            "--bots" if i + 1 < args.len() => {
+                bots = args[i + 1].parse().unwrap_or(16);
+                i += 2;
+            }
+            "--threads" if i + 1 < args.len() => {
+                threads = args[i + 1].parse().unwrap_or(threads);
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let report_a = run_batch(&balance_path, seeds, seed_start, minutes, bots, threads);
+    print_report(&report_a);
+
+    if let Some(ref cmp) = compare_path {
+        let report_b = run_batch(cmp, seeds, seed_start, minutes, bots, threads);
+        print_report(&report_b);
+        print_diff(&report_a, &report_b);
+    }
+
+    if let Some(ref out_path) = json_out {
+        let payload = serde_json::to_string_pretty(&report_a).expect("serialize report");
+        fs::write(out_path, payload).expect("write json report");
+        println!("\nSaved JSON report to {out_path}");
+    }
+}

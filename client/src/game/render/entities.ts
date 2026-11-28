@@ -28,8 +28,7 @@ export function drawBuildings(
     if (!zone) continue;
 
     const isOwn = b.ownerId === state.playerId;
-    const snapZone = state.zones.get(b.ownerId);
-    const isHive = snapZone !== undefined && (snapZone.flags & 16) !== 0;
+    const isHive = state.isHivePlayer(b.ownerId);
     const radius = getBuildingRadius(state.balance, b.kind);
     if (!isOwn && !isCircleInVision(zone.x + b.relX, zone.y + b.relY, radius, visionCircles)) {
       continue;
@@ -203,6 +202,7 @@ export function drawUnits(
   alpha: number,
   visionCircles: VisionCircle[],
   unitAngles: Map<number, number>,
+  now: number,
 ): void {
   for (const id of unitAngles.keys()) {
     if (!state.units.has(id)) {
@@ -218,8 +218,7 @@ export function drawUnits(
     const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
     const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
     const isOwn = u.ownerId === state.playerId;
-    const ownerZone = state.zones.get(u.ownerId);
-    const isHive = ownerZone !== undefined && (ownerZone.flags & 16) !== 0;
+    const isHive = state.isHivePlayer(u.ownerId);
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
     if (isOwn && u.kind !== 4 && u.squad > 0) {
       const sc = squadCenters.get(u.squad) ?? { sx: 0, sy: 0, cnt: 0 };
@@ -284,6 +283,49 @@ export function drawUnits(
       ctx.fill();
       ctx.restore();
     }
+
+    // Overheat / distortion sparks VFX when tier_diff > 0 (pressure field)
+    if (!isHive) {
+      let tierDiff = 0;
+      if (isOwn) {
+        const ownHq = state.getHqLevel();
+        if (ownHq >= 2) {
+          const r = Math.hypot(x, y);
+          const droneRing =
+            r < state.balance.world.ring1_radius
+              ? 1
+              : r < state.balance.world.ring2_radius
+                ? 2
+                : 3;
+          tierDiff = Math.max(0, ownHq - droneRing);
+        }
+      } else if ((u.squad & 0x80) !== 0) {
+        tierDiff = u.squad & 0x0f;
+      }
+      if (tierDiff > 0) {
+        const intense = tierDiff >= 2;
+        const pulse = 0.55 + 0.45 * Math.sin(now * (intense ? 0.03 : 0.018) + u.id);
+        const ringR = u.kind === 2 ? 20 : 14;
+        ctx.save();
+        ctx.strokeStyle = intense
+          ? `rgba(255, 68, 56, ${(0.65 + 0.35 * pulse).toFixed(2)})`
+          : `rgba(255, 138, 76, ${(0.45 + 0.4 * pulse).toFixed(2)})`;
+        ctx.lineWidth = intense ? 2.6 : 1.8;
+        ctx.beginPath();
+        ctx.arc(x, y, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        const sparkCount = intense ? 4 : 2;
+        for (let s = 0; s < sparkCount; s++) {
+          const sa = now * (intense ? 0.012 : 0.008) + u.id * 1.7 + (s * Math.PI * 2) / sparkCount;
+          const sr = ringR + 2 + ((now * 0.03 + s * 5 + u.id) % 6);
+          ctx.fillStyle = s === 0 ? "#ffd166" : "#ff6b4a";
+          ctx.beginPath();
+          ctx.arc(x + Math.cos(sa) * sr, y + Math.sin(sa) * sr, intense ? 2.6 : 2.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
   }
 
   for (const [sid, sc] of squadCenters) {
@@ -308,10 +350,11 @@ export function drawProjectiles(
     const x = prev ? prev.x + (p.x - prev.x) * alpha : p.x;
     const y = prev ? prev.y + (p.y - prev.y) * alpha : p.y;
     const isOwn = p.ownerId === state.playerId;
+    const isHive = state.isHivePlayer(p.ownerId);
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
 
     if (p.kind === 1) {
-      ctx.fillStyle = isOwn ? "#e09f5a" : "#c95b62";
+      ctx.fillStyle = isOwn ? "#e09f5a" : isHive ? "#22c55e" : "#c95b62";
       ctx.strokeStyle = "#0e1013";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -319,12 +362,12 @@ export function drawProjectiles(
       ctx.fill();
       ctx.stroke();
     } else if (p.kind === 2) {
-      ctx.fillStyle = isOwn ? "#81c995" : "#f28b82";
+      ctx.fillStyle = isOwn ? "#81c995" : isHive ? "#4ade80" : "#f28b82";
       ctx.beginPath();
       ctx.arc(x, y, 5, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.fillStyle = isOwn ? "#e8c584" : "#f28b82";
+      ctx.fillStyle = isOwn ? "#e8c584" : isHive ? "#4ade80" : "#f28b82";
       ctx.beginPath();
       ctx.arc(x, y, 4.5, 0, Math.PI * 2);
       ctx.fill();

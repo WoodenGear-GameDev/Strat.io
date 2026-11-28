@@ -6,33 +6,56 @@ use super::super::World;
 use super::{formation_offset, UnitStepCtx};
 
 impl World {
-    /// Mass gravity: bases with HQ Lv 2+ are smoothly pulled inward into their target ring
-    /// (`r <= max_radius_for_hq`). Light bases (HQ Lv 1) can voluntarily enter inner rings.
+    /// Outward mass gravity: bases with HQ Lv 2+ are pushed outward into their target ring
+    /// (`r >= min_radius_for_hq`). Clears HQ upgrade shield early once target ring is reached.
     pub(in super::super) fn step_mass_gravity(&mut self, dt: f32) {
-        let pull_speed = self.config.world.gravity_pull_strength;
-        let ring3_r = self.config.world.ring3_radius;
+        let push_speed = self.config.world.gravity_pull_strength;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let map_r = self.config.world.map_radius;
-        let players = &self.players;
-        for (&pid, z) in &mut self.zones {
-            if players.get(&pid).is_some_and(|p| p.is_hive) {
-                continue;
-            }
-            let hq_lvl = players.get(&pid).map(|p| p.hq_level).unwrap_or(1);
-            let max_r = match hq_lvl {
-                0 | 1 => (map_r - z.radius).max(0.0),
-                2 => (ring2_r - z.radius - 60.0).max(0.0),
-                _ => (ring3_r - z.radius - 60.0).max(0.0),
-            };
-            let d2 = z.x * z.x + z.y * z.y;
-            if d2 > max_r * max_r {
-                let d = d2.sqrt();
-                if d > 0.001 {
-                    let excess = d - max_r;
-                    let step = excess.min(pull_speed * dt);
-                    z.x -= (z.x / d) * step;
-                    z.y -= (z.y / d) * step;
+        let mut reached_ring: Vec<PlayerId> = Vec::new();
+        {
+            let players = &self.players;
+            for (&pid, z) in &mut self.zones {
+                let Some(p) = players.get(&pid) else {
+                    continue;
+                };
+                if p.is_hive {
+                    continue;
                 }
+                let min_r = match p.hq_level {
+                    0 | 1 => 0.0,
+                    2 => (ring1_r + z.radius + 60.0).min(map_r - z.radius),
+                    _ => (ring2_r + z.radius + 60.0).min(map_r - z.radius),
+                };
+                if min_r <= 0.0 {
+                    continue;
+                }
+                let d2 = z.x * z.x + z.y * z.y;
+                if d2 < min_r * min_r {
+                    let d = d2.sqrt();
+                    let (nx, ny) = if d > 0.001 {
+                        (z.x / d, z.y / d)
+                    } else {
+                        let a = (pid as f32) * 1.618;
+                        (a.cos(), a.sin())
+                    };
+                    let deficit = min_r - d;
+                    let step = deficit.min(push_speed * dt);
+                    z.x += nx * step;
+                    z.y += ny * step;
+                    if p.hq_upgrade_shield && (d + step) >= min_r - 1.0 {
+                        reached_ring.push(pid);
+                    }
+                } else if p.hq_upgrade_shield {
+                    reached_ring.push(pid);
+                }
+            }
+        }
+        for pid in reached_ring {
+            if let Some(p) = self.players.get_mut(&pid) {
+                p.hq_upgrade_shield = false;
+                p.spawn_protection_left = 0.0;
             }
         }
     }
@@ -111,9 +134,14 @@ impl World {
         let mut unit_damage_events: Vec<(usize, u16, PlayerId, u8)> = Vec::new();
         let mut building_damage_events: Vec<(usize, u16, PlayerId, u8)> = Vec::new();
         let mut new_projectiles: Vec<Projectile> = Vec::new();
+        let mut pressure_field_deaths: u32 = 0;
         let max_sep_query = titan_r * 2.0 + 6.0;
-        let max_b_coll_r = 28.0 + titan_r + 4.0;
+        let max_b_coll_r = self.config.pve.attractor_radius.max(30.0) + titan_r + 6.0;
         let map_r = self.config.world.map_radius;
+        let ring1_r = self.config.world.ring1_radius;
+        let ring2_r = self.config.world.ring2_radius;
+        let pressure_speed_step = self.config.world.cross_ring_drone_speed_step.clamp(0.0, 0.5);
+        let pressure_dps_per_tier = self.config.world.cross_ring_drone_dps_per_tier.max(0.0);
         let cur_tick = self.tick;
         let kb_damp = (-6.5 * dt).exp();
 
@@ -139,7 +167,7 @@ impl World {
                     u.attack_cooldown_left = (u.attack_cooldown_left - dt).max(0.0);
                 }
 
-                let (owner_is_bot, raw_order) = if u.owner_id != 0 {
+                let (owner_is_bot, owner_is_hive, owner_hq_lvl, raw_order) = if u.owner_id != 0 {
                     ctx.players
                         .get(&u.owner_id)
                         .map(|p| {
@@ -148,12 +176,36 @@ impl World {
                             } else {
                                 p.base_rally
                             };
-                            (p.is_bot, ord)
+                            (p.is_bot, p.is_hive, p.hq_level, ord)
                         })
-                        .unwrap_or((false, None))
+                        .unwrap_or((false, false, 1, None))
                 } else {
-                    (false, None)
+                    (false, false, 1, None)
                 };
+
+                // Gradient cross-ring pressure field: tier_diff = owner_hq_level - drone_ring
+                let tier_diff = if !owner_is_hive && owner_hq_lvl >= 2 {
+                    let drone_ring = Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r);
+                    owner_hq_lvl.saturating_sub(drone_ring)
+                } else {
+                    0
+                };
+                if tier_diff > 0 && pressure_dps_per_tier > 0.0 {
+                    let dps_pct = pressure_dps_per_tier * f32::from(tier_diff);
+                    u.regen_accum += f32::from(u.max_hp) * dps_pct * dt;
+                    if u.regen_accum >= 1.0 {
+                        let dmg = u.regen_accum.floor() as u16;
+                        u.regen_accum -= f32::from(dmg);
+                        u.hp = u.hp.saturating_sub(dmg);
+                        if u.hp == 0 {
+                            u.last_hit_by = None;
+                            pressure_field_deaths += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    u.regen_accum = 0.0;
+                }
 
                 let (unit_base_speed, unit_base_dmg, unit_cd, attack_range, is_ranged, my_r) =
                     match u.kind {
@@ -183,7 +235,12 @@ impl World {
                         ),
                     };
 
-                let speed = unit_base_speed;
+                let speed = if tier_diff > 0 {
+                    let mult = (1.0 - pressure_speed_step * f32::from(tier_diff)).max(0.50);
+                    unit_base_speed * mult
+                } else {
+                    unit_base_speed
+                };
                 let damage = unit_base_dmg.round() as u16;
 
                 let squad_order = raw_order.map(|o| {
@@ -308,16 +365,6 @@ impl World {
                     }
                 }
 
-                Self::resolve_unit_collisions(
-                    i,
-                    u,
-                    &ctx,
-                    my_r,
-                    max_sep_query,
-                    max_b_coll_r,
-                    strict_manual,
-                );
-
                 let kb_len2 =
                     u.knockback_vx * u.knockback_vx + u.knockback_vy * u.knockback_vy;
                 if kb_len2 > 360.0 * 360.0 {
@@ -330,6 +377,16 @@ impl World {
                 u.vy = vy + u.knockback_vy;
                 u.x += u.vx * dt;
                 u.y += u.vy * dt;
+
+                Self::resolve_unit_collisions(
+                    i,
+                    u,
+                    &ctx,
+                    my_r,
+                    max_sep_query,
+                    max_b_coll_r,
+                    strict_manual,
+                );
 
                 u.knockback_vx *= kb_damp;
                 u.knockback_vy *= kb_damp;
@@ -346,6 +403,9 @@ impl World {
             }
         }
 
+        if self.metrics_enabled && pressure_field_deaths > 0 {
+            self.metrics.pressure_field_drone_deaths += pressure_field_deaths;
+        }
         if !new_projectiles.is_empty() {
             for p in &mut new_projectiles {
                 p.id = self.alloc_entity_id();

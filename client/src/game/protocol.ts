@@ -196,8 +196,12 @@ export function encodeConfigureBuilding(buildingId: number, meta: number): Uint8
   return new Uint8Array(buf);
 }
 
-export function encodeToggleBaseRegen(): Uint8Array {
-  return new Uint8Array([0x0b]);
+export function encodeRepairBuilding(buildingId: number): Uint8Array {
+  const buf = new ArrayBuffer(5);
+  const view = new DataView(buf);
+  view.setUint8(0, 0x0b);
+  view.setUint32(1, buildingId >>> 0, true);
+  return new Uint8Array(buf);
 }
 
 export function decodeServerMessage(data: Uint8Array): ServerMessage | null {

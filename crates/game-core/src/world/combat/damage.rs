@@ -15,7 +15,7 @@ impl World {
             return Vec::new();
         }
 
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let mut tlog = self.telemetry.take();
         let owner_rings: HashMap<PlayerId, u8> = if tlog.is_some() {
@@ -26,7 +26,7 @@ impl World {
                         pid,
                         Self::ring_for_radius_with(
                             (z.x * z.x + z.y * z.y).sqrt(),
-                            ring3_r,
+                            ring1_r,
                             ring2_r,
                         ),
                     )
@@ -44,7 +44,7 @@ impl World {
                 if u.hp == 0 {
                     let dr = Self::ring_for_radius_with(
                         (u.x * u.x + u.y * u.y).sqrt(),
-                        ring3_r,
+                        ring1_r,
                         ring2_r,
                     );
                     heat_events.push((u.x, u.y, 1.0));
@@ -74,6 +74,16 @@ impl World {
                 let turret_kill = (20..=22).contains(&killer_src);
                 let unit_cost = self.unit_energy_cost(ukind);
                 let ring_bonus = if death_ring >= 3 { 1.2 } else { 1.0 };
+
+                if self.metrics_enabled {
+                    let killer_is_hive = self.players.get(&k).is_some_and(|p| p.is_hive);
+                    if killer_is_hive {
+                        self.metrics.hive_intercept_kills += 1;
+                    } else if !victim_is_hive {
+                        let r_idx = usize::from(death_ring.clamp(1, 3) - 1);
+                        self.metrics.pvp_unit_kills_by_ring[r_idx] += 1;
+                    }
+                }
 
                 let base_e = unit_cost * 0.35;
                 // Hive drones drop 0 Essence (only Hive HQ drops Essence per spec)
@@ -105,10 +115,13 @@ impl World {
             return Vec::new();
         }
 
-        // (killer, ring, is_hq, invested_cost, victim_t, is_hive_owner, is_attractor)
-        let mut building_destroyers: Vec<(PlayerId, u8, bool, f32, f32, bool, bool)> = Vec::new();
+        // (killer, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, victim_hq)
+        let mut building_destroyers: Vec<(PlayerId, u8, u8, f32, f32, f32, bool, u8)> = Vec::new();
+        // (attractor_id, max_hp, ring, last_hit_by)
+        let mut dead_attractors: Vec<(u32, u16, u8, Option<PlayerId>)> = Vec::new();
         let mut hq_destroyed_owners: Vec<(PlayerId, Option<PlayerId>, u8)> = Vec::new();
-        let mut affected_owners: HashMap<PlayerId, (Option<PlayerId>, u8, bool)> = HashMap::new();
+        let mut affected_owners: HashMap<PlayerId, (Option<PlayerId>, u8, bool, u8)> =
+            HashMap::new();
         let mut b_heat_events: Vec<(f32, f32, f32)> = Vec::new();
 
         {
@@ -119,26 +132,27 @@ impl World {
             buildings.retain(|b| {
                 if b.hp == 0 {
                     if b.owner_id == 0 {
-                        // Neutral Attractor (kind == 6): last-hit gets large Essence reward
+                        // Neutral Attractor (kind == 6): 60% damage share (>=15% max_hp) + 40% last-hit
                         b_heat_events.push((b.rel_x, b.rel_y, 5.0));
-                        if let Some(k) = b.last_hit_by {
-                            let ring = Self::ring_for_radius_with(
-                                (b.rel_x * b.rel_x + b.rel_y * b.rel_y).sqrt(),
-                                ring3_r,
-                                ring2_r,
-                            );
-                            building_destroyers.push((k, ring, false, 0.0, 0.0, false, true));
-                        }
+                        let ring = Self::ring_for_radius_with(
+                            (b.rel_x * b.rel_x + b.rel_y * b.rel_y).sqrt(),
+                            ring1_r,
+                            ring2_r,
+                        );
+                        dead_attractors.push((b.id, b.max_hp, ring, b.last_hit_by));
                         return false;
                     }
-                    let is_hive_owner = players.get(&b.owner_id).is_some_and(|p| p.is_hive);
+                    let (is_hive_owner, victim_hq) = players
+                        .get(&b.owner_id)
+                        .map(|p| (p.is_hive, p.hq_level))
+                        .unwrap_or((false, 1));
                     let ring = zones
                         .get(&b.owner_id)
                         .map(|z| {
                             b_heat_events.push((z.x + b.rel_x, z.y + b.rel_y, 2.5));
                             Self::ring_for_radius_with(
                                 (z.x * z.x + z.y * z.y).sqrt(),
-                                ring3_r,
+                                ring1_r,
                                 ring2_r,
                             )
                         })
@@ -159,11 +173,12 @@ impl World {
                         building_destroyers.push((
                             k,
                             ring,
-                            b.kind == 0,
+                            b.kind,
                             b.invested_cost,
+                            b.invested_trophies,
                             victim_t,
                             is_hive_owner,
-                            false,
+                            victim_hq,
                         ));
                     }
                     if b.kind == 0 {
@@ -176,7 +191,7 @@ impl World {
                                     e.0 = b.last_hit_by;
                                 }
                             })
-                            .or_insert((b.last_hit_by, ring, is_hive_owner));
+                            .or_insert((b.last_hit_by, ring, is_hive_owner, victim_hq));
                     }
                     false
                 } else {
@@ -189,37 +204,115 @@ impl World {
             self.record_combat_heat(hx, hy, hw);
         }
 
-        // Honest fixed-point BFS detachment on any destroyed non-HQ module;
+        // Honest fixed-point BFS detachment on any destroyed non-HQ module (sorted for determinism);
         // attacker receives 100% reward for every detached module.
-        for (owner_id, (killer_opt, ring, is_hive_owner)) in affected_owners {
+        let mut affected_sorted: Vec<(PlayerId, (Option<PlayerId>, u8, bool, u8))> =
+            affected_owners.into_iter().collect();
+        affected_sorted.sort_unstable_by_key(|&(oid, _)| oid);
+        for (owner_id, (killer_opt, ring, is_hive_owner, victim_hq)) in affected_sorted {
             let detached = self.prune_orphaned_buildings(owner_id);
+            if self.metrics_enabled && !is_hive_owner {
+                self.metrics.bfs_cascade_modules_lost += detached.len() as u64;
+            }
             if let Some(k) = killer_opt {
                 for db in detached {
                     building_destroyers.push((
                         k,
                         ring,
-                        false,
+                        db.kind,
                         db.invested_cost,
+                        db.invested_trophies,
                         0.0,
                         is_hive_owner,
-                        false,
+                        victim_hq,
                     ));
                 }
             }
         }
 
-        for (k, ring, is_hq, invested_cost, victim_t, is_hive_owner, is_attractor) in
-            building_destroyers
+        // Distribute Attractor rewards: 60% proportional to damage (>=15% max_hp) + 40% last-hit
+        for (attr_id, max_hp, ring, killer_opt) in dead_attractors {
+            let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
+            let total_e = self.config.pve.attractor_energy_reward * ring_bonus;
+            let total_t = self.config.pve.attractor_trophy_reward * ring_bonus;
+            let total_s = 350.0 * ring_bonus;
+            let dmg_map = self.attractor_damage.remove(&attr_id).unwrap_or_default();
+            let min_dmg = ((u32::from(max_hp) * 15) / 100).max(1);
+            let mut eligible: Vec<(PlayerId, u32)> = dmg_map
+                .into_iter()
+                .filter(|&(pid, d)| d >= min_dmg && self.players.contains_key(&pid))
+                .collect();
+            eligible.sort_unstable_by_key(|&(pid, _)| pid);
+            let eligible_sum: u32 = eligible.iter().map(|&(_, d)| d).sum();
+
+            if eligible_sum > 0 {
+                for (pid, d) in eligible {
+                    let share = 0.60 * (d as f32 / eligible_sum as f32);
+                    let ge = (total_e * share).round();
+                    let gt = (total_t * share).round();
+                    let gs = (total_s * share).round().max(1.0) as u32;
+                    if let Some(p) = self.players.get_mut(&pid) {
+                        p.score += gs;
+                    }
+                    self.grant_trophies(pid, gt);
+                    self.grant_energy(pid, ge, 1.25);
+                    if gt > 0.0 {
+                        if let Some(tl) = tlog.as_mut() {
+                            tl.log_income(pid, 4, gt);
+                        }
+                    }
+                }
+                if let Some(k) = killer_opt {
+                    let ge = (total_e * 0.40).round();
+                    let gt = (total_t * 0.40).round();
+                    let gs = (total_s * 0.40).round().max(1.0) as u32;
+                    if let Some(p) = self.players.get_mut(&k) {
+                        p.score += gs;
+                        p.buildings_destroyed += 1;
+                    }
+                    self.grant_trophies(k, gt);
+                    self.grant_energy(k, ge, 1.25);
+                    if gt > 0.0 {
+                        if let Some(tl) = tlog.as_mut() {
+                            tl.log_income(k, 4, gt);
+                        }
+                    }
+                }
+            } else if let Some(k) = killer_opt {
+                let ge = total_e.round();
+                let gt = total_t.round();
+                let gs = total_s.round().max(1.0) as u32;
+                if let Some(p) = self.players.get_mut(&k) {
+                    p.score += gs;
+                    p.buildings_destroyed += 1;
+                }
+                self.grant_trophies(k, gt);
+                self.grant_energy(k, ge, 1.25);
+                if gt > 0.0 {
+                    if let Some(tl) = tlog.as_mut() {
+                        tl.log_income(k, 4, gt);
+                    }
+                }
+            }
+        }
+
+        for (k, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, _victim_hq)
+            in building_destroyers
         {
             let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
+            let is_hq = bkind == 0;
+            if self.metrics_enabled && !is_hive_owner && !is_hq {
+                self.metrics.total_modules_destroyed += 1;
+            }
+            if self.metrics_enabled && is_hive_owner && is_hq {
+                if let Some(kp) = self.players.get(&k) {
+                    if !kp.is_hive {
+                        self.metrics.time_to_hive_kill_sec.push(kp.survival_sec);
+                    }
+                }
+            }
 
-            let (base_e, base_t, base_s) = if is_attractor {
-                (
-                    self.config.pve.attractor_energy_reward,
-                    self.config.pve.attractor_trophy_reward,
-                    350.0,
-                )
-            } else if is_hive_owner {
+            let (base_e, base_t, base_s) = if is_hive_owner {
                 if is_hq {
                     (
                         self.config.pve.hive_hq_energy_reward,
@@ -228,14 +321,23 @@ impl World {
                     )
                 } else {
                     // Non-HQ hive modules grant energy & score, strictly 0 Essence
-                    ((invested_cost * 0.60).max(25.0), 0.0, 50.0)
+                    (invested_cost * 0.60, 0.0, 50.0)
                 }
             } else if is_hq {
-                ((invested_cost * 0.60).max(140.0), 80.0 + victim_t, 250.0)
-            } else {
                 (
-                    (invested_cost * 0.60).max(30.0),
-                    24.0 + invested_cost * 0.08,
+                    (invested_cost * 0.60).max(140.0),
+                    80.0 + victim_t * 0.50,
+                    250.0,
+                )
+            } else {
+                let node_bonus = if bkind == 5 {
+                    invested_trophies * 0.25
+                } else {
+                    0.0
+                };
+                (
+                    invested_cost * 0.60,
+                    invested_cost * 0.18 + node_bonus,
                     75.0,
                 )
             };
@@ -266,7 +368,7 @@ impl World {
                         .map(|z| {
                             Self::ring_for_radius_with(
                                 (z.x * z.x + z.y * z.y).sqrt(),
-                                ring3_r,
+                                ring1_r,
                                 ring2_r,
                             )
                         })
@@ -280,7 +382,7 @@ impl World {
                                 .map(|z| {
                                     Self::ring_for_radius_with(
                                         (z.x * z.x + z.y * z.y).sqrt(),
-                                        ring3_r,
+                                        ring1_r,
                                         ring2_r,
                                     )
                                 })
@@ -315,6 +417,62 @@ impl World {
                 }
             }
             if let Some(p) = self.players.get(&owner_id) {
+                if self.metrics_enabled && !p.is_hive {
+                    let v_ring = self
+                        .zones
+                        .get(&owner_id)
+                        .map(|z| {
+                            Self::ring_for_radius_with(
+                                (z.x * z.x + z.y * z.y).sqrt(),
+                                ring1_r,
+                                ring2_r,
+                            )
+                        })
+                        .unwrap_or(1);
+                    let r_idx = usize::from(v_ring.clamp(1, 3) - 1);
+                    self.metrics.pvp_hq_kills_by_ring[r_idx] += 1;
+
+                    let v_idx = usize::from(p.bot_archetype).min(crate::metrics::NUM_BOT_PROFILES - 1);
+                    if p.is_bot {
+                        self.metrics.profile_deaths[v_idx] += 1;
+                        self.metrics.profile_final_scores[v_idx].push(p.score);
+                    }
+                    if p.hq_level <= 1 {
+                        self.metrics.lv1_lifetimes_sec.push(p.survival_sec);
+                    }
+
+                    // Classify HQ death cause: [0]=pure drones, [1]=turret base-drop, [2]=combined
+                    let dd = p.hq_drone_dmg_taken;
+                    let td = p.hq_turret_dmg_taken;
+                    let total_d = dd + td;
+                    if total_d > 0 {
+                        if td == 0 || dd * 4 >= total_d * 3 {
+                            self.metrics.hq_death_causes[0] += 1;
+                        } else if dd == 0 || td * 4 >= total_d * 3 {
+                            self.metrics.hq_death_causes[1] += 1;
+                        } else {
+                            self.metrics.hq_death_causes[2] += 1;
+                        }
+                    }
+
+                    if let Some(kid) = killer_id {
+                        if let Some(kp) = self.players.get(&kid) {
+                            if !kp.is_hive {
+                                let k_idx = usize::from(kp.bot_archetype)
+                                    .min(crate::metrics::NUM_BOT_PROFILES - 1);
+                                if kp.is_bot {
+                                    self.metrics.profile_kills[k_idx] += 1;
+                                    if p.is_bot {
+                                        self.metrics.kill_matrix[k_idx][v_idx] += 1;
+                                    }
+                                }
+                                if kp.hq_level > p.hq_level {
+                                    self.metrics.cross_ring_kills += 1;
+                                }
+                            }
+                        }
+                    }
+                }
                 if !p.is_hive {
                     game_overs.push(GameOverEvent {
                         player_id: p.id,

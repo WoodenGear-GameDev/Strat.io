@@ -200,6 +200,35 @@ impl World {
                     });
                 if target_building.is_some() {
                     hold_course = false;
+                } else {
+                    // No building at order point: defend against enemies close to the order point
+                    let mut best_u_d = 140.0_f32;
+                    ctx.grid.for_each_in_radius(u.x, u.y, best_u_d, |other_i, ox, oy, d2| {
+                        if other_i == i {
+                            return;
+                        }
+                        let (other_id, other_owner, _, _, other_hp, _, other_r) =
+                            ctx.unit_snapshot[other_i];
+                        if other_owner == u.owner_id || other_hp == 0 {
+                            return;
+                        }
+                        if other_owner != 0 && ctx.is_protected(other_owner) {
+                            return;
+                        }
+                        let odx = ox - ro.target_x;
+                        let ody = oy - ro.target_y;
+                        if odx * odx + ody * ody > 180.0 * 180.0 {
+                            return;
+                        }
+                        let edge_d = (d2.sqrt() - other_r).max(0.0);
+                        if edge_d <= best_u_d {
+                            best_u_d = edge_d;
+                            target_unit = Some((other_id, other_i, ox, oy));
+                        }
+                    });
+                    if target_unit.is_some() {
+                        hold_course = false;
+                    }
                 }
             }
         } else {
@@ -253,7 +282,10 @@ impl World {
                 let hit_d = my_r + br + 8.0;
                 dx * dx + dy * dy <= hit_d * hit_d
             });
-            let unit_search_r = if hold_course {
+            let unit_search_r = if strict_manual {
+                // While en route under manual order, never chase enemy drones; only strike point-blank collisions
+                0.0
+            } else if hold_course {
                 unit_hit_r
             } else if titan_building_prio && target_building.is_some() {
                 if titan_in_b_hit {

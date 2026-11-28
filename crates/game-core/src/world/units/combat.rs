@@ -81,10 +81,8 @@ impl World {
             };
             if d2 <= hit_dist * hit_dist {
                 if u.attack_cooldown_left <= 0.0 {
-                    let b_dmg = if u.kind == 0 && (bkind == 1 || bkind == 5) {
+                    let b_dmg = if u.kind == 0 && bkind == 1 {
                         (f32::from(damage) * 1.3).round() as u16
-                    } else if u.kind == 0 && bkind == 0 {
-                        (f32::from(damage) * 0.85).round().max(1.0) as u16
                     } else {
                         damage
                     };
@@ -189,41 +187,51 @@ impl World {
                 true
             });
 
-        let ux1 = u.x;
-        let uy1 = u.y;
-        ctx.b_grid
-            .for_each_in_radius(ux1, uy1, max_b_coll_r, |bi, bx, by, _d2| {
-                let Some((_, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
-                    return;
-                };
-                if bhp == 0 || b_owner == u.owner_id {
-                    return;
-                }
-                let min_b_dist = br + my_r + 2.0;
-                let dx = u.x - bx;
-                let dy = u.y - by;
-                let d2 = dx * dx + dy * dy;
-                if d2 < min_b_dist * min_b_dist {
-                    let dist = d2.sqrt();
-                    let (nx, ny) = if dist > 0.001 {
-                        (dx / dist, dy / dist)
-                    } else {
-                        (1.0, 0.0)
+        for _pass in 0..2 {
+            let ux1 = u.x;
+            let uy1 = u.y;
+            let mut pushed = false;
+            ctx.b_grid
+                .for_each_in_radius(ux1, uy1, max_b_coll_r, |bi, bx, by, _d2| {
+                    let Some((_, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
+                        return;
                     };
-                    u.x = bx + nx * min_b_dist;
-                    u.y = by + ny * min_b_dist;
+                    if bhp == 0 || b_owner == u.owner_id {
+                        return;
+                    }
+                    let min_b_dist = br + my_r + 2.0;
+                    let dx = u.x - bx;
+                    let dy = u.y - by;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < min_b_dist * min_b_dist {
+                        let dist = d2.sqrt();
+                        let (nx, ny) = if dist > 0.001 {
+                            (dx / dist, dy / dist)
+                        } else {
+                            (1.0, 0.0)
+                        };
+                        u.x = bx + nx * min_b_dist;
+                        u.y = by + ny * min_b_dist;
+                        pushed = true;
 
-                    if !strict_manual {
-                        let bounce = if u.kind == 2 { 155.0 } else { 240.0 };
                         let radial_kb = u.knockback_vx * nx + u.knockback_vy * ny;
-                        if radial_kb < bounce {
-                            let add = bounce - radial_kb;
-                            u.knockback_vx += nx * add;
-                            u.knockback_vy += ny * add;
+                        if !strict_manual {
+                            let bounce = if u.kind == 2 { 155.0 } else { 240.0 };
+                            if radial_kb < bounce {
+                                let add = bounce - radial_kb;
+                                u.knockback_vx += nx * add;
+                                u.knockback_vy += ny * add;
+                            }
+                        } else if radial_kb < 0.0 {
+                            u.knockback_vx -= nx * radial_kb;
+                            u.knockback_vy -= ny * radial_kb;
                         }
                     }
-                }
-            });
+                });
+            if !pushed {
+                break;
+            }
+        }
     }
 
     pub(super) fn apply_unit_damage_events(
@@ -235,7 +243,7 @@ impl World {
             return;
         }
 
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let mut tlog = self.telemetry.take();
         let owner_rings: HashMap<PlayerId, u8> = if tlog.is_some() {
@@ -246,7 +254,7 @@ impl World {
                         pid,
                         Self::ring_for_radius_with(
                             (z.x * z.x + z.y * z.y).sqrt(),
-                            ring3_r,
+                            ring1_r,
                             ring2_r,
                         ),
                     )
@@ -257,9 +265,11 @@ impl World {
         };
 
         let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
+        let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
         {
             let units = &mut self.units;
             let buildings = &mut self.buildings;
+            let attractor_damage = &mut self.attractor_damage;
 
             for (ti, dmg, attacker, src_kind) in unit_damage_events {
                 if let Some(target) = units.get_mut(ti) {
@@ -274,7 +284,7 @@ impl World {
                         let sr = owner_rings.get(&attacker).copied().unwrap_or(0);
                         let dr = Self::ring_for_radius_with(
                             (target.x * target.x + target.y * target.y).sqrt(),
-                            ring3_r,
+                            ring1_r,
                             ring2_r,
                         );
                         tl.log_damage(src_kind, target.kind, sr, dr, dealt);
@@ -287,12 +297,32 @@ impl World {
                     target.hp = target.hp.saturating_sub(dmg);
                     target.last_hit_by = Some(attacker);
                     target.last_hit_src = src_kind;
-                    damaged_owners.insert(target.owner_id);
+                    if target.owner_id == 0 && target.kind == 6 && dealt > 0 {
+                        *attractor_damage
+                            .entry(target.id)
+                            .or_default()
+                            .entry(attacker)
+                            .or_insert(0) += u32::from(dealt);
+                    } else if target.owner_id != 0 {
+                        damaged_owners.insert(target.owner_id);
+                        if target.kind == 0 && dealt > 0 {
+                            hq_dmg_by_owner.push((target.owner_id, u32::from(dealt), false));
+                        }
+                    }
                     if let Some(tl) = tlog.as_mut() {
                         let sr = owner_rings.get(&attacker).copied().unwrap_or(0);
                         let dr = owner_rings.get(&target.owner_id).copied().unwrap_or(1);
                         tl.log_damage(src_kind, DST_BUILDING_OFFSET + target.kind, sr, dr, dealt);
                     }
+                }
+            }
+        }
+        for (pid, dmg, is_turret) in hq_dmg_by_owner {
+            if let Some(pl) = self.players.get_mut(&pid) {
+                if is_turret {
+                    pl.hq_turret_dmg_taken = pl.hq_turret_dmg_taken.saturating_add(dmg);
+                } else {
+                    pl.hq_drone_dmg_taken = pl.hq_drone_dmg_taken.saturating_add(dmg);
                 }
             }
         }

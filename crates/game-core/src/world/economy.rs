@@ -52,6 +52,9 @@ impl World {
     }
 
     pub(super) fn energy_cap_for_player(&self, player_id: PlayerId) -> f32 {
+        if self.players.get(&player_id).is_some_and(|p| p.is_hive) {
+            return self.config.pve.hive_energy_cap.max(100.0);
+        }
         let hq_lvl = self.hq_level_of(player_id);
         let mut cap = self.energy_cap_for_hq(hq_lvl);
         if let Some(gen_cfg) = self.config.building_by_kind(1) {
@@ -120,49 +123,6 @@ impl World {
         Some((next.cost, next.trophy_cost))
     }
 
-    pub(super) fn step_base_regen(&mut self, dt: f32) {
-        let regen_pct = self.config.world.base_regen_hp_per_sec_pct;
-        let hq_mult = self.config.world.base_regen_hq_mult;
-        let energy_per_hp = self.config.world.base_regen_energy_per_hp.max(0.001);
-
-        let mut active_players: Option<Vec<PlayerId>> = None;
-        for p in self.players.values_mut() {
-            if p.regen_enabled {
-                p.regen_accum += dt;
-                if p.regen_accum >= 0.5 {
-                    p.regen_accum -= 0.5;
-                    active_players.get_or_insert_with(Vec::new).push(p.id);
-                }
-            } else {
-                p.regen_accum = 0.0;
-            }
-        }
-        let Some(active_players) = active_players else {
-            return;
-        };
-        for b in &mut self.buildings {
-            if b.hp > 0 && b.hp < b.max_hp && active_players.contains(&b.owner_id) {
-                let Some(p) = self.players.get_mut(&b.owner_id) else {
-                    continue;
-                };
-                let eff_rate = if b.kind == 0 {
-                    regen_pct * hq_mult
-                } else {
-                    regen_pct
-                };
-                let missing = b.max_hp.saturating_sub(b.hp);
-                let want_heal = ((f32::from(b.max_hp) * eff_rate * 0.5).round().max(1.0) as u16)
-                    .min(missing);
-                let affordable_hp = (p.energy / energy_per_hp).floor().max(0.0) as u16;
-                let actual_heal = want_heal.min(affordable_hp);
-                if actual_heal > 0 {
-                    p.energy = (p.energy - f32::from(actual_heal) * energy_per_hp).max(0.0);
-                    b.hp = b.hp.saturating_add(actual_heal).min(b.max_hp);
-                }
-            }
-        }
-    }
-
     pub(super) fn step_income_and_spawning(&mut self, dt: f32) {
         // 1. Passive energy generation (clamped to HQ + generator tank cap)
         {
@@ -198,25 +158,32 @@ impl World {
                 }
                 let amount = lvl.income_per_sec * dt;
                 if let Some(p) = players.get_mut(&b.owner_id) {
-                    let hq_lvl = p.hq_level;
-                    let cfg_cap = hq_cfg
-                        .and_then(|c| c.levels.get(usize::from(hq_lvl.saturating_sub(1))))
-                        .map(|l| l.energy_cap)
-                        .unwrap_or(0.0);
-                    let base_cap = if cfg_cap > 0.0 {
-                        cfg_cap
+                    let max_e = if p.is_hive {
+                        config.pve.hive_energy_cap.max(100.0)
                     } else {
-                        match hq_lvl {
-                            0 | 1 => 400.0,
-                            2 => 950.0,
-                            _ => 2000.0,
-                        }
+                        let hq_lvl = p.hq_level;
+                        let cfg_cap = hq_cfg
+                            .and_then(|c| c.levels.get(usize::from(hq_lvl.saturating_sub(1))))
+                            .map(|l| l.energy_cap)
+                            .unwrap_or(0.0);
+                        let base_cap = if cfg_cap > 0.0 {
+                            cfg_cap
+                        } else {
+                            match hq_lvl {
+                                0 | 1 => 400.0,
+                                2 => 950.0,
+                                _ => 2000.0,
+                            }
+                        };
+                        base_cap + gen_cap_bonus.get(&b.owner_id).copied().unwrap_or(0.0)
                     };
-                    let max_e = base_cap + gen_cap_bonus.get(&b.owner_id).copied().unwrap_or(0.0);
                     p.total_energy_earned += amount;
                     if p.energy < max_e {
                         p.energy = (p.energy + amount).min(max_e);
                     }
+                }
+                if self.metrics_enabled {
+                    self.metrics.total_energy_earned_all += f64::from(amount);
                 }
                 if let Some(tl) = telemetry.as_mut() {
                     tl.log_income(b.owner_id, src_slot, amount);
@@ -281,7 +248,7 @@ impl World {
                 let requested_type = (b.meta >> 2) & 0x07;
                 let (ukind, raw_hp, u_cost, u_sup, cd_mult) = match requested_type {
                     1 if b.level >= 2 => (1_u8, archer.hp, archer.cost, archer.supply_cost, 1.25_f32),
-                    2 if b.level >= 3 => (2_u8, titan.hp, titan.cost, titan.supply_cost, 2.1_f32),
+                    2 if b.level >= 3 => (2_u8, titan.hp, titan.cost, titan.supply_cost, 2.4_f32),
                     _ => (0_u8, raider.hp, raider.cost, raider.supply_cost, 1.0_f32),
                 };
 

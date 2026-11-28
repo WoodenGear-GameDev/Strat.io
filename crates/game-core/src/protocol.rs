@@ -35,7 +35,9 @@ pub enum ClientMessage {
         building_id: u32,
         meta: u8,
     },
-    ToggleBaseRegen,
+    RepairBuilding {
+        building_id: u32,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -272,7 +274,9 @@ impl ClientMessage {
                 building_id: r.read_u32()?,
                 meta: r.read_u8()?,
             }),
-            0x0B => Ok(Self::ToggleBaseRegen),
+            0x0B => Ok(Self::RepairBuilding {
+                building_id: r.read_u32()?,
+            }),
             other => Err(ProtocolError::UnknownOpcode(other)),
         }
     }

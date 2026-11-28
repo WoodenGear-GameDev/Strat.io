@@ -46,30 +46,7 @@ export function drawOverlays(
       ctx.lineWidth = isActive ? 1.8 : 1;
       ctx.setLineDash([6, 6]);
       ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      const dist = Math.hypot(order.x - cx, order.y - cy);
-      const ur = Math.hypot(cx, cy);
-      const tr = Math.hypot(order.x, order.y);
-      if (dist >= 180 && ur >= 90 && tr >= 90) {
-        const ut = Math.atan2(cy, cx);
-        const tt = Math.atan2(order.y, order.x);
-        let dtheta = tt - ut;
-        while (dtheta > Math.PI) dtheta -= Math.PI * 2;
-        while (dtheta < -Math.PI) dtheta += Math.PI * 2;
-        if (Math.abs(dtheta) >= 0.14) {
-          const steps = 16;
-          for (let s = 1; s <= steps; s++) {
-            const t = s / steps;
-            const r = ur + (tr - ur) * t;
-            const th = ut + dtheta * t;
-            ctx.lineTo(Math.cos(th) * r, Math.sin(th) * r);
-          }
-        } else {
-          ctx.lineTo(order.x, order.y);
-        }
-      } else {
-        ctx.lineTo(order.x, order.y);
-      }
+      tracePolarPath(ctx, cx, cy, order.x, order.y);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.beginPath();
@@ -90,8 +67,7 @@ export function drawOverlays(
       if (ownZone) {
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        ctx.moveTo(ownZone.x, ownZone.y);
-        ctx.lineTo(pendingTarget.x, pendingTarget.y);
+        tracePolarPath(ctx, ownZone.x, ownZone.y, pendingTarget.x, pendingTarget.y);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -189,9 +165,10 @@ export function drawOverlays(
       const ty = tpTarget.y;
       const r = Math.hypot(tx, ty);
       const cost = state.computeTeleportCost(tx, ty);
-      const maxR = state.maxRadiusForHq(state.getHqLevel(), zone.radius);
+      const minR = state.minRadiusForHq(state.getHqLevel(), zone.radius);
+      const maxMapR = Math.max(0, state.mapRadius - zone.radius);
       const inVision = isPointInVision(tx, ty, visionCircles);
-      let valid = inVision && r <= maxR && state.energy >= cost;
+      let valid = inVision && r >= minR && r <= maxMapR && state.energy >= cost;
       if (valid) {
         const zoneClearance = state.balance.world.teleport_zone_clearance;
         for (const [pid, other] of zonePositions) {
@@ -386,4 +363,35 @@ function drawBeaconNewHexContour(
   }
   ctx.stroke();
   ctx.restore();
+}
+
+function tracePolarPath(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): void {
+  ctx.moveTo(x0, y0);
+  const dist = Math.hypot(x1 - x0, y1 - y0);
+  const r0 = Math.hypot(x0, y0);
+  const r1 = Math.hypot(x1, y1);
+  if (dist >= 140 && r0 >= 90 && r1 >= 90) {
+    const t0 = Math.atan2(y0, x0);
+    const t1 = Math.atan2(y1, x1);
+    let dtheta = t1 - t0;
+    while (dtheta > Math.PI) dtheta -= Math.PI * 2;
+    while (dtheta < -Math.PI) dtheta += Math.PI * 2;
+    if (Math.abs(dtheta) >= 0.04) {
+      const steps = 18;
+      for (let s = 1; s <= steps; s++) {
+        const t = s / steps;
+        const r = r0 + (r1 - r0) * t;
+        const th = t0 + dtheta * t;
+        ctx.lineTo(Math.cos(th) * r, Math.sin(th) * r);
+      }
+      return;
+    }
+  }
+  ctx.lineTo(x1, y1);
 }

@@ -32,13 +32,19 @@ impl World {
         let player_id = self.next_player_id;
         self.next_player_id = self.next_player_id.wrapping_add(1).max(1);
 
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let map_r = self.config.world.map_radius;
+        let lv1_max_r = self
+            .config
+            .world
+            .lv1_spawn_max_radius
+            .min(ring1_r - 220.0)
+            .max(260.0);
         let (min_r, max_r) = match bot_tier {
-            2 => (ring3_r + 220.0, (ring2_r - 220.0).max(ring3_r + 260.0)),
-            3 => (160.0_f32, (ring3_r - 200.0).max(240.0)),
-            _ => (ring2_r + 220.0, (map_r - 260.0).max(ring2_r + 260.0)),
+            2 => (ring1_r + 220.0, (ring2_r - 220.0).max(ring1_r + 260.0)),
+            3 => (ring2_r + 220.0, (map_r - 260.0).max(ring2_r + 260.0)),
+            _ => (180.0_f32, lv1_max_r),
         };
         let new_r = hq_zone_radius(self.config.world.zone_base_radius, 1);
         let (mut spawn_x, mut spawn_y) = (min_r, 0.0_f32);
@@ -117,8 +123,7 @@ impl World {
             spawn_counter: 0,
             last_damaged_sec: -100.0,
             bot_archetype,
-            regen_accum: 0.0,
-            regen_enabled: false,
+            hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),
             bot_scout_angle: self.rng.gen_range(0.0..TAU),
             last_teleport_sec: -100.0,
@@ -126,6 +131,11 @@ impl World {
             next_squad_id: 1,
             base_rally: None,
             reinforce_squad: None,
+            hq_drone_dmg_taken: 0,
+            hq_turret_dmg_taken: 0,
+            repair_save_deadline: 0.0,
+            escape_tp_deadline: 0.0,
+            escape_tp_was_lv3: false,
         };
 
         let zone = Zone {

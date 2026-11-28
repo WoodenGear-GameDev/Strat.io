@@ -11,7 +11,7 @@ impl World {
             return;
         }
 
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let mut tlog = self.telemetry.take();
         let owner_rings: HashMap<PlayerId, u8> = if tlog.is_some() {
@@ -22,7 +22,7 @@ impl World {
                         pid,
                         Self::ring_for_radius_with(
                             (z.x * z.x + z.y * z.y).sqrt(),
-                            ring3_r,
+                            ring1_r,
                             ring2_r,
                         ),
                     )
@@ -33,6 +33,7 @@ impl World {
         };
 
         let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
+        let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
 
         {
             let unit_grid = &self.unit_grid;
@@ -42,6 +43,7 @@ impl World {
             let buildings = &mut self.buildings;
             let projectiles = &mut self.projectiles;
             let players = &self.players;
+            let attractor_damage = &mut self.attractor_damage;
 
             projectiles.retain_mut(|p| {
                 p.ttl -= dt;
@@ -88,7 +90,7 @@ impl World {
                                         let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
                                         let dr = Self::ring_for_radius_with(
                                             (impact_x * impact_x + impact_y * impact_y).sqrt(),
-                                            ring3_r,
+                                            ring1_r,
                                             ring2_r,
                                         );
                                         tl.log_damage(p.src_tag, u.kind, sr, dr, dealt);
@@ -125,12 +127,28 @@ impl World {
                                     }
                                     b.last_hit_by = Some(p.owner_id);
                                     b.last_hit_src = p.src_tag;
-                                    damaged_owners.insert(b.owner_id);
+                                    if b.owner_id == 0 && b.kind == 6 && dealt > 0 {
+                                        *attractor_damage
+                                            .entry(b.id)
+                                            .or_default()
+                                            .entry(p.owner_id)
+                                            .or_insert(0) += u32::from(dealt);
+                                    } else if b.owner_id != 0 {
+                                        damaged_owners.insert(b.owner_id);
+                                        if b.kind == 0 && dealt > 0 {
+                                            let is_turret = (20..=22).contains(&p.src_tag);
+                                            hq_dmg_by_owner.push((
+                                                b.owner_id,
+                                                u32::from(dealt),
+                                                is_turret,
+                                            ));
+                                        }
+                                    }
                                     if let Some(tl) = tlog.as_mut() {
                                         let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
                                         let dr = Self::ring_for_radius_with(
                                             (impact_x * impact_x + impact_y * impact_y).sqrt(),
-                                            ring3_r,
+                                            ring1_r,
                                             ring2_r,
                                         );
                                         tl.log_damage(
@@ -180,7 +198,7 @@ impl World {
                                 let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
                                 let dr = Self::ring_for_radius_with(
                                     (ux * ux + uy * uy).sqrt(),
-                                    ring3_r,
+                                    ring1_r,
                                     ring2_r,
                                 );
                                 tl.log_damage(p.src_tag, u.kind, sr, dr, dealt);
@@ -193,6 +211,15 @@ impl World {
             });
         }
 
+        for (pid, dmg, is_turret) in hq_dmg_by_owner {
+            if let Some(pl) = self.players.get_mut(&pid) {
+                if is_turret {
+                    pl.hq_turret_dmg_taken = pl.hq_turret_dmg_taken.saturating_add(dmg);
+                } else {
+                    pl.hq_drone_dmg_taken = pl.hq_drone_dmg_taken.saturating_add(dmg);
+                }
+            }
+        }
         for pid in damaged_owners {
             if let Some(pl) = self.players.get_mut(&pid) {
                 pl.last_damaged_sec = pl.survival_sec;

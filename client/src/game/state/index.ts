@@ -28,7 +28,7 @@ import {
   getHqBuildingOf,
   getSquadSummariesOf,
   getVisionCirclesOf,
-  maxRadiusForHqOf,
+  minRadiusForHqOf,
 } from "./queries.ts";
 import { applySnapshotToState, stepStateEffects } from "./snapshot.ts";
 import type {
@@ -85,6 +85,7 @@ export class ClientGameState {
   tickIntervalMs = 1000 / Math.max(1, DEFAULT_BALANCE.world.tick_rate);
 
   playerNames = new Map<number, string>();
+  hivePlayerIds = new Set<number>();
   leaderboard: LeaderboardEntry[] = [];
 
   prevZones = new Map<number, SnapshotZone>();
@@ -174,14 +175,14 @@ export class ClientGameState {
     return getEnergyCapOf(this);
   }
 
-  isBaseRegenEnabled(): boolean {
-    if (this.playerId === null) return false;
-    const z = this.zones.get(this.playerId);
-    return z ? (z.flags & 8) !== 0 : false;
+  isHivePlayer(ownerId: number): boolean {
+    if (this.hivePlayerIds.has(ownerId)) return true;
+    const z = this.zones.get(ownerId);
+    return z !== undefined && (z.flags & 16) !== 0;
   }
 
-  maxRadiusForHq(hqLevel: number, zoneRadius: number): number {
-    return maxRadiusForHqOf(this, hqLevel, zoneRadius);
+  minRadiusForHq(hqLevel: number, zoneRadius: number): number {
+    return minRadiusForHqOf(this, hqLevel, zoneRadius);
   }
 
   getSquadSummaries(): Array<{ squad: number; count: number }> {
@@ -242,6 +243,7 @@ export class ClientGameState {
     this.lastSnapArrivalMs = 0;
     this.tickIntervalMs = 1000 / Math.max(1, this.tickRate);
     this.playerNames.clear();
+    this.hivePlayerIds.clear();
     this.leaderboard = [];
     this.prevZones.clear();
     this.zones.clear();

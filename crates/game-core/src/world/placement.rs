@@ -47,7 +47,7 @@ impl World {
             let open_hexes = self.collect_player_open_large_hexes(player_id);
             let rhombuses = collect_rhombuses(&open_hexes);
             let occupied_tris = self.collect_player_occupied_tris(player_id);
-            let free_hexes: Vec<(i32, i32)> = open_hexes
+            let mut free_hexes: Vec<(i32, i32)> = open_hexes
                 .iter()
                 .copied()
                 .filter(|&(q, r)| {
@@ -59,7 +59,8 @@ impl World {
                         })
                 })
                 .collect();
-            let free_rhombuses: Vec<([TriCoord; 2], (f32, f32))> = rhombuses
+            free_hexes.sort_unstable();
+            let mut free_rhombuses: Vec<([TriCoord; 2], (f32, f32))> = rhombuses
                 .iter()
                 .copied()
                 .filter(|&(tris, _)| {
@@ -72,6 +73,7 @@ impl World {
                         })
                 })
                 .collect();
+            free_rhombuses.sort_unstable_by_key(|&(tris, _)| tris);
             self.base_grid_cache.insert(
                 player_id,
                 BaseGridCache {

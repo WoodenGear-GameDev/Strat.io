@@ -59,6 +59,10 @@ pub struct World {
     pub(super) hive_respawn_accum: f32,
     pub(super) attractor_spawn_accum: f32,
     pub(super) combat_heats: Vec<CombatHeatSpot>,
+    pub(super) attractor_damage: HashMap<EntityId, HashMap<PlayerId, u32>>,
+    pub sim_fair_respawn: bool,
+    pub metrics_enabled: bool,
+    pub metrics: crate::metrics::SimMetrics,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -109,6 +113,10 @@ impl World {
             hive_respawn_accum: 0.5,
             attractor_spawn_accum: attr_init,
             combat_heats: Vec::with_capacity(16),
+            attractor_damage: HashMap::new(),
+            sim_fair_respawn: false,
+            metrics_enabled: false,
+            metrics: crate::metrics::SimMetrics::default(),
         }
     }
 
@@ -198,7 +206,6 @@ impl World {
         self.step_pve(dt);
         self.step_mass_gravity(dt);
         self.step_zone_repulsion(dt);
-        self.step_base_regen(dt);
         self.step_income_and_spawning(dt);
         self.rebuild_spatial_grids();
         self.step_turrets(dt);
@@ -211,8 +218,48 @@ impl World {
             self.step_squad_clustering();
         }
         let game_overs = self.step_cleanup();
+        if self.metrics_enabled {
+            self.record_sim_metrics_tick(dt);
+        }
         self.record_telemetry_tick();
         game_overs
+    }
+
+    fn record_sim_metrics_tick(&mut self, dt: f32) {
+        self.metrics.ticks += 1;
+        self.metrics.total_sec += f64::from(dt);
+
+        // Track top-3 leaderboard ticks & survival/combat ticks per profile
+        let mut ranked: Vec<(PlayerId, u32, usize)> = Vec::with_capacity(self.players.len());
+        for p in self.players.values_mut() {
+            if !p.is_bot || p.is_hive {
+                continue;
+            }
+            let idx = usize::from(p.bot_archetype).min(crate::metrics::NUM_BOT_PROFILES - 1);
+            self.metrics.profile_alive_ticks[idx] += 1;
+            if p.is_in_combat() {
+                self.metrics.profile_combat_ticks[idx] += 1;
+            }
+            if p.repair_save_deadline > 0.0 && p.survival_sec >= p.repair_save_deadline {
+                p.repair_save_deadline = 0.0;
+                self.metrics.repair_saves += 1;
+            }
+            if p.escape_tp_deadline > 0.0 && p.survival_sec >= p.escape_tp_deadline {
+                p.escape_tp_deadline = 0.0;
+                self.metrics.tp_escape_survived += 1;
+                if p.escape_tp_was_lv3 {
+                    self.metrics.tp_escape_lv3_survived += 1;
+                }
+                p.escape_tp_was_lv3 = false;
+            }
+            ranked.push((p.id, p.score, idx));
+        }
+        ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        for &(_, score, idx) in ranked.iter().take(3) {
+            if score > 0 {
+                self.metrics.profile_top3_ticks[idx] += 1;
+            }
+        }
     }
 
     pub fn step_profiled(&mut self, dt: f32, timings: &mut StepTimings) -> Vec<GameOverEvent> {
@@ -233,7 +280,6 @@ impl World {
         self.step_mass_gravity(dt);
         self.step_zone_repulsion(dt);
         let t2 = Instant::now();
-        self.step_base_regen(dt);
         self.step_income_and_spawning(dt);
         let t3 = Instant::now();
         self.rebuild_spatial_grids();

@@ -177,28 +177,43 @@ impl World {
     }
 
     #[inline]
-    pub fn ring_for_radius_with(r: f32, ring3_r: f32, ring2_r: f32) -> u8 {
-        if r < ring3_r {
-            3
+    pub fn ring_for_radius_with(r: f32, ring1_r: f32, ring2_r: f32) -> u8 {
+        if r < ring1_r {
+            1
         } else if r < ring2_r {
             2
         } else {
-            1
+            3
         }
     }
 
     #[inline]
     pub(super) fn ring_for_radius(&self, r: f32) -> u8 {
-        Self::ring_for_radius_with(r, self.config.world.ring3_radius, self.config.world.ring2_radius)
+        Self::ring_for_radius_with(r, self.config.world.ring1_radius, self.config.world.ring2_radius)
+    }
+
+    /// Minimum allowed radius for an HQ level (outward mass gravity pushes Lv2/Lv3 out of inner rings).
+    #[inline]
+    pub fn min_radius_for_hq(&self, hq_lvl: u8, zone_radius: f32) -> f32 {
+        match hq_lvl {
+            0 | 1 => 0.0,
+            2 => (self.config.world.ring1_radius + zone_radius + 60.0)
+                .min(self.config.world.map_radius - zone_radius),
+            _ => (self.config.world.ring2_radius + zone_radius + 60.0)
+                .min(self.config.world.map_radius - zone_radius),
+        }
     }
 
     #[inline]
-    pub fn max_radius_for_hq(&self, hq_lvl: u8, zone_radius: f32) -> f32 {
-        match hq_lvl {
-            0 | 1 => (self.config.world.map_radius - zone_radius).max(0.0),
-            2 => (self.config.world.ring2_radius - zone_radius - 60.0).max(0.0),
-            _ => (self.config.world.ring3_radius - zone_radius - 60.0).max(0.0),
-        }
+    pub fn base_vision_radius(&self, player_id: PlayerId, zone_radius: f32) -> f32 {
+        let turrets = self
+            .buildings
+            .iter()
+            .filter(|b| b.owner_id == player_id && b.kind == 2 && b.hp > 0)
+            .count() as f32;
+        let bonus = (turrets * self.config.world.turret_vision_per_turret)
+            .min(self.config.world.turret_vision_cap);
+        zone_radius + 360.0 + bonus
     }
 
     /// Computes movement direction from `(ux, uy)` to `(tx, ty)` in polar coordinates `(r, theta)`
@@ -231,7 +246,7 @@ impl World {
         if dtheta.abs() > 2.85 {
             dtheta = dtheta.abs();
         }
-        if dtheta.abs() < 0.14 {
+        if dtheta.abs() < 0.04 {
             return (dx / dist, dy / dist);
         }
         let rx = ux / ur;
@@ -255,7 +270,7 @@ impl World {
         if let Some(z) = self.zones.get(&player_id) {
             let dx = tx - z.x;
             let dy = ty - z.y;
-            let r = z.radius + 360.0;
+            let r = self.base_vision_radius(player_id, z.radius);
             if dx * dx + dy * dy <= r * r {
                 return true;
             }
@@ -283,16 +298,16 @@ impl World {
         false
     }
 
-    /// Equilibrium radius for inverted rings: Ring 1 (outer), Ring 2 (middle), Ring 3 (center).
+    /// Equilibrium radius: Ring 1 (center 0..ring1_r), Ring 2 (middle), Ring 3 (outer ring2_r..map_r).
     pub fn equilibrium_radius(&self, player_id: PlayerId) -> f32 {
         let hq_lvl = self.hq_level_of(player_id);
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
         let map_r = self.config.world.map_radius;
         match hq_lvl {
-            0 | 1 => (ring2_r + map_r) * 0.5,
-            2 => (ring3_r + ring2_r) * 0.5,
-            _ => ring3_r * 0.55,
+            0 | 1 => ring1_r * 0.5,
+            2 => (ring1_r + ring2_r) * 0.5,
+            _ => (ring2_r + map_r) * 0.5,
         }
     }
 }

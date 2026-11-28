@@ -64,10 +64,11 @@ impl World {
                 *entry = entry.saturating_add(cost);
             }
         }
+        let min_score = self.config.world.minimap_leader_min_score;
         let mut ranked: Vec<(PlayerId, u32)> = self
             .players
             .values()
-            .filter(|p| !p.is_hive && p.score >= 400)
+            .filter(|p| !p.is_hive && (p.score >= min_score || p.hq_level >= 3))
             .map(|p| (p.id, p.score))
             .collect();
         ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1));
@@ -83,7 +84,11 @@ impl World {
     fn collect_vision_circles(&self, for_player: PlayerId) -> Vec<(f32, f32, f32)> {
         let mut circles = Vec::with_capacity(24);
         if let Some(z) = self.zones.get(&for_player) {
-            circles.push((z.x, z.y, z.radius + 360.0 + SERVER_FOG_PAD));
+            circles.push((
+                z.x,
+                z.y,
+                self.base_vision_radius(for_player, z.radius) + SERVER_FOG_PAD,
+            ));
             for b in &self.buildings {
                 if b.owner_id == for_player && b.kind == 5 && b.hp > 0 {
                     circles.push((
@@ -105,7 +110,6 @@ impl World {
     fn zone_flags(&self, pid: PlayerId, leader_id: Option<PlayerId>) -> u8 {
         let p = self.players.get(&pid);
         let protected = p.is_some_and(|pl| pl.spawn_protection_left > 0.0);
-        let regen_on = p.is_some_and(|pl| pl.regen_enabled);
         let is_hive = p.is_some_and(|pl| pl.is_hive);
         let is_leader = leader_id == Some(pid);
         let mut flags = 0u8;
@@ -114,9 +118,6 @@ impl World {
         }
         if is_leader {
             flags |= 2;
-        }
-        if regen_on {
-            flags |= 8;
         }
         if is_hive {
             flags |= 16;
@@ -199,19 +200,62 @@ impl World {
             });
         }
 
+        let ring1_r = self.config.world.ring1_radius;
+        let ring2_r = self.config.world.ring2_radius;
+        let viewer_zone = self.zones.get(&for_player);
+        let viewer_ring = viewer_zone
+            .map(|z| Self::ring_for_radius_with(z.x.hypot(z.y), ring1_r, ring2_r))
+            .unwrap_or(1);
+        let viewer_detect = viewer_zone.map(|z| {
+            let r = self.base_vision_radius(for_player, z.radius)
+                + self.config.world.intruder_detect_bonus;
+            (z.x, z.y, r * r)
+        });
+
         let mut units: Vec<SnapshotUnit> = Vec::with_capacity(64);
         for u in &self.units {
             if u.hp == 0 {
                 continue;
             }
-            if u.owner_id != for_player && !point_in_vision(u.x, u.y, 12.0, &vision) {
-                continue;
+            let is_own = u.owner_id == for_player;
+            let tier_diff = if !is_own {
+                self.players
+                    .get(&u.owner_id)
+                    .filter(|op| !op.is_hive && op.hq_level >= 2)
+                    .map(|op| {
+                        let dr = Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r);
+                        op.hq_level.saturating_sub(dr)
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if !is_own {
+                let in_vis = point_in_vision(u.x, u.y, 12.0, &vision);
+                let intruder_ping = tier_diff > 0 && {
+                    let dr = Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r);
+                    dr == viewer_ring
+                        || viewer_detect.is_some_and(|(vx, vy, r2)| {
+                            let dx = u.x - vx;
+                            let dy = u.y - vy;
+                            dx * dx + dy * dy <= r2
+                        })
+                };
+                if !in_vis && !intruder_ping {
+                    continue;
+                }
             }
+            // Encode intruder flag (0x80 | tier_diff) in squad byte for enemy units
+            let snap_squad = if !is_own && tier_diff > 0 {
+                0x80 | (tier_diff & 0x0F)
+            } else {
+                u.squad
+            };
             units.push(SnapshotUnit {
                 id: u.id,
                 owner_id: u.owner_id,
                 kind: u.kind,
-                squad: u.squad,
+                squad: snap_squad,
                 x: u.x,
                 y: u.y,
                 hp: u.hp,
@@ -383,7 +427,7 @@ impl World {
             .map(|p| PlayerMetaEntry {
                 player_id: p.id,
                 name: p.name.clone(),
-                team_id: 0,
+                team_id: if p.is_hive { 2 } else { 0 },
                 skin_id: p.skin_id,
             })
             .collect();

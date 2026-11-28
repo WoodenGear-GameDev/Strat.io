@@ -94,8 +94,12 @@ transport.onMessage((bytes) => {
 
     case "PlayerMeta":
       state.playerNames.clear();
+      state.hivePlayerIds.clear();
       for (const p of msg.players) {
         state.playerNames.set(p.playerId, p.name);
+        if (p.teamId === 2) {
+          state.hivePlayerIds.add(p.playerId);
+        }
       }
       break;
 

@@ -53,20 +53,20 @@ export function drawMinimap(
   ctx.fill();
   ctx.stroke();
 
-  // Inverted rings on minimap: Ring 3 dense center, Ring 2 middle, Ring 1 outer
-  const ring3R = state.balance.world.ring3_radius * scale;
+  // Rings on minimap: Ring 1 center, Ring 2 middle, Ring 3 outer
+  const ring1R = state.balance.world.ring1_radius * scale;
   const ring2R = state.balance.world.ring2_radius * scale;
-  ctx.fillStyle = "rgba(186, 165, 224, 0.12)";
+  ctx.fillStyle = "rgba(129, 201, 149, 0.08)";
   ctx.beginPath();
-  ctx.arc(cx, cy, ring3R, 0, Math.PI * 2);
+  ctx.arc(cx, cy, ring1R, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.strokeStyle = "rgba(186, 165, 224, 0.30)";
+  ctx.strokeStyle = "rgba(129, 201, 149, 0.26)";
   ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(cx, cy, ring3R, 0, Math.PI * 2);
+  ctx.arc(cx, cy, ring1R, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = "rgba(168, 199, 250, 0.22)";
+  ctx.strokeStyle = "rgba(186, 165, 224, 0.30)";
   ctx.beginPath();
   ctx.arc(cx, cy, ring2R, 0, Math.PI * 2);
   ctx.stroke();
@@ -158,6 +158,18 @@ export function drawMinimap(
           : "#f28b82";
     ctx.beginPath();
     ctx.arc(zx, zy, dotR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Gravitational wake of cross-ring intruder drones (visible through fog on minimap)
+  for (const u of state.units.values()) {
+    if (u.ownerId === state.playerId || (u.squad & 0x80) === 0) continue;
+    const ux = cx + u.x * scale;
+    const uy = cy + u.y * scale;
+    const diff = u.squad & 0x0f;
+    ctx.fillStyle = diff >= 2 ? "#ff4438" : "#ff9248";
+    ctx.beginPath();
+    ctx.arc(ux, uy, diff >= 2 ? 2.6 : 2.0, 0, Math.PI * 2);
     ctx.fill();
   }
 

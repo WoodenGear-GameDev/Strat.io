@@ -188,7 +188,17 @@ impl World {
             }
             if let Some(pl) = self.players.get_mut(&player_id) {
                 pl.hq_level = new_level;
-                pl.spawn_protection_left = pl.spawn_protection_left.max(3.0);
+                pl.spawn_protection_left = pl
+                    .spawn_protection_left
+                    .max(self.config.world.hq_upgrade_shield_sec);
+                pl.hq_upgrade_shield = true;
+                if self.metrics_enabled && !pl.is_hive {
+                    if new_level == 2 {
+                        self.metrics.time_to_lv2_sec.push(pl.survival_sec);
+                    } else if new_level == 3 {
+                        self.metrics.time_to_lv3_sec.push(pl.survival_sec);
+                    }
+                }
             }
         }
 
@@ -232,13 +242,60 @@ impl World {
         if self.buildings[idx].kind == 0 {
             return Some(8);
         }
-        let energy_refund =
-            self.buildings[idx].invested_cost * self.config.world.sell_refund_ratio;
-        let trophy_refund = (self.buildings[idx].invested_trophies * 0.5).round();
+        let hp_ratio = f32::from(self.buildings[idx].hp)
+            / f32::from(self.buildings[idx].max_hp.max(1));
+        let energy_refund = (self.buildings[idx].invested_cost
+            * self.config.world.sell_refund_ratio
+            * hp_ratio)
+            .round();
+        let trophy_refund = (self.buildings[idx].invested_trophies * 0.5 * hp_ratio).round();
         self.buildings.swap_remove(idx);
         self.grant_energy(player_id, energy_refund, 1.25);
         self.grant_trophies(player_id, trophy_refund);
         let _ = self.prune_orphaned_buildings(player_id);
+        None
+    }
+
+    pub(super) fn cmd_repair_building(
+        &mut self,
+        player_id: PlayerId,
+        building_id: EntityId,
+    ) -> Option<u8> {
+        let Some(idx) = self
+            .buildings
+            .iter()
+            .position(|b| b.id == building_id && b.owner_id == player_id && b.hp > 0)
+        else {
+            return Some(7);
+        };
+        let missing = self.buildings[idx]
+            .max_hp
+            .saturating_sub(self.buildings[idx].hp);
+        if missing == 0 {
+            return None;
+        }
+        let cost_per_hp = self.config.world.repair_energy_per_hp.max(0.01);
+        let Some(player) = self.players.get_mut(&player_id) else {
+            return Some(1);
+        };
+        let affordable_hp = (player.energy / cost_per_hp).floor().max(0.0) as u16;
+        let heal = missing.min(affordable_hp);
+        if heal == 0 {
+            return Some(2);
+        }
+        let spent = f32::from(heal) * cost_per_hp;
+        let is_hq_critical = self.buildings[idx].kind == 0
+            && u32::from(self.buildings[idx].hp) * 100 <= u32::from(self.buildings[idx].max_hp) * 50;
+        player.energy = (player.energy - spent).max(0.0);
+        if is_hq_critical && player.repair_save_deadline <= 0.0 {
+            player.repair_save_deadline = player.survival_sec + 10.0;
+        }
+        let b = &mut self.buildings[idx];
+        b.hp = b.hp.saturating_add(heal).min(b.max_hp);
+        if self.metrics_enabled {
+            self.metrics.repair_uses += 1;
+            self.metrics.repair_energy_spent += f64::from(spent);
+        }
         None
     }
 

@@ -6,18 +6,6 @@ use super::super::hex::beacon_ext_radius;
 use super::super::World;
 
 impl World {
-    pub(super) fn cmd_toggle_base_regen(&mut self, player_id: PlayerId) -> Option<u8> {
-        if let Some(player) = self.players.get_mut(&player_id) {
-            player.regen_enabled = !player.regen_enabled;
-            if !player.regen_enabled {
-                player.regen_accum = 0.0;
-            }
-            None
-        } else {
-            Some(1)
-        }
-    }
-
     pub(super) fn cmd_army_command(
         &mut self,
         player_id: PlayerId,
@@ -108,9 +96,6 @@ impl World {
                             player.rally_x = target_x;
                             player.rally_y = target_y;
                             player.base_rally = None;
-                            if outside_zone {
-                                player.spawn_protection_left = 0.0;
-                            }
                             let new_id = (1..=5_u8)
                                 .find(|id| !player.squads.contains_key(id))
                                 .unwrap_or_else(|| *player.squads.keys().min().unwrap_or(&1));
@@ -124,6 +109,7 @@ impl World {
                             for u in &mut self.units {
                                 if u.owner_id == player_id && u.hp > 0 && u.squad == 0 {
                                     u.squad = sid;
+                                    u.target_id = 0;
                                 }
                             }
                         }
@@ -141,12 +127,14 @@ impl World {
                         player.army_mode = ArmyMode::Rally;
                         player.rally_x = target_x;
                         player.rally_y = target_y;
-                        if outside_zone {
-                            player.spawn_protection_left = 0.0;
-                        }
                         player
                             .squads
                             .insert(squad, SquadOrder { target_x, target_y });
+                    }
+                    for u in &mut self.units {
+                        if u.owner_id == player_id && u.hp > 0 && u.squad == squad {
+                            u.target_id = 0;
+                        }
                     }
                 }
             }
@@ -197,8 +185,9 @@ impl World {
         let target_r = target_x.hypot(target_y);
         let hq_lvl = self.hq_level_of(player_id);
         let r_eq = self.equilibrium_radius(player_id);
-        let max_r = self.max_radius_for_hq(hq_lvl, zone.radius);
-        if target_r > max_r {
+        let min_r = self.min_radius_for_hq(hq_lvl, zone.radius);
+        let max_map_r = (self.config.world.map_radius - zone.radius).max(0.0);
+        if target_r < min_r || target_r > max_map_r {
             return Some(12);
         }
         if !self.has_vision_at(player_id, target_x, target_y) {
@@ -230,9 +219,18 @@ impl World {
             }
         }
 
+        let combat_level_sum: u32 = self
+            .buildings
+            .iter()
+            .filter(|b| {
+                b.owner_id == player_id && b.hp > 0 && (b.kind == 2 || b.kind == 3 || b.kind == 5)
+            })
+            .map(|b| u32::from(b.level))
+            .sum();
         let dist = (target_x - zone.x).hypot(target_y - zone.y);
         let ring_pen = self.config.world.teleport_ring_penalty;
         let cost = (self.config.world.teleport_base_cost
+            + (combat_level_sum as f32) * self.config.world.teleport_module_cost
             + dist * self.config.world.teleport_dist_factor
             + (target_r - r_eq).abs() * ring_pen)
             .round();
@@ -246,6 +244,7 @@ impl World {
         }
         player.energy -= cost;
         player.spawn_protection_left = 0.0;
+        player.hq_upgrade_shield = false;
         player.last_teleport_sec = player.survival_sec;
         player.pending_teleport = Some(PendingTeleport {
             target_x,

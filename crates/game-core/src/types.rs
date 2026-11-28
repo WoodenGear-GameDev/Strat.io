@@ -30,6 +30,7 @@ pub struct BotKnownTarget {
     pub trophies: f32,
     pub observed_at_sec: f32,
     pub is_full_intel: bool,
+    pub is_hive: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +76,7 @@ pub struct PlayerState {
     pub spawn_counter: u32,
     pub last_damaged_sec: f32,
     pub bot_archetype: u8,
-    pub regen_accum: f32,
-    pub regen_enabled: bool,
+    pub hq_upgrade_shield: bool,
     pub bot_known_intel: HashMap<PlayerId, BotKnownTarget>,
     pub bot_scout_angle: f32,
     pub last_teleport_sec: f32,
@@ -84,6 +84,11 @@ pub struct PlayerState {
     pub next_squad_id: u8,
     pub base_rally: Option<SquadOrder>,
     pub reinforce_squad: Option<u8>,
+    pub hq_drone_dmg_taken: u32,
+    pub hq_turret_dmg_taken: u32,
+    pub repair_save_deadline: f32,
+    pub escape_tp_deadline: f32,
+    pub escape_tp_was_lv3: bool,
 }
 
 impl PlayerState {

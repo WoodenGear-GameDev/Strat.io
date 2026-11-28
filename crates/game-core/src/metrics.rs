@@ -1,0 +1,118 @@
+use serde::{Deserialize, Serialize};
+
+pub const NUM_BOT_PROFILES: usize = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum BotProfileId {
+    TurretDropper = 0,
+    SwarmSiege = 1,
+    TempoHybrid = 2,
+    BorderBully = 3,
+    Opportunist = 4,
+    NodeSniper = 5,
+    GreedyTurtle = 6,
+}
+
+impl BotProfileId {
+    pub const ALL: [Self; NUM_BOT_PROFILES] = [
+        Self::TurretDropper,
+        Self::SwarmSiege,
+        Self::TempoHybrid,
+        Self::BorderBully,
+        Self::Opportunist,
+        Self::NodeSniper,
+        Self::GreedyTurtle,
+    ];
+
+    #[inline]
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::TurretDropper,
+            1 => Self::SwarmSiege,
+            2 => Self::TempoHybrid,
+            3 => Self::BorderBully,
+            4 => Self::Opportunist,
+            5 => Self::NodeSniper,
+            _ => Self::GreedyTurtle,
+        }
+    }
+
+    #[inline]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TurretDropper => "TurretDropper",
+            Self::SwarmSiege => "SwarmSiege",
+            Self::TempoHybrid => "TempoHybrid",
+            Self::BorderBully => "BorderBully",
+            Self::Opportunist => "Opportunist",
+            Self::NodeSniper => "NodeSniper",
+            Self::GreedyTurtle => "GreedyTurtle",
+        }
+    }
+
+    #[inline]
+    pub fn short_ru(self) -> &'static str {
+        match self {
+            Self::TurretDropper => "Пушечник",
+            Self::SwarmSiege => "Кукловод",
+            Self::TempoHybrid => "Универсал",
+            Self::BorderBully => "Пограничник",
+            Self::Opportunist => "Шакал",
+            Self::NodeSniper => "Хирург",
+            Self::GreedyTurtle => "Черепаха",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SimMetrics {
+    pub ticks: u64,
+    pub total_sec: f64,
+
+    // Per-profile aggregates (indexed by BotProfileId as usize)
+    pub profile_top3_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_alive_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_combat_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_deaths: [u32; NUM_BOT_PROFILES],
+    pub profile_kills: [u32; NUM_BOT_PROFILES],
+    pub profile_final_scores: [Vec<u32>; NUM_BOT_PROFILES],
+
+    // Killer x Victim HQ kill matrix (only bot-vs-bot)
+    pub kill_matrix: [[u32; NUM_BOT_PROFILES]; NUM_BOT_PROFILES],
+
+    // Pacing samples (seconds from spawn)
+    pub time_to_lv2_sec: Vec<f32>,
+    pub time_to_lv3_sec: Vec<f32>,
+    pub time_to_hive_kill_sec: Vec<f32>,
+    pub lv1_lifetimes_sec: Vec<f32>,
+
+    // Combat density by ring (index 0=Ring1, 1=Ring2, 2=Ring3)
+    pub pvp_hq_kills_by_ring: [u32; 3],
+    pub pvp_unit_kills_by_ring: [u32; 3],
+
+    // HQ death causes: [0]=pure drones, [1]=turret base-drop, [2]=combined assault
+    pub hq_death_causes: [u32; 3],
+
+    // Mechanical diagnostics
+    pub turret_ready_with_target_ticks: u64,
+    pub turret_starved_ticks: u64,
+
+    pub cross_ring_kills: u32,
+    pub pressure_field_drone_deaths: u32,
+    pub hive_intercept_kills: u32,
+
+    pub total_modules_destroyed: u64,
+    pub bfs_cascade_modules_lost: u64,
+
+    pub repair_uses: u32,
+    pub repair_energy_spent: f64,
+    pub total_energy_earned_all: f64,
+    pub repair_saves: u32,
+
+    pub tp_attack_count: u32,
+    pub tp_escape_count: u32,
+    pub tp_escape_survived: u32,
+    pub tp_escape_lv3_attempts: u32,
+    pub tp_escape_lv3_survived: u32,
+}

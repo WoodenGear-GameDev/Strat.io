@@ -34,9 +34,9 @@ impl World {
     }
 
     fn spawn_attractor(&mut self) {
-        let ring3_r = self.config.world.ring3_radius;
+        let ring1_r = self.config.world.ring1_radius;
         let map_r = self.config.world.map_radius;
-        let min_r = ring3_r + 180.0;
+        let min_r = ring1_r + 180.0;
         let max_r = (map_r - 260.0).max(min_r + 60.0);
         let attr_r = self.config.pve.attractor_radius.max(20.0);
 

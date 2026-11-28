@@ -9,6 +9,8 @@ use super::super::World;
 impl World {
     pub(in super::super) fn step_turrets(&mut self, dt: f32) {
         let mut new_projectiles: Vec<Projectile> = Vec::new();
+        let mut turret_ready_ticks: u64 = 0;
+        let mut turret_starved_ticks: u64 = 0;
         let mut player_energy: HashMap<PlayerId, f32> = self
             .players
             .iter()
@@ -63,9 +65,9 @@ impl World {
                 let mut best_dist2 = base_range * base_range;
                 let mut target_info: Option<(EntityId, usize, bool, f32, f32)> = None;
 
-                // 1. Immediate self-defense: enemy units right on our base perimeter or point-blank to this turret
-                let close_zone_r2 = (zone.radius + 55.0) * (zone.radius + 55.0);
-                let close_turret_r2 = 105.0 * 105.0;
+                // 1. Immediate self-defense: enemy units within <= 120 px of base edge or turret
+                let close_zone_r2 = (zone.radius + 120.0) * (zone.radius + 120.0);
+                let close_turret_r2 = 120.0 * 120.0;
                 let mut urgent_hp = u16::MAX;
                 let mut urgent_d2 = base_range * base_range;
                 unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
@@ -174,9 +176,11 @@ impl World {
 
                 if let Some((target_id, target_idx, target_is_building, tx, ty)) = target_info {
                     let shot_cost = lvl.shot_cost;
+                    turret_ready_ticks += 1;
                     if shot_cost > 0.0 {
                         let cur_e = player_energy.get(&owner_id).copied().unwrap_or(0.0);
                         if cur_e < shot_cost {
+                            turret_starved_ticks += 1;
                             b.cooldown_left = 0.0;
                             continue;
                         }
@@ -185,15 +189,7 @@ impl World {
                     let fire_rate = lvl.fire_rate;
                     let base_dmg = lvl.damage;
                     let proj_speed = lvl.projectile_speed.max(120.0);
-                    let splash_r = if lvl.splash_radius > 0.0 {
-                        lvl.splash_radius
-                    } else {
-                        match b.level {
-                            1 => 40.0_f32,
-                            2 => 36.0_f32,
-                            _ => 32.0_f32,
-                        }
-                    };
+                    let splash_r = lvl.splash_radius.max(0.0);
                     let src_tag = match b.level {
                         1 => SRC_TURRET_1,
                         2 => SRC_TURRET_2,
@@ -241,6 +237,10 @@ impl World {
             }
         }
 
+        if self.metrics_enabled {
+            self.metrics.turret_ready_with_target_ticks += turret_ready_ticks;
+            self.metrics.turret_starved_ticks += turret_starved_ticks;
+        }
         if !new_projectiles.is_empty() {
             for p in &mut new_projectiles {
                 p.id = self.alloc_entity_id();
