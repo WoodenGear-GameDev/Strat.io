@@ -26,14 +26,14 @@ export function bindKeyboardEvents(ctrl: InputController): void {
     else if (e.code === "Digit2") ctrl.toggleBuild(2);
     else if (e.code === "Digit3") ctrl.toggleBuild(3);
     else if (e.code === "Digit4") ctrl.toggleBuild(5);
+    else if (e.code === "Digit5") ctrl.toggleBuild(6);
     else if (
-      e.code === "Digit5" ||
       e.code === "Digit6" ||
       e.code === "Digit7" ||
       e.code === "Digit8" ||
       e.code === "Digit9"
     ) {
-      const idx = Number(e.code.slice(-1)) - 5;
+      const idx = Number(e.code.slice(-1)) - 6;
       const combat = ctrl.state.getSquadSummaries().filter((s) => s.squad > 0 && s.count > 0);
       if (combat[idx]) {
         ctrl.selectSquad(combat[idx].squad);

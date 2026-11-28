@@ -152,8 +152,8 @@ export async function loadBalanceConfig(): Promise<BalanceConfig> {
     const raw = (await res.json()) as Partial<BalanceConfig>;
     return {
       world: { ...DEFAULT_BALANCE.world, ...(raw.world ?? {}) },
-      buildings: raw.buildings ?? DEFAULT_BALANCE.buildings,
-      units: raw.units ?? DEFAULT_BALANCE.units,
+      buildings: { ...DEFAULT_BALANCE.buildings, ...(raw.buildings ?? {}) },
+      units: { ...(DEFAULT_BALANCE.units ?? {}), ...(raw.units ?? {}) },
       pve: { ...DEFAULT_BALANCE.pve!, ...(raw.pve ?? {}) },
     };
   } catch {
