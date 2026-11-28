@@ -132,6 +132,22 @@ impl World {
                 continue;
             };
 
+            // Clamp target point to r >= min_radius_for_hq so pursuing a lower-ring enemy
+            // glides along our ring's inner border rather than stalling against the boundary.
+            let min_r = self.min_radius_for_hq(hq_lvl, zr);
+            let max_r = (map_r - zr).max(0.0);
+            let t_r = tx.hypot(ty);
+            let (tx, ty) = if min_r > 0.0 && t_r < min_r {
+                if t_r > 0.001 {
+                    (tx / t_r * min_r, ty / t_r * min_r)
+                } else {
+                    let cur_r = zx.hypot(zy).max(0.001);
+                    (zx / cur_r * min_r, zy / cur_r * min_r)
+                }
+            } else {
+                (tx, ty)
+            };
+
             let dx = tx - zx;
             let dy = ty - zy;
             let dist = dx.hypot(dy);
@@ -149,13 +165,14 @@ impl World {
             let mut ny = zy + (dy / dist) * step;
 
             // Never allow flying into a forbidden lower ring (or outside map)
-            let min_r = self.min_radius_for_hq(hq_lvl, zr);
-            let max_r = (map_r - zr).max(0.0);
             let cur_r = zx.hypot(zy);
             let new_r = nx.hypot(ny);
-            if min_r > 0.0 && cur_r >= min_r - 1.0 && new_r < min_r && new_r > 0.001 {
-                nx = nx / new_r * min_r;
-                ny = ny / new_r * min_r;
+            if min_r > 0.0 && new_r < min_r && new_r > 0.001 {
+                let floor_r = if cur_r >= min_r - 1.0 { min_r } else { cur_r };
+                if new_r < floor_r {
+                    nx = nx / new_r * floor_r;
+                    ny = ny / new_r * floor_r;
+                }
             }
             let clamped_r = nx.hypot(ny);
             if clamped_r > max_r && clamped_r > 0.001 {
@@ -733,6 +750,16 @@ impl World {
 
                 u.knockback_vx *= kb_damp;
                 u.knockback_vy *= kb_damp;
+
+                // Keep idle garrison (squad 0) strictly above min_safe_r + 15 px even while base moves along border
+                if u.squad == 0 && squad_order.is_none() && min_safe_r > 0.0 {
+                    let safe_r = min_safe_r + 15.0;
+                    let ur = u.x.hypot(u.y);
+                    if ur < safe_r && ur > 0.001 {
+                        u.x = u.x / ur * safe_r;
+                        u.y = u.y / ur * safe_r;
+                    }
+                }
 
                 let max_r = (map_r - my_r).max(0.0);
                 let d2 = u.x * u.x + u.y * u.y;

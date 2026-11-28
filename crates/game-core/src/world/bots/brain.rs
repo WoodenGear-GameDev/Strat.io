@@ -444,10 +444,19 @@ impl World {
             None
         } else if view.engines < target_engines
             && free_hexes > 0
-            && combat_total >= 2
+            && (combat_total >= 2 || (profile.scout_barrack_only && combat_total >= 1))
             && view.trophies >= engine_t_cost
         {
-            Some((6, if profile.scout_barrack_only { 0.83 } else { 0.80 }))
+            Some((
+                6,
+                if profile.scout_barrack_only {
+                    0.85
+                } else if profile.id == BotProfileId::TempoHybrid {
+                    0.82
+                } else {
+                    0.80
+                },
+            ))
         } else if view.gens < target_gens && free_rhombuses > 0 && (free_hexes >= 2 || combat_total >= 2) {
             Some((1, 0.74))
         } else if free_hexes > 0 {
@@ -498,7 +507,13 @@ impl World {
             let score = match b.kind {
                 2 => if view.in_combat { 0.84 } else { 0.76 },
                 3 => if b.level == 1 { 0.82 } else { 0.75 },
-                6 => if profile.scout_barrack_only { 0.78 } else { 0.71 },
+                6 => if profile.scout_barrack_only {
+                    0.81
+                } else if profile.id == BotProfileId::TempoHybrid {
+                    0.76
+                } else {
+                    0.71
+                },
                 1 => if !view.in_combat { 0.73 } else { 0.55 },
                 5 => 0.52,
                 _ => 0.4,
@@ -633,9 +648,9 @@ impl World {
 
         let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
         let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
-        // If equipped with Engines, fly in for close/medium targets and reserve TP for long jumps
+        // If equipped with Engines, fly in for close/medium targets (<= 900 px) and reserve TP for long jumps
         let close_skip_pad = if view.engines > 0 {
-            520.0
+            620.0
         } else if profile.scout_barrack_only {
             90.0
         } else {

@@ -69,44 +69,46 @@ impl World {
                 let mut target_info: Option<(EntityId, usize, bool, f32, f32)> = None;
                 let mut was_los_redirected = false;
 
-                // 0. Base focus target (SetBaseMoveOrFocus): turrets in range of the focus ray
-                // shoot strictly along the focus ray (auto-chewing blocking enemy modules), ignoring drones.
-                // Turrets out of range fall through to normal auto-defense.
+                // 0. Base focus target (SetBaseMoveOrFocus) with Shared Breach Target:
+                // 1) If turret has clean LoS & range to focus_target -> shoot focus_target directly.
+                // 2) Else if primary_blocker (first enemy module on my_hq -> focus_target) is in range & clean LoS ->
+                //    concentrate all front turrets on primary_blocker for fast corridor breaching.
+                // 3) Else if turret's own ray to focus_target hits another blocker in range -> shoot that blocker.
+                // 4) Rear turrets out of range of focus/blockers fall through to standard anti-drone auto-defense.
                 let focus_id = players
                     .get(&owner_id)
                     .map(|p| p.base_focus_building_id)
                     .unwrap_or(0);
                 if focus_id != 0 {
-                    if let Some((fb_id, _f_owner, fx, fy, f_br, _f_hp, _)) = building_snap
+                    if let Some((fb_id, f_owner, fx, fy, f_br, _f_hp, _)) = building_snap
                         .iter()
                         .flatten()
                         .copied()
                         .find(|b| b.0 == focus_id && b.5 > 0 && b.1 != owner_id)
                     {
-                        let f_protected = _f_owner != 0
+                        let f_protected = f_owner != 0
                             && players
-                                .get(&_f_owner)
+                                .get(&f_owner)
                                 .is_some_and(|p| p.spawn_protection_left > 0.0);
                         if !f_protected {
-                            if let Some((hit_id, hit_idx, hx, hy, h_br, _)) =
-                                raycast_first_enemy_building(
-                                    bx,
-                                    by,
-                                    fx,
-                                    fy,
-                                    owner_id,
-                                    0.0,
-                                    building_grid,
-                                    building_snap,
-                                    players,
-                                )
-                            {
-                                let hd2 = (hx - bx) * (hx - bx) + (hy - by) * (hy - by);
-                                let reach = base_range + h_br;
-                                if hd2 <= reach * reach {
-                                    target_info = Some((hit_id, hit_idx, true, hx, hy));
-                                    if hit_id != fb_id {
-                                        was_los_redirected = true;
+                            let own_ray = raycast_first_enemy_building(
+                                bx,
+                                by,
+                                fx,
+                                fy,
+                                owner_id,
+                                0.0,
+                                building_grid,
+                                building_snap,
+                                players,
+                            );
+                            // Step 1: clean direct LoS to focus target
+                            if let Some((hit_id, hit_idx, hx, hy, h_br, _)) = own_ray {
+                                if hit_id == fb_id {
+                                    let hd2 = (hx - bx) * (hx - bx) + (hy - by) * (hy - by);
+                                    let reach = base_range + h_br;
+                                    if hd2 <= reach * reach {
+                                        target_info = Some((hit_id, hit_idx, true, hx, hy));
                                     }
                                 }
                             } else {
@@ -118,6 +120,61 @@ impl World {
                                         .position(|s| s.is_some_and(|x| x.0 == fb_id))
                                     {
                                         target_info = Some((fb_id, f_idx, true, fx, fy));
+                                    }
+                                }
+                            }
+
+                            // Step 2: Shared Breach Target (primary blocker on my_hq -> focus_target)
+                            if target_info.is_none() {
+                                if let Some((pb_id, pb_idx, pbx, pby, pb_r, _)) =
+                                    raycast_first_enemy_building(
+                                        zone.x,
+                                        zone.y,
+                                        fx,
+                                        fy,
+                                        owner_id,
+                                        0.0,
+                                        building_grid,
+                                        building_snap,
+                                        players,
+                                    )
+                                {
+                                    if pb_id != fb_id {
+                                        let pd2 = (pbx - bx) * (pbx - bx) + (pby - by) * (pby - by);
+                                        let reach = base_range + pb_r;
+                                        if pd2 <= reach * reach {
+                                            let pb_los = raycast_first_enemy_building(
+                                                bx,
+                                                by,
+                                                pbx,
+                                                pby,
+                                                owner_id,
+                                                0.0,
+                                                building_grid,
+                                                building_snap,
+                                                players,
+                                            );
+                                            if pb_los.is_none_or(|(id, _, _, _, _, _)| id == pb_id)
+                                            {
+                                                target_info =
+                                                    Some((pb_id, pb_idx, true, pbx, pby));
+                                                was_los_redirected = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Step 3: fallback to turret's own blocker on ray to focus_target
+                            if target_info.is_none() {
+                                if let Some((hit_id, hit_idx, hx, hy, h_br, _)) = own_ray {
+                                    let hd2 = (hx - bx) * (hx - bx) + (hy - by) * (hy - by);
+                                    let reach = base_range + h_br;
+                                    if hd2 <= reach * reach {
+                                        target_info = Some((hit_id, hit_idx, true, hx, hy));
+                                        if hit_id != fb_id {
+                                            was_los_redirected = true;
+                                        }
                                     }
                                 }
                             }

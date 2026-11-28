@@ -81,8 +81,13 @@ impl World {
             };
             if d2 <= hit_dist * hit_dist {
                 if u.attack_cooldown_left <= 0.0 {
-                    let b_dmg = if u.kind == 0 && bkind == 1 {
-                        (f32::from(damage) * 1.3).round() as u16
+                    let b_dmg = if u.kind == 0 {
+                        match bkind {
+                            // Raider: +30% vs Generators, -30% vs fortified HQ/Turrets/Nodes, 100% vs Factories/Engines
+                            1 => (f32::from(damage) * 1.30).round() as u16,
+                            0 | 2 | 5 => ((f32::from(damage) * 0.70).round() as u16).max(1),
+                            _ => damage,
+                        }
                     } else {
                         damage
                     };
