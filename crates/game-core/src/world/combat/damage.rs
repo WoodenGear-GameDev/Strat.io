@@ -92,7 +92,7 @@ impl World {
                 } else {
                     unit_cost * if turret_kill { 0.12 } else { 0.32 }
                 };
-                let base_s = if turret_kill { 8.0 } else { unit_cost * 0.9 };
+                let base_s = unit_cost * 0.20;
 
                 let gained_t = (base_t * ring_bonus).round();
                 let gained_e = (base_e * ring_bonus).round();
@@ -230,12 +230,12 @@ impl World {
             }
         }
 
-        // Distribute Attractor rewards: 60% proportional to damage (>=15% max_hp) + 40% last-hit
+        // Distribute Attractor rewards: 75% proportional to damage (>=15% max_hp) + 25% last-hit
         for (attr_id, max_hp, ring, killer_opt) in dead_attractors {
             let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
             let total_e = self.config.pve.attractor_energy_reward * ring_bonus;
             let total_t = self.config.pve.attractor_trophy_reward * ring_bonus;
-            let total_s = 350.0 * ring_bonus;
+            let total_s = 400.0 * ring_bonus;
             let dmg_map = self.attractor_damage.remove(&attr_id).unwrap_or_default();
             let min_dmg = ((u32::from(max_hp) * 15) / 100).max(1);
             let mut eligible: Vec<(PlayerId, u32)> = dmg_map
@@ -247,7 +247,7 @@ impl World {
 
             if eligible_sum > 0 {
                 for (pid, d) in eligible {
-                    let share = 0.60 * (d as f32 / eligible_sum as f32);
+                    let share = 0.75 * (d as f32 / eligible_sum as f32);
                     let ge = (total_e * share).round();
                     let gt = (total_t * share).round();
                     let gs = (total_s * share).round().max(1.0) as u32;
@@ -263,9 +263,9 @@ impl World {
                     }
                 }
                 if let Some(k) = killer_opt {
-                    let ge = (total_e * 0.40).round();
-                    let gt = (total_t * 0.40).round();
-                    let gs = (total_s * 0.40).round().max(1.0) as u32;
+                    let ge = (total_e * 0.25).round();
+                    let gt = (total_t * 0.25).round();
+                    let gs = (total_s * 0.25).round().max(1.0) as u32;
                     if let Some(p) = self.players.get_mut(&k) {
                         p.score += gs;
                         p.buildings_destroyed += 1;
@@ -296,7 +296,7 @@ impl World {
             }
         }
 
-        for (k, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, _victim_hq)
+        for (k, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, victim_hq)
             in building_destroyers
         {
             let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
@@ -324,10 +324,15 @@ impl World {
                     (invested_cost * 0.60, 0.0, 50.0)
                 }
             } else if is_hq {
+                let hq_score = match victim_hq {
+                    0 | 1 => 300.0,
+                    2 => 500.0,
+                    _ => 800.0,
+                };
                 (
                     (invested_cost * 0.60).max(140.0),
                     80.0 + victim_t * 0.50,
-                    250.0,
+                    hq_score,
                 )
             } else {
                 let node_bonus = if bkind == 5 {
@@ -335,10 +340,11 @@ impl World {
                 } else {
                     0.0
                 };
+                let mod_score = if bkind == 5 { 220.0 } else { 90.0 };
                 (
                     invested_cost * 0.60,
                     invested_cost * 0.18 + node_bonus,
-                    75.0,
+                    mod_score,
                 )
             };
 

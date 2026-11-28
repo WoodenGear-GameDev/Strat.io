@@ -234,7 +234,7 @@ impl World {
         let tr2 = tx * tx + ty * ty;
         let ur = ur2.sqrt();
         let tr = tr2.sqrt();
-        let need_ring_guard = min_safe_r > 0.0 && tr >= min_safe_r;
+        let need_ring_guard = min_safe_r > 0.0 && (tr >= min_safe_r || ur >= min_safe_r);
         if !need_ring_guard && (dist2 < 180.0 * 180.0 || ur2 < 90.0 * 90.0 || tr2 < 90.0 * 90.0) {
             return (dx / dist, dy / dist);
         }
@@ -254,6 +254,8 @@ impl World {
         if dtheta.abs() > 2.85 {
             dtheta = dtheta.abs();
         }
+        // If target is inside a lower ring but we are still far angularly, stay on the safe ring arc first
+        let safe_arc_until_aligned = min_safe_r > 0.0 && tr < min_safe_r && dtheta.abs() > 0.18;
         if !need_ring_guard && dtheta.abs() < 0.04 {
             return (dx / dist, dy / dist);
         }
@@ -261,11 +263,18 @@ impl World {
         let ry = uy / ur;
         let tx_hat = -ry;
         let ty_hat = rx;
-        let mut dr = tr - ur;
-        if need_ring_guard && ur < min_safe_r + 24.0 {
-            dr = dr.max(min_safe_r + 28.0 - ur);
+        let eff_tr = if safe_arc_until_aligned {
+            min_safe_r + 28.0
+        } else {
+            tr
+        };
+        let mut dr = eff_tr - ur;
+        let arc = ((ur + eff_tr) * 0.5).max(min_safe_r) * dtheta;
+        if (tr >= min_safe_r || safe_arc_until_aligned) && min_safe_r > 0.0 && ur < min_safe_r + 24.0
+        {
+            let push_out = (min_safe_r + 32.0 - ur).max(arc.abs() * 0.45);
+            dr = dr.max(push_out);
         }
-        let arc = ((ur + tr) * 0.5).max(min_safe_r) * dtheta;
         let vx = rx * dr + tx_hat * arc;
         let vy = ry * dr + ty_hat * arc;
         let len2 = vx * vx + vy * vy;

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
+use crate::metrics::BotProfileId;
 use crate::protocol::ClientMessage;
 use crate::types::{BotKnownTarget, PlayerId};
 
@@ -49,9 +50,9 @@ impl World {
             candidates.push((u * profile.w_repair, UtilityAction::Cmd(cmd)));
         }
 
-        // 2. DefensiveEscapeTP (critical HQ HP or losing local DPS)
+        // 2. DefensiveEscapeTP (critical HQ HP, losing local DPS, or hostile turret base-drop)
         if !view.pending_teleport {
-            if let Some((u, tx, ty)) = self.eval_escape_tp(pid, view, profile, &budget) {
+            if let Some((u, tx, ty)) = self.eval_escape_tp(pid, view, profile, &budget, memory) {
                 candidates.push((u * profile.w_escape_tp, UtilityAction::EscapeTp(tx, ty)));
             }
         }
@@ -192,11 +193,26 @@ impl World {
         view: &BotView,
         profile: &BotProfile,
         budget: &EnergyBudget,
+        memory: &HashMap<PlayerId, BotKnownTarget>,
     ) -> Option<(f32, f32, f32)> {
         let hq_ratio = f32::from(view.hq_hp) / f32::from(view.hq_max_hp.max(1));
         let own_def = (view.own_turret_power + view.defending_unit_power).max(1.5);
         let outnumbered = view.enemy_threat_power >= own_def * 1.5 && view.enemy_threat_power >= 3.0;
-        let critical = hq_ratio <= 0.70 || outnumbered;
+        // TempoHybrid / hybrid reaction to hostile TurretDropper base-drop: kite away instead of trading turrets
+        let turret_drop_threat = profile.barrack_share >= 0.4
+            && profile.turret_share < 0.6
+            && view.visible_zones.iter().any(|&(tid, ex, ey, er, is_hive, is_prot)| {
+                if is_hive || is_prot {
+                    return false;
+                }
+                let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
+                let close = d <= view.own_zone.radius + er + 260.0;
+                close
+                    && memory
+                        .get(&tid)
+                        .is_some_and(|kt| kt.turret_power > view.own_turret_power * 1.15 && kt.turret_power >= 3.0)
+            });
+        let critical = hq_ratio <= 0.70 || outnumbered || turret_drop_threat;
         if !critical || view.energy < budget.escape_tp_cost_est * 0.85 {
             return None;
         }
@@ -267,7 +283,9 @@ impl World {
         }
 
         best.map(|(_, tx, ty)| {
-            let urgency = if outnumbered {
+            let urgency = if turret_drop_threat {
+                0.97
+            } else if outnumbered {
                 0.96
             } else {
                 (1.15 - hq_ratio).clamp(0.55, 1.0)
@@ -276,8 +294,32 @@ impl World {
         })
     }
 
-    fn eval_recall_home(&self, view: &BotView, _profile: &BotProfile) -> Option<(f32, ClientMessage)> {
-        if view.live_squads.is_empty() || view.enemy_threat_power < 2.0 {
+    fn eval_recall_home(&self, view: &BotView, profile: &BotProfile) -> Option<(f32, ClientMessage)> {
+        if view.live_squads.is_empty() {
+            return None;
+        }
+        // 1. Recall squad dragged >150 px deep into a lower-ring pressure field (non-BorderBully)
+        if !profile.prefer_border_camp && view.hq_lvl >= 2 {
+            let border_r = if view.hq_lvl == 2 {
+                self.config.world.ring1_radius
+            } else {
+                self.config.world.ring2_radius
+            };
+            for &(sq, _, cx, cy) in &view.live_squads {
+                if cx.hypot(cy) < border_r - 150.0 {
+                    return Some((
+                        0.86,
+                        ClientMessage::ArmyCommand {
+                            squad: sq,
+                            mode: 0,
+                            target_x: 0.0,
+                            target_y: 0.0,
+                        },
+                    ));
+                }
+            }
+        }
+        if view.enemy_threat_power < 2.0 {
             return None;
         }
         let under_defended = view.defending_unit_power + view.own_turret_power * 0.8
@@ -285,7 +327,7 @@ impl World {
         if !under_defended {
             return None;
         }
-        // Recall closest active squad back to home garrison (⌂ Домой: mode 0)
+        // 2. Recall closest active squad back to home garrison (⌂ Домой: mode 0)
         let mut best_sq: Option<(u8, f32)> = None;
         for &(sq, _, cx, cy) in &view.live_squads {
             let d2 = (cx - view.own_zone.x).powi(2) + (cy - view.own_zone.y).powi(2);
@@ -351,10 +393,11 @@ impl World {
         let want_barrack = profile.barrack_share > 0.0 && !want_turret;
 
         let node_t_cost = self.node_trophy_cost(view.nodes as i32);
+        let hybrid_early_nodes = profile.id == BotProfileId::TempoHybrid && view.nodes < 2;
         let reserve_last_hex_for_node = view.hq_lvl >= 3
             && view.nodes < profile.desired_nodes
-            && free_hexes == 1
-            && view.trophies >= node_t_cost * 0.65;
+            && (free_hexes == 1 || (hybrid_early_nodes && free_hexes <= 2))
+            && view.trophies >= node_t_cost * 0.60;
         let build_kind_cand: Option<(u8, f32)> = if view.gens < 4 && free_rhombuses > 0 {
             Some((1, 0.88))
         } else if profile.scout_barrack_only && view.barracks == 0 && free_hexes > 0 {
@@ -365,9 +408,11 @@ impl World {
             && free_hexes > 0
             && view.nodes < profile.desired_nodes
             && view.trophies >= node_t_cost
-            && (free_hexes <= 3 || (view.nodes == 0 && view.own_buildings.len() >= 10))
+            && (free_hexes <= 3
+                || (hybrid_early_nodes && (free_hexes <= 5 || view.own_buildings.len() >= 8))
+                || (view.nodes == 0 && view.own_buildings.len() >= 10))
         {
-            Some((5, if free_hexes <= 2 { 0.92 } else { 0.88 }))
+            Some((5, if hybrid_early_nodes { 0.93 } else if free_hexes <= 2 { 0.92 } else { 0.88 }))
         } else if reserve_last_hex_for_node {
             // Keep the last open hex available until enough energy/essence is saved for a Node
             None
@@ -543,15 +588,45 @@ impl World {
             return None;
         }
 
+        let border_r = match view.hq_lvl {
+            0 | 1 => 0.0,
+            2 => self.config.world.ring1_radius,
+            _ => self.config.world.ring2_radius,
+        };
+        let pressure_survival = |tr: f32, combat_sec: f32| -> f32 {
+            if border_r <= 0.0 || tr >= border_r {
+                return 1.0;
+            }
+            let target_ring = Self::ring_for_radius_with(
+                tr,
+                self.config.world.ring1_radius,
+                self.config.world.ring2_radius,
+            );
+            let diff = view.hq_lvl.saturating_sub(target_ring);
+            if diff == 0 {
+                return 1.0;
+            }
+            let speed_mult =
+                (1.0 - self.config.world.cross_ring_drone_speed_step * f32::from(diff)).max(0.50);
+            let dps_pct = self.config.world.cross_ring_drone_dps_per_tier * f32::from(diff);
+            let depth = border_r - tr;
+            let est_sec = (depth / (210.0 * speed_mult)) + combat_sec;
+            (1.0 - (est_sec * dps_pct).clamp(0.0, 0.96)).max(0.04)
+        };
+
         let mut best_target: Option<(f32, f32, f32)> = None; // (utility, tx, ty)
 
-        // 1. Evaluate global Beacons (Attractors)
+        // 1. Evaluate global Beacons (Attractors) with pressure-field survival accounting
         if view.own_combat_power >= 3.0 && profile.w_beacon > 0.1 {
             for a in &view.attractors {
+                let surv = pressure_survival(a.x.hypot(a.y), 9.0);
+                if !profile.prefer_border_camp && surv < 0.40 {
+                    continue;
+                }
                 let d = (a.x - view.own_zone.x).hypot(a.y - view.own_zone.y);
                 let hp_ratio = f32::from(a.hp) / f32::from(a.max_hp.max(1));
                 let finish = if hp_ratio < 0.55 { 1.45 } else { 1.0 };
-                let u = ((0.78 * finish) / (1.0 + d / 1600.0)) * profile.w_beacon;
+                let u = ((0.78 * finish * surv) / (1.0 + d / 1600.0)) * profile.w_beacon;
                 if best_target.is_none_or(|(bu, _, _)| u > bu) {
                     best_target = Some((u, a.x, a.y));
                 }
@@ -573,34 +648,14 @@ impl World {
             {
                 continue;
             }
+            let tr = kt.x.hypot(kt.y);
+            let surv = pressure_survival(tr, 8.0);
+            if !profile.prefer_border_camp && border_r > 0.0 && tr < border_r - 150.0 && surv < 0.35
+            {
+                continue;
+            }
             let def = kt.turret_power + kt.defending_unit_power * 1.1 + (f32::from(kt.hq_hp) / 700.0).max(0.75);
-            // Subtract projected cross-ring pressure field HP loss on route (no hard ban)
-            let effective_power = if view.hq_lvl >= 2 {
-                let border_r = if view.hq_lvl == 2 {
-                    self.config.world.ring1_radius
-                } else {
-                    self.config.world.ring2_radius
-                };
-                let tr = kt.x.hypot(kt.y);
-                if tr < border_r {
-                    let target_ring = Self::ring_for_radius_with(
-                        tr,
-                        self.config.world.ring1_radius,
-                        self.config.world.ring2_radius,
-                    );
-                    let diff = view.hq_lvl.saturating_sub(target_ring);
-                    let speed_mult = (1.0 - self.config.world.cross_ring_drone_speed_step * f32::from(diff)).max(0.50);
-                    let dps_pct = self.config.world.cross_ring_drone_dps_per_tier * f32::from(diff);
-                    let depth = border_r - tr;
-                    let est_sec = (depth / (210.0 * speed_mult)) + 2.5;
-                    let est_loss = (est_sec * dps_pct).clamp(0.0, 0.92);
-                    view.own_combat_power * (1.0 - est_loss)
-                } else {
-                    view.own_combat_power
-                }
-            } else {
-                view.own_combat_power
-            };
+            let effective_power = view.own_combat_power * surv;
             let win_ratio = effective_power / def;
             if win_ratio < profile.min_win_ratio {
                 continue;
@@ -653,7 +708,8 @@ impl World {
             }
         };
 
-        let reinforce_cmd = if profile.uses_reinforce {
+        let target_in_safe_ring = border_r <= 0.0 || tx.hypot(ty) >= border_r;
+        let reinforce_cmd = if profile.uses_reinforce && (target_in_safe_ring || profile.prefer_border_camp) {
             view.live_squads.first().and_then(|&(sq, _, _, _)| {
                 if view.reinforce_squad != Some(sq)
                     && (tx - view.own_zone.x).hypot(ty - view.own_zone.y) > 550.0
@@ -685,13 +741,35 @@ impl World {
         if view.live_squads.is_empty() && view.garrison_count < min_garrison {
             return None;
         }
+        let min_scout_r = if profile.prefer_border_camp || view.hq_lvl <= 1 {
+            0.0
+        } else if view.hq_lvl == 2 {
+            self.config.world.ring1_radius - 60.0
+        } else {
+            self.config.world.ring2_radius - 60.0
+        };
+        let safe_red_fog = view
+            .red_fog
+            .iter()
+            .copied()
+            .find(|&(hx, hy, _)| hx.hypot(hy) >= min_scout_r);
+        let safe_attractor = view
+            .attractors
+            .iter()
+            .find(|a| a.x.hypot(a.y) >= min_scout_r);
+        let safe_top3 = view
+            .top3_positions
+            .iter()
+            .copied()
+            .find(|&(_, tx, ty)| tx.hypot(ty) >= min_scout_r);
+
         let target: (f32, f32) = if profile.scout_barrack_only {
-            // Fan Raiders across own ring, Beacons, red fog, and nearby Ring 1 hives to open drop vision
-            if let Some(&(hx, hy, _)) = view.red_fog.first() {
+            // Fan Raiders across own ring, Beacons, and red fog to open drop vision
+            if let Some((hx, hy, _)) = safe_red_fog {
                 (hx, hy)
-            } else if let Some(a) = view.attractors.first() {
+            } else if let Some(a) = safe_attractor {
                 (a.x, a.y)
-            } else if let Some(&(_, tx, ty)) = view.top3_positions.first() {
+            } else if let Some((_, tx, ty)) = safe_top3 {
                 (tx, ty)
             } else {
                 let r = self.equilibrium_radius(view.own_zone.player_id).max(view.own_zone.radius + 320.0);
@@ -699,20 +777,20 @@ impl World {
                 (scout_ang.cos() * r, scout_ang.sin() * r)
             }
         } else if profile.prefer_opportunist {
-            if let Some(&(hx, hy, _)) = view.red_fog.first() {
+            if let Some((hx, hy, _)) = safe_red_fog {
                 (hx, hy)
-            } else if let Some(a) = view.attractors.first() {
+            } else if let Some(a) = safe_attractor {
                 (a.x, a.y)
-            } else if let Some(&(_, tx, ty)) = view.top3_positions.first() {
+            } else if let Some((_, tx, ty)) = safe_top3 {
                 (tx, ty)
             } else {
                 let r = self.equilibrium_radius(view.own_zone.player_id).max(view.own_zone.radius + 320.0);
                 *scout_ang = (*scout_ang + 1.15).rem_euclid(TAU);
                 (scout_ang.cos() * r, scout_ang.sin() * r)
             }
-        } else if let Some(&(hx, hy, _)) = view.red_fog.first() {
+        } else if let Some((hx, hy, _)) = safe_red_fog {
             (hx, hy)
-        } else if let Some(&(_, tx, ty)) = view.top3_positions.first() {
+        } else if let Some((_, tx, ty)) = safe_top3 {
             (tx, ty)
         } else {
             let r = self.equilibrium_radius(view.own_zone.player_id).max(view.own_zone.radius + 320.0);
