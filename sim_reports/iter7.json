@@ -1,0 +1,213 @@
+{
+  "balance_path": "config/balance.json",
+  "seeds": 16,
+  "minutes": 15.0,
+  "bots": 16,
+  "wall_sec": 43.940369202,
+  "profiles": [
+    {
+      "profile": "TurretDropper",
+      "ru": "Пушечник",
+      "bot_slots": 3,
+      "top3_share_pct": 5.679680734456092,
+      "top3_per_slot_pct": 1.893226911485364,
+      "combat_uptime_pct": 66.70733147062296,
+      "median_score": 2575,
+      "kills": 47,
+      "deaths": 26,
+      "lives_count": 74,
+      "kd": 1.8076923076923077
+    },
+    {
+      "profile": "SwarmSiege",
+      "ru": "Кукловод",
+      "bot_slots": 3,
+      "top3_share_pct": 40.385274542933104,
+      "top3_per_slot_pct": 13.461758180977702,
+      "combat_uptime_pct": 80.62006979691759,
+      "median_score": 1866,
+      "kills": 62,
+      "deaths": 65,
+      "lives_count": 113,
+      "kd": 0.9538461538461539
+    },
+    {
+      "profile": "TempoHybrid",
+      "ru": "Универсал",
+      "bot_slots": 2,
+      "top3_share_pct": 12.158130915829442,
+      "top3_per_slot_pct": 6.079065457914721,
+      "combat_uptime_pct": 80.68292107013076,
+      "median_score": 1472,
+      "kills": 24,
+      "deaths": 33,
+      "lives_count": 65,
+      "kd": 0.7272727272727273
+    },
+    {
+      "profile": "BorderBully",
+      "ru": "Пограничник",
+      "bot_slots": 2,
+      "top3_share_pct": 1.8759878640335736,
+      "top3_per_slot_pct": 0.9379939320167868,
+      "combat_uptime_pct": 76.7130232477386,
+      "median_score": 1884,
+      "kills": 16,
+      "deaths": 30,
+      "lives_count": 62,
+      "kd": 0.5333333333333333
+    },
+    {
+      "profile": "Opportunist",
+      "ru": "Шакал",
+      "bot_slots": 2,
+      "top3_share_pct": 17.04352354825621,
+      "top3_per_slot_pct": 8.521761774128105,
+      "combat_uptime_pct": 82.09162015052998,
+      "median_score": 1643,
+      "kills": 21,
+      "deaths": 35,
+      "lives_count": 67,
+      "kd": 0.6
+    },
+    {
+      "profile": "NodeSniper",
+      "ru": "Хирург",
+      "bot_slots": 2,
+      "top3_share_pct": 17.03359191904511,
+      "top3_per_slot_pct": 8.516795959522556,
+      "combat_uptime_pct": 83.12544924838792,
+      "median_score": 1966,
+      "kills": 26,
+      "deaths": 38,
+      "lives_count": 70,
+      "kd": 0.6842105263157895
+    },
+    {
+      "profile": "GreedyTurtle",
+      "ru": "Черепаха",
+      "bot_slots": 2,
+      "top3_share_pct": 5.823810475446469,
+      "top3_per_slot_pct": 2.9119052377232344,
+      "combat_uptime_pct": 41.323898082625576,
+      "median_score": 1850,
+      "kills": 26,
+      "deaths": 4,
+      "lives_count": 36,
+      "kd": 6.5
+    }
+  ],
+  "kill_matrix": [
+    [
+      9,
+      9,
+      7,
+      8,
+      6,
+      6,
+      2
+    ],
+    [
+      4,
+      19,
+      7,
+      9,
+      11,
+      12,
+      0
+    ],
+    [
+      3,
+      8,
+      3,
+      2,
+      5,
+      3,
+      0
+    ],
+    [
+      0,
+      3,
+      2,
+      1,
+      3,
+      7,
+      0
+    ],
+    [
+      0,
+      7,
+      3,
+      1,
+      6,
+      4,
+      0
+    ],
+    [
+      4,
+      11,
+      3,
+      2,
+      2,
+      4,
+      0
+    ],
+    [
+      2,
+      8,
+      7,
+      5,
+      1,
+      2,
+      1
+    ]
+  ],
+  "pacing_lv2_med_sec": 106.20188,
+  "pacing_lv2_p90_sec": 274.1066,
+  "pacing_lv3_med_sec": 190.40701,
+  "pacing_lv3_p90_sec": 430.0685,
+  "pacing_hive_med_sec": 115.55245,
+  "lv1_lifetime_med_sec": 124.35299,
+  "pvp_hq_kills_per_min_ring": [
+    0.06666666567325594,
+    0.024999999627470976,
+    0.8708333203569056
+  ],
+  "pvp_unit_kills_per_min_ring": [
+    29.187499565072365,
+    58.42916579600425,
+    1249.187481385656
+  ],
+  "hq_death_causes_pct": [
+    45.887445887445885,
+    33.76623376623377,
+    20.346320346320347
+  ],
+  "turret_starvation_pct": 0.10695164424863812,
+  "cross_ring_kills": 2,
+  "pressure_field_drone_deaths": 5558,
+  "pressure_field_deaths_by_src": [
+    2590,
+    2747,
+    221
+  ],
+  "pressure_field_deaths_by_profile": [
+    385,
+    5173
+  ],
+  "hive_intercept_kills": 7166,
+  "avg_drones_alive_ring": [
+    22.886263888888887,
+    39.77429166666667,
+    367.5205520833333
+  ],
+  "avg_nodes_per_lv3_base": 1.1262046131940138,
+  "bfs_cascade_loss_pct": 3.1720430107526885,
+  "repair_uses": 2693,
+  "repair_save_rate_pct": 5.681396212402525,
+  "repair_energy_share_pct": 2.9718357533780466,
+  "tp_attack_count": 661,
+  "tp_escape_count": 1230,
+  "escape_tp_success_pct": 77.15447154471545,
+  "escape_tp_lv3_success_pct": 75.12953367875647
+}

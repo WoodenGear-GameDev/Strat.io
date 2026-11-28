@@ -393,11 +393,12 @@ impl World {
         let want_barrack = profile.barrack_share > 0.0 && !want_turret;
 
         let node_t_cost = self.node_trophy_cost(view.nodes as i32);
-        let hybrid_early_nodes = profile.id == BotProfileId::TempoHybrid && view.nodes < 2;
+        let hybrid_ring3_nodes =
+            profile.id == BotProfileId::TempoHybrid && view.nodes < profile.desired_nodes;
         let reserve_last_hex_for_node = view.hq_lvl >= 3
             && view.nodes < profile.desired_nodes
-            && (free_hexes == 1 || (hybrid_early_nodes && free_hexes <= 2))
-            && view.trophies >= node_t_cost * 0.60;
+            && (free_hexes == 1 || (hybrid_ring3_nodes && free_hexes <= 3))
+            && view.trophies >= node_t_cost * if hybrid_ring3_nodes { 0.50 } else { 0.60 };
         let build_kind_cand: Option<(u8, f32)> = if view.gens < 4 && free_rhombuses > 0 {
             Some((1, 0.88))
         } else if profile.scout_barrack_only && view.barracks == 0 && free_hexes > 0 {
@@ -409,10 +410,19 @@ impl World {
             && view.nodes < profile.desired_nodes
             && view.trophies >= node_t_cost
             && (free_hexes <= 3
-                || (hybrid_early_nodes && (free_hexes <= 5 || view.own_buildings.len() >= 8))
+                || (hybrid_ring3_nodes && (free_hexes <= 8 || view.own_buildings.len() >= 6))
                 || (view.nodes == 0 && view.own_buildings.len() >= 10))
         {
-            Some((5, if hybrid_early_nodes { 0.93 } else if free_hexes <= 2 { 0.92 } else { 0.88 }))
+            Some((
+                5,
+                if hybrid_ring3_nodes {
+                    0.95
+                } else if free_hexes <= 2 {
+                    0.92
+                } else {
+                    0.88
+                },
+            ))
         } else if reserve_last_hex_for_node {
             // Keep the last open hex available until enough energy/essence is saved for a Node
             None

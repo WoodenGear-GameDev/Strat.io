@@ -95,7 +95,7 @@ pub(super) fn bot_profile(arch: u8) -> BotProfile {
             barrack_share: 0.62,
             target_gens_per_hq: 5,
             desired_nodes: 3,
-            w_eco: 1.05,
+            w_eco: 1.12,
             w_attack: 1.15,
             w_beacon: 1.3,
             w_hive: 1.1,

@@ -155,8 +155,15 @@ impl World {
                     2 => [1_u8, 1, 0, 1][slot],
                     _ => 0,
                 }
+            } else if profile.id == BotProfileId::TempoHybrid {
+                // TempoHybrid: Archer-heavy (265 px) in midgame & siege to outrange Lv1-Lv2 turrets (230/255 px)
+                match b.level {
+                    3.. => [1_u8, 2, 1, 1][slot],
+                    2 => [1_u8, 1, 1, 0][slot],
+                    _ => 0,
+                }
             } else {
-                // Hybrid / BorderBully / Opportunist / GreedyTurtle
+                // BorderBully / Opportunist / GreedyTurtle
                 match b.level {
                     3.. => [1_u8, 2, 0, 1][slot],
                     2 => [1_u8, 0, 1, 0][slot],

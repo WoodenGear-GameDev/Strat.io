@@ -230,7 +230,7 @@ fn default_tp_module() -> f32 {
     25.0
 }
 fn default_tp_dist() -> f32 {
-    0.15
+    0.22
 }
 fn default_tp_ring() -> f32 {
     0.25
