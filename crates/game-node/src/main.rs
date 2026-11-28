@@ -251,14 +251,14 @@ async fn run_room(
         .unwrap_or(42);
 
     let mut world = World::new(config, seed);
-    if let Ok(log_path) = std::env::var("STRATIO_LOG_JSONL") {
-        let trimmed = log_path.trim();
-        if !trimmed.is_empty() {
-            match world.enable_telemetry(trimmed) {
-                Ok(()) => info!("Telemetry logging enabled -> {trimmed}"),
-                Err(e) => warn!("Failed to enable telemetry at {trimmed}: {e}"),
-            }
-        }
+    let log_path = std::env::var("STRATIO_LOG_JSONL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "logs/live.jsonl".to_string());
+    match world.enable_telemetry(&log_path) {
+        Ok(()) => info!("Telemetry logging enabled -> {log_path}"),
+        Err(e) => warn!("Failed to enable telemetry at {log_path}: {e}"),
     }
     let mut sessions: HashMap<ConnId, ClientSession> = HashMap::new();
     let mut interval = tokio::time::interval(Duration::from_millis(tick_ms));

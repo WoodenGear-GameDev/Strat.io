@@ -48,17 +48,23 @@ impl TelemetryLogger {
                 fs::create_dir_all(parent)?;
             }
         }
-        // Auto-rotate existing live.jsonl so previous human sessions are never overwritten on restart
-        if path.file_name().and_then(|n| n.to_str()) == Some("live.jsonl") {
-            if let Ok(meta) = fs::metadata(path) {
-                if meta.len() > 0 {
-                    let ts = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0);
-                    let archived = path.with_file_name(format!("live_{ts}.jsonl"));
-                    let _ = fs::rename(path, archived);
-                }
+        // Auto-rotate any existing non-empty log file so previous sessions are never overwritten or lost
+        if let Ok(meta) = fs::metadata(path) {
+            if meta.len() > 0 {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("live");
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("jsonl");
+                let archived = path.with_file_name(format!("{stem}_{ts}.{ext}"));
+                let _ = fs::rename(path, archived);
             }
         }
         let file = File::create(path)?;
