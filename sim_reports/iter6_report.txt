@@ -1,0 +1,57 @@
+
+=== Stratio sim-runner | config/balance.json | 16 seeds x 15m | 16 bots | wall 43.07s ===
+
+[1] Archetype Matrix:
+Profile         Slots    Top3%  Top3/Sl%   Combat%   MedScr  Kills  Death  Lives    K/D
+TurretDropper       3     9.0%     2.99%     67.3%     4869     53     20     68   2.65
+SwarmSiege          3    39.6%    13.19%     81.0%     1889     59     63    111   0.94
+TempoHybrid         2    12.8%     6.41%     79.1%     1354     20     41     73   0.49
+BorderBully         2     7.6%     3.79%     76.4%     1843     22     24     56   0.92
+Opportunist         2    16.7%     8.37%     82.4%     1660     21     34     66   0.62
+NodeSniper          2    11.4%     5.68%     81.1%     1415     21     37     69   0.57
+GreedyTurtle        2     3.0%     1.49%     28.4%      264     22      7     39   3.14
+
+[2] Pacing & Survival:
+  Lv1->Lv2: med 110s / p90 268s | Lv2->Lv3: med 195s / p90 401s | Hive kill: med 134s | Lv1 lifetime: med 116s
+
+[3] Ring Activity & HQ Death Causes:
+  PvP HQ kills/min:   R1=0.05  R2=0.04  R3=0.85
+  PvP Unit kills/min: R1=29.7  R2=50.5  R3=1207.0
+  Avg drones alive:   R1=24.0  R2=37.3  R3=350.1
+  HQ Death Causes:    Drones=39.4%  TurretDrop=37.6%  Combined=23.0%
+
+[4] Mechanical Diagnostics:
+  turret_starvation_pct:       0.25%
+  avg_nodes_per_lv3_base:      1.02
+  cross_ring_kills / pressure_deaths / hive_intercepts: 3 / 5434 / 6601
+  pressure_deaths_by_src:      garrison=2615  combat=2621  reinforce=198
+  pressure_deaths_by_profile:  border_bully=660  other=4774
+  bfs_cascade_loss_pct:        3.94%
+  repair: uses=2450  save_rate=5.2%  energy_share=2.82%
+  teleport: atk=790  esc=1364  esc_ok=76.1%  esc_lv3_ok=74.7%
+
+[5] Kill Matrix (rows=killer, cols=victim):
+               Turre Swarm Tempo Borde Oppor NodeS Greed
+TurretDropper      9    14     9     5     7     6     3
+SwarmSiege         4    14    10     8     9    14     0
+TempoHybrid        1     7     4     3     5     0     0
+BorderBully        0     8     4     1     2     6     1
+Opportunist        1     6     4     3     4     3     0
+NodeSniper         0    11     4     0     3     2     1
+GreedyTurtle       2     3     6     2     4     3     2
+
+Loaded baseline report from sim_reports/iter4.json
+
+=== A/B Diff (New - Baseline) ===
+  Lv1 lifetime med: -1s | Lv2 med: +1s | Lv3 med: +15s
+  Turret starvation: +0.17% | BFS cascade: -0.53% | Escape Lv3 ok: +5.9% | Pressure deaths: -392
+  PvP Unit kills/min: R1=-0.2  R2=-6.4  R3=-123.1
+  TurretDropper  Top3%: +6.0%  Top3/Sl%: +2.00%  MedScore: +2783
+  SwarmSiege     Top3%: -7.6%  Top3/Sl%: -2.53%  MedScore: +370
+  TempoHybrid    Top3%: -0.3%  Top3/Sl%: -0.15%  MedScore: -243
+  BorderBully    Top3%: +5.4%  Top3/Sl%: +2.71%  MedScore: +627
+  Opportunist    Top3%: -2.5%  Top3/Sl%: -1.26%  MedScore: +258
+  NodeSniper     Top3%: -3.1%  Top3/Sl%: -1.54%  MedScore: -40
+  GreedyTurtle   Top3%: +2.1%  Top3/Sl%: +1.03%  MedScore: -210
+
+Saved JSON report to sim_reports/iter6.json

@@ -178,10 +178,6 @@ pub struct WorldConfig {
     pub teleport_dist_factor: f32,
     #[serde(default = "default_tp_ring")]
     pub teleport_ring_penalty: f32,
-    #[serde(default = "default_tp_under_fire_window")]
-    pub teleport_under_fire_window_sec: f32,
-    #[serde(default = "default_tp_under_fire_mult")]
-    pub teleport_under_fire_mult: f32,
     #[serde(default = "default_tp_charge_sec")]
     pub teleport_charge_sec: f32,
     #[serde(default = "default_tp_patrol_pull_speed")]
@@ -238,12 +234,6 @@ fn default_tp_dist() -> f32 {
 }
 fn default_tp_ring() -> f32 {
     0.25
-}
-fn default_tp_under_fire_window() -> f32 {
-    4.0
-}
-fn default_tp_under_fire_mult() -> f32 {
-    1.65
 }
 fn default_tp_charge_sec() -> f32 {
     1.8

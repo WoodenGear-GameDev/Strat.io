@@ -255,16 +255,10 @@ impl World {
                 continue;
             }
             let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-            let fire_mult = if view.under_fire {
-                wcfg.teleport_under_fire_mult.max(1.0)
-            } else {
-                1.0
-            };
-            let cost = ((wcfg.teleport_base_cost
+            let cost = (wcfg.teleport_base_cost
                 + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
                 + dist * wcfg.teleport_dist_factor
                 + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
-                * fire_mult)
                 .round();
             if view.energy < cost {
                 continue;
@@ -535,11 +529,6 @@ impl World {
             }
         }
 
-        let fire_mult = if view.under_fire {
-            wcfg.teleport_under_fire_mult.max(1.0)
-        } else {
-            1.0
-        };
         let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
         let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
         let close_skip_pad = if profile.scout_barrack_only { 90.0 } else { 120.0 };
@@ -570,11 +559,10 @@ impl World {
                 continue;
             }
             let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-            let cost = ((wcfg.teleport_base_cost
+            let cost = (wcfg.teleport_base_cost
                 + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
                 + dist * wcfg.teleport_dist_factor
                 + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
-                * fire_mult)
                 .round();
             if view.energy < cost + view.turret_dps_drain * drain_buf_sec {
                 continue;
