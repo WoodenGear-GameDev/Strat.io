@@ -232,6 +232,10 @@ export class InputController {
     } else {
       this.state.activeSquad = 0;
       this.state.droneFreezeHold = null;
+      this.state.pendingNewSquadTarget = null;
+      this.state.pendingNewSquadPrevIds = null;
+      this.state.armyMode = 0;
+      this.state.squadOrders.delete(0);
       this.state.cameraAnchor = "hq";
       this.state.rallySelectMode = false;
       this.transport.send(encodeArmyCommand(0, 0, 0, 0));
@@ -248,6 +252,9 @@ export class InputController {
     const baseY = ownZone?.y ?? 0;
     this.transport.send(encodeArmyCommand(squadId, 0, baseX, baseY));
     this.state.squadOrders.delete(squadId);
+    this.state.pendingNewSquadTarget = null;
+    this.state.pendingNewSquadPrevIds = null;
+    this.state.armyMode = 0;
     if (this.state.reinforceSquad === squadId) {
       this.state.reinforceSquad = 0;
     }

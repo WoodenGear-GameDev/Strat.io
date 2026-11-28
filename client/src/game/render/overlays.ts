@@ -24,42 +24,40 @@ export function drawOverlays(
   zonePositions: Map<number, ZonePosition>,
   visionCircles: VisionCircle[],
 ): void {
-  // Squad target markers & lines
+  // Squad target marker & polar trajectory: strictly per-squad, shown ONLY for the currently selected squad
   if (state.playerId !== null) {
-    const squadPts = new Map<number, { sx: number; sy: number; cnt: number }>();
-    for (const u of state.units.values()) {
-      if (u.ownerId !== state.playerId || u.squad <= 0) continue;
-      const e = squadPts.get(u.squad) ?? { sx: 0, sy: 0, cnt: 0 };
-      e.sx += u.x;
-      e.sy += u.y;
-      e.cnt += 1;
-      squadPts.set(u.squad, e);
-    }
-    for (const [sid, pt] of squadPts) {
-      const order = state.squadOrders.get(sid);
-      if (!order) continue;
-      const cx = pt.sx / pt.cnt;
-      const cy = pt.sy / pt.cnt;
-      const isActive = sid === state.activeSquad;
-      ctx.save();
-      ctx.strokeStyle = isActive ? "rgba(232, 197, 132, 0.72)" : "rgba(232, 197, 132, 0.25)";
-      ctx.lineWidth = isActive ? 1.8 : 1;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      tracePolarPath(ctx, cx, cy, order.x, order.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.beginPath();
-      ctx.arc(order.x, order.y, isActive ? 9 : 6, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // Показываем цель сразу при отправке гарнизона (пока сервер не прислал ID нового отряда)
-    const pendingTarget =
-      state.pendingNewSquadTarget ??
-      (state.armyMode === 1 && squadPts.size === 0 ? state.rallyPoint : null);
-    if (pendingTarget) {
+    if (state.activeSquad > 0) {
+      const order = state.squadOrders.get(state.activeSquad);
+      if (order) {
+        let sx = 0;
+        let sy = 0;
+        let cnt = 0;
+        for (const u of state.units.values()) {
+          if (u.ownerId === state.playerId && u.squad === state.activeSquad) {
+            sx += u.x;
+            sy += u.y;
+            cnt += 1;
+          }
+        }
+        if (cnt > 0) {
+          const cx = sx / cnt;
+          const cy = sy / cnt;
+          ctx.save();
+          ctx.strokeStyle = "rgba(232, 197, 132, 0.72)";
+          ctx.lineWidth = 1.8;
+          ctx.setLineDash([6, 6]);
+          ctx.beginPath();
+          tracePolarPath(ctx, cx, cy, order.x, order.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(order.x, order.y, 9, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    } else if (state.pendingNewSquadTarget) {
+      // Base (squad 0) is its own separate squad: show its marker only while dispatching a fresh wave
       const ownZone = zonePositions.get(state.playerId);
       ctx.save();
       ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
@@ -67,12 +65,12 @@ export function drawOverlays(
       if (ownZone) {
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        tracePolarPath(ctx, ownZone.x, ownZone.y, pendingTarget.x, pendingTarget.y);
+        tracePolarPath(ctx, ownZone.x, ownZone.y, state.pendingNewSquadTarget.x, state.pendingNewSquadTarget.y);
         ctx.stroke();
         ctx.setLineDash([]);
       }
       ctx.beginPath();
-      ctx.arc(pendingTarget.x, pendingTarget.y, 9, 0, Math.PI * 2);
+      ctx.arc(state.pendingNewSquadTarget.x, state.pendingNewSquadTarget.y, 9, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }

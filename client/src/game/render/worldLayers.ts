@@ -103,6 +103,16 @@ export function drawZones(
   visionCircles: VisionCircle[],
   now: number,
 ): void {
+  // Precompute which owners currently have at least one visible building
+  const ownersWithVisibleBuildings = new Set<number>();
+  for (const b of state.buildings.values()) {
+    const zPos = positions.get(b.ownerId);
+    if (!zPos) continue;
+    if (b.ownerId === state.playerId || isCircleInVision(zPos.x + b.relX, zPos.y + b.relY, 24, visionCircles)) {
+      ownersWithVisibleBuildings.add(b.ownerId);
+    }
+  }
+
   for (const z of state.zones.values()) {
     const pos = positions.get(z.playerId);
     if (!pos) continue;
@@ -110,7 +120,7 @@ export function drawZones(
 
     const isOwn = z.playerId === state.playerId;
     const isHive = (z.flags & 16) !== 0;
-    if (!isOwn && !isCircleInVision(x, y, z.radius, visionCircles)) {
+    if (!isOwn && (!ownersWithVisibleBuildings.has(z.playerId) || !isCircleInVision(x, y, z.radius, visionCircles))) {
       continue;
     }
     const openLarge = state.getOpenLargeHexes(z.playerId);

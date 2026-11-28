@@ -270,12 +270,14 @@ export function applySnapshotToState(
               };
             }
           } else {
+            state.squadOrders.delete(state.activeSquad);
             state.droneFreezeHold = null;
             state.activeSquad = 0;
             state.lastSquadCentroid = null;
           }
         }
       } else if (state.activeSquad !== state.reinforceSquad) {
+        state.squadOrders.delete(state.activeSquad);
         state.droneFreezeHold = null;
         state.activeSquad = 0;
       }
