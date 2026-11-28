@@ -397,22 +397,43 @@ impl World {
                 || (view.turrets as f32) < (combat_total as f32 + 1.0) * profile.turret_share);
         let want_barrack = profile.barrack_share > 0.0 && !want_turret;
 
-        let target_engines = if view.hq_lvl >= 3 {
-            profile.target_engines_lv3
-        } else {
-            profile.target_engines_lv12
+        let target_engines = match profile.id {
+            BotProfileId::TurretDropper => match view.hq_lvl {
+                0 | 1 => 1,
+                2 => 2,
+                _ => 3,
+            },
+            BotProfileId::TempoHybrid => match view.hq_lvl {
+                0 | 1 => 0,
+                2 => 1,
+                _ => 2,
+            },
+            _ => {
+                if view.hq_lvl >= 3 {
+                    profile.target_engines_lv3
+                } else {
+                    profile.target_engines_lv12
+                }
+            }
         };
         let engine_t_cost = self
             .config
             .building_by_kind(6)
             .and_then(|c| c.levels.first())
             .map(|l| l.trophy_cost)
-            .unwrap_or(15.0);
+            .unwrap_or(10.0);
         let node_t_cost = self.node_trophy_cost(view.nodes as i32);
         let hybrid_ring3_nodes =
             profile.id == BotProfileId::TempoHybrid && view.nodes < profile.desired_nodes;
+        let dropper_needs_engines = profile.id == BotProfileId::TurretDropper
+            && (view.engines < target_engines
+                || view
+                    .own_buildings
+                    .iter()
+                    .any(|b| b.kind == 6 && b.level < view.hq_lvl.min(3)));
         let reserve_last_hex_for_node = view.hq_lvl >= 3
             && view.nodes < profile.desired_nodes
+            && !(dropper_needs_engines && view.nodes >= 1)
             && (free_hexes == 1 || (hybrid_ring3_nodes && free_hexes <= 3))
             && view.trophies >= node_t_cost * if hybrid_ring3_nodes { 0.50 } else { 0.60 };
         let build_kind_cand: Option<(u8, f32)> = if view.gens < 4 && free_rhombuses > 0 {
@@ -421,9 +442,26 @@ impl World {
             Some((3, 0.87))
         } else if combat_total == 0 && free_hexes > 0 {
             Some((if profile.turret_share >= 0.5 { 2 } else { 3 }, 0.86))
+        } else if view.engines < target_engines
+            && free_hexes > 0
+            && (combat_total >= 2 || (profile.scout_barrack_only && combat_total >= 1))
+            && view.trophies >= engine_t_cost
+            && (profile.scout_barrack_only || view.hq_lvl >= 2)
+        {
+            Some((
+                6,
+                if profile.scout_barrack_only {
+                    0.89
+                } else if profile.id == BotProfileId::TempoHybrid {
+                    0.83
+                } else {
+                    0.80
+                },
+            ))
         } else if view.hq_lvl >= 3
             && free_hexes > 0
             && view.nodes < profile.desired_nodes
+            && !(dropper_needs_engines && view.nodes >= 1)
             && view.trophies >= node_t_cost
             && (free_hexes <= 3
                 || (hybrid_ring3_nodes && (free_hexes <= 8 || view.own_buildings.len() >= 6))
@@ -444,19 +482,10 @@ impl World {
             None
         } else if view.engines < target_engines
             && free_hexes > 0
-            && (combat_total >= 2 || (profile.scout_barrack_only && combat_total >= 1))
+            && combat_total >= 2
             && view.trophies >= engine_t_cost
         {
-            Some((
-                6,
-                if profile.scout_barrack_only {
-                    0.85
-                } else if profile.id == BotProfileId::TempoHybrid {
-                    0.82
-                } else {
-                    0.80
-                },
-            ))
+            Some((6, 0.80))
         } else if view.gens < target_gens && free_rhombuses > 0 && (free_hexes >= 2 || combat_total >= 2) {
             Some((1, 0.74))
         } else if free_hexes > 0 {
@@ -508,9 +537,9 @@ impl World {
                 2 => if view.in_combat { 0.84 } else { 0.76 },
                 3 => if b.level == 1 { 0.82 } else { 0.75 },
                 6 => if profile.scout_barrack_only {
-                    0.81
+                    0.87
                 } else if profile.id == BotProfileId::TempoHybrid {
-                    0.76
+                    0.78
                 } else {
                     0.71
                 },
@@ -648,14 +677,17 @@ impl World {
 
         let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
         let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
-        // If equipped with Engines, fly in for close/medium targets (<= 900 px) and reserve TP for long jumps
-        let close_skip_pad = if view.engines > 0 {
-            620.0
-        } else if profile.scout_barrack_only {
+        // Dynamic Engine-vs-Teleport approach threshold: fly in on Engines only if dist / speed <= 4.5s
+        let engine_approach_dist = if view.base_speed > 1.0 {
+            view.base_speed * 4.5
+        } else {
+            0.0
+        };
+        let close_skip_pad = engine_approach_dist.max(if profile.scout_barrack_only {
             90.0
         } else {
             120.0
-        };
+        });
 
         // Look for a visible enemy base we out-DPS with our turrets
         let mut best: Option<(f32, f32, f32)> = None;

@@ -133,6 +133,14 @@ pub struct SimMetrics {
     /// Per-profile live Engine counts and base speeds summed over alive ticks
     pub profile_engines_ticks: [u64; NUM_BOT_PROFILES],
     pub profile_base_speed_sum_ticks: [f64; NUM_BOT_PROFILES],
+    /// Per-profile live Lv3-only Engine counts and base speeds
+    pub profile_lv3_alive_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_lv3_engines_ticks: [u64; NUM_BOT_PROFILES],
+    pub profile_lv3_speed_sum_ticks: [f64; NUM_BOT_PROFILES],
+    /// Cross-ring kill breakdown: [0]=r2_to_r1, [1]=r3_to_r2, [2]=r3_to_r1
+    pub cross_ring_kills_by_pair: [u32; 3],
+    /// Cross-ring kill cause: [0]=drones, [1]=turrets_or_combo
+    pub cross_ring_kills_by_cause: [u32; 2],
     pub factories_destroyed: u32,
     pub engines_destroyed: u32,
     pub los_total_shots: u64,

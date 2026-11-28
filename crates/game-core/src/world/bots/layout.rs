@@ -102,7 +102,7 @@ impl World {
                         dist_hq * 1.25 + min_n_dist.min(180.0) + wing_bias
                     }
                     6 => {
-                        // Engines: protected inner/rear layer shielded by turrets
+                        // Engines: strictly inner protected ring (r = 1, dist ~58 px) behind outer turrets
                         let near_turrets = view
                             .own_buildings
                             .iter()
@@ -113,7 +113,7 @@ impl World {
                         let rear_align = nearest_enemy_dir
                             .map(|(ex, ey)| -(dir_x * ex + dir_y * ey) * 55.0)
                             .unwrap_or(0.0);
-                        near_turrets * 75.0 + rear_align - dist_hq * 0.45
+                        -((dist_hq - 58.0).abs()) * 2.2 + near_turrets * 65.0 + rear_align
                     }
                     _ => {
                         // Barracks: TempoHybrid tucks fragile factories into inner ring behind outer turrets

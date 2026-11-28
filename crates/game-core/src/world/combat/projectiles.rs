@@ -14,6 +14,7 @@ impl World {
 
         let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
+        let turret_b_mult = self.config.world.turret_building_dmg_mult.max(0.1);
         let mut tlog = self.telemetry.take();
         let owner_rings: HashMap<PlayerId, u8> = if tlog.is_some() {
             self.zones
@@ -149,7 +150,12 @@ impl World {
                                     .get(&b.owner_id)
                                     .is_some_and(|pl| pl.spawn_protection_left > 0.0);
                                 if !protected {
-                                    let dmg_amt = p.damage;
+                                    let is_turret_shot = (20..=22).contains(&p.src_tag);
+                                    let dmg_amt = if is_turret_shot {
+                                        (f32::from(p.damage) * turret_b_mult).round().max(1.0) as u16
+                                    } else {
+                                        p.damage
+                                    };
                                     let dealt = b.hp.min(dmg_amt);
                                     b.hp = b.hp.saturating_sub(dmg_amt);
                                     if let Some(ref mut bs) = building_snap[bi] {

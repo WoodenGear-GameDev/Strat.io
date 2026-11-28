@@ -182,6 +182,10 @@ pub struct WorldConfig {
     pub teleport_charge_sec: f32,
     #[serde(default = "default_max_base_speed")]
     pub max_base_speed: f32,
+    #[serde(default = "default_turret_building_dmg_mult")]
+    pub turret_building_dmg_mult: f32,
+    #[serde(default = "default_raider_fortified_dmg_mult")]
+    pub raider_fortified_dmg_mult: f32,
     #[serde(default = "default_drone_kill_score_mult")]
     pub drone_kill_score_mult: f32,
     #[serde(default = "default_module_kill_score_mult")]
@@ -246,6 +250,12 @@ fn default_tp_charge_sec() -> f32 {
 }
 fn default_max_base_speed() -> f32 {
     125.0
+}
+fn default_turret_building_dmg_mult() -> f32 {
+    1.30
+}
+fn default_raider_fortified_dmg_mult() -> f32 {
+    0.55
 }
 fn default_drone_kill_score_mult() -> f32 {
     0.04

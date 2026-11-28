@@ -534,15 +534,20 @@ impl World {
                     let dd = p.hq_drone_dmg_taken;
                     let td = p.hq_turret_dmg_taken;
                     let total_d = dd + td;
-                    if total_d > 0 {
+                    let cause_idx: usize = if total_d > 0 {
                         if td == 0 || dd * 4 >= total_d * 3 {
                             self.metrics.hq_death_causes[0] += 1;
+                            0
                         } else if dd == 0 || td * 4 >= total_d * 3 {
                             self.metrics.hq_death_causes[1] += 1;
+                            1
                         } else {
                             self.metrics.hq_death_causes[2] += 1;
+                            2
                         }
-                    }
+                    } else {
+                        0
+                    };
 
                     if let Some(kid) = killer_id {
                         if let Some(kp) = self.players.get(&kid) {
@@ -557,6 +562,14 @@ impl World {
                                 }
                                 if kp.hq_level > p.hq_level {
                                     self.metrics.cross_ring_kills += 1;
+                                    let pair_idx = match (kp.hq_level, p.hq_level) {
+                                        (2, 1) => 0,
+                                        (3, 2) => 1,
+                                        _ => 2,
+                                    };
+                                    self.metrics.cross_ring_kills_by_pair[pair_idx] += 1;
+                                    let c_bin = if cause_idx == 0 { 0 } else { 1 };
+                                    self.metrics.cross_ring_kills_by_cause[c_bin] += 1;
                                 }
                             }
                         }

@@ -417,6 +417,7 @@ impl World {
         let ring2_r = self.config.world.ring2_radius;
         let pressure_speed_step = self.config.world.cross_ring_drone_speed_step.clamp(0.0, 0.5);
         let pressure_dps_per_tier = self.config.world.cross_ring_drone_dps_per_tier.max(0.0);
+        let raider_fort_mult = self.config.world.raider_fortified_dmg_mult.clamp(0.1, 2.0);
         let cur_tick = self.tick;
         let kb_damp = (-6.5 * dt).exp();
 
@@ -617,6 +618,7 @@ impl World {
                     is_ranged,
                     my_r,
                     unit_hit_r,
+                    raider_fort_mult,
                     &mut new_projectiles,
                     &mut unit_damage_events,
                     &mut building_damage_events,

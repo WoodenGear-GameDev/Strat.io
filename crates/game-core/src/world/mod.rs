@@ -310,7 +310,7 @@ impl World {
                 *engine_counts_by_owner.entry(b.owner_id).or_insert(0) += 1;
             }
         }
-        let speed_samples: Vec<(usize, u64, f64)> = self
+        let speed_samples: Vec<(usize, u8, u64, f64)> = self
             .players
             .values()
             .filter(|p| p.is_bot && !p.is_hive)
@@ -322,12 +322,17 @@ impl World {
                 } else {
                     0.0
                 };
-                (idx, eng, spd)
+                (idx, p.hq_level, eng, spd)
             })
             .collect();
-        for (idx, eng, spd) in speed_samples {
+        for (idx, hq_lvl, eng, spd) in speed_samples {
             self.metrics.profile_engines_ticks[idx] += eng;
             self.metrics.profile_base_speed_sum_ticks[idx] += spd;
+            if hq_lvl >= 3 {
+                self.metrics.profile_lv3_alive_ticks[idx] += 1;
+                self.metrics.profile_lv3_engines_ticks[idx] += eng;
+                self.metrics.profile_lv3_speed_sum_ticks[idx] += spd;
+            }
         }
     }
 

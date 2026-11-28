@@ -28,6 +28,10 @@ struct ProfileSummary {
     avg_engines_per_base: f64,
     #[serde(default)]
     avg_base_speed: f64,
+    #[serde(default)]
+    avg_lv3_engines: f64,
+    #[serde(default)]
+    avg_lv3_speed: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,6 +54,10 @@ struct AggregatedReport {
     hq_death_causes_pct: [f64; 3],
     turret_starvation_pct: f64,
     cross_ring_kills: u32,
+    #[serde(default)]
+    cross_ring_kills_by_pair: [u32; 3],
+    #[serde(default)]
+    cross_ring_kills_by_cause: [u32; 2],
     pressure_field_drone_deaths: u32,
     #[serde(default)]
     pressure_field_deaths_by_src: [u32; 3],
@@ -185,6 +193,9 @@ fn run_batch(
             agg.profile_spawns[i] += m.profile_spawns[i];
             agg.profile_engines_ticks[i] += m.profile_engines_ticks[i];
             agg.profile_base_speed_sum_ticks[i] += m.profile_base_speed_sum_ticks[i];
+            agg.profile_lv3_alive_ticks[i] += m.profile_lv3_alive_ticks[i];
+            agg.profile_lv3_engines_ticks[i] += m.profile_lv3_engines_ticks[i];
+            agg.profile_lv3_speed_sum_ticks[i] += m.profile_lv3_speed_sum_ticks[i];
             agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
             for j in 0..NUM_BOT_PROFILES {
                 agg.kill_matrix[i][j] += m.kill_matrix[i][j];
@@ -200,9 +211,11 @@ fn run_batch(
             agg.hq_death_causes[r] += m.hq_death_causes[r];
             agg.pressure_field_deaths_by_src[r] += m.pressure_field_deaths_by_src[r];
             agg.drones_alive_ring_ticks[r] += m.drones_alive_ring_ticks[r];
+            agg.cross_ring_kills_by_pair[r] += m.cross_ring_kills_by_pair[r];
         }
         for p in 0..2 {
             agg.pressure_field_deaths_by_profile[p] += m.pressure_field_deaths_by_profile[p];
+            agg.cross_ring_kills_by_cause[p] += m.cross_ring_kills_by_cause[p];
         }
         agg.lv3_base_ticks += m.lv3_base_ticks;
         agg.lv3_nodes_sum_ticks += m.lv3_nodes_sum_ticks;
@@ -254,6 +267,10 @@ fn run_batch(
             kd: f64::from(k) / f64::from(d.max(1)),
             avg_engines_per_base: agg.profile_engines_ticks[i] as f64 / alive as f64,
             avg_base_speed: agg.profile_base_speed_sum_ticks[i] / alive as f64,
+            avg_lv3_engines: agg.profile_lv3_engines_ticks[i] as f64
+                / agg.profile_lv3_alive_ticks[i].max(1) as f64,
+            avg_lv3_speed: agg.profile_lv3_speed_sum_ticks[i]
+                / agg.profile_lv3_alive_ticks[i].max(1) as f64,
         });
     }
 
@@ -294,6 +311,8 @@ fn run_batch(
             / agg.turret_ready_with_target_ticks.max(1) as f64)
             * 100.0,
         cross_ring_kills: agg.cross_ring_kills,
+        cross_ring_kills_by_pair: agg.cross_ring_kills_by_pair,
+        cross_ring_kills_by_cause: agg.cross_ring_kills_by_cause,
         pressure_field_drone_deaths: agg.pressure_field_drone_deaths,
         pressure_field_deaths_by_src: agg.pressure_field_deaths_by_src,
         pressure_field_deaths_by_profile: agg.pressure_field_deaths_by_profile,
@@ -344,12 +363,12 @@ fn print_report(r: &AggregatedReport) {
     );
     println!("\n[1] Archetype Matrix:");
     println!(
-        "{:<15} {:>5} {:>8} {:>9} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6} {:>5} {:>6}",
-        "Profile", "Slots", "Top3%", "Top3/Sl%", "Combat%", "MedScr", "Kills", "Death", "Lives", "K/D", "Eng", "Spd"
+        "{:<15} {:>5} {:>8} {:>9} {:>9} {:>8} {:>6} {:>6} {:>6} {:>6} {:>5} {:>6} {:>6} {:>7}",
+        "Profile", "Slots", "Top3%", "Top3/Sl%", "Combat%", "MedScr", "Kills", "Death", "Lives", "K/D", "Eng", "Spd", "L3Eng", "L3Spd"
     );
     for p in &r.profiles {
         println!(
-            "{:<15} {:>5} {:>7.1}% {:>8.2}% {:>8.1}% {:>8} {:>6} {:>6} {:>6} {:>6.2} {:>5.2} {:>6.1}",
+            "{:<15} {:>5} {:>7.1}% {:>8.2}% {:>8.1}% {:>8} {:>6} {:>6} {:>6} {:>6.2} {:>5.2} {:>6.1} {:>6.2} {:>7.1}",
             p.profile,
             p.bot_slots,
             p.top3_share_pct,
@@ -361,7 +380,9 @@ fn print_report(r: &AggregatedReport) {
             p.lives_count,
             p.kd,
             p.avg_engines_per_base,
-            p.avg_base_speed
+            p.avg_base_speed,
+            p.avg_lv3_engines,
+            p.avg_lv3_speed
         );
     }
 
@@ -400,6 +421,14 @@ fn print_report(r: &AggregatedReport) {
     println!(
         "  cross_ring_kills / pressure_deaths / hive_intercepts: {} / {} / {}",
         r.cross_ring_kills, r.pressure_field_drone_deaths, r.hive_intercept_kills
+    );
+    println!(
+        "  cross_ring_breakdown:        r2->r1={}  r3->r2={}  r3->r1={} | drones={}  turret/combo={}",
+        r.cross_ring_kills_by_pair[0],
+        r.cross_ring_kills_by_pair[1],
+        r.cross_ring_kills_by_pair[2],
+        r.cross_ring_kills_by_cause[0],
+        r.cross_ring_kills_by_cause[1]
     );
     println!(
         "  pressure_deaths_by_src:      garrison={}  combat={}  reinforce={}",

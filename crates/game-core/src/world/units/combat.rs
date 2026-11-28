@@ -18,6 +18,7 @@ impl World {
         is_ranged: bool,
         my_r: f32,
         unit_hit_r: f32,
+        raider_fort_mult: f32,
         new_projectiles: &mut Vec<Projectile>,
         unit_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
         building_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
@@ -83,9 +84,9 @@ impl World {
                 if u.attack_cooldown_left <= 0.0 {
                     let b_dmg = if u.kind == 0 {
                         match bkind {
-                            // Raider: +30% vs Generators, -30% vs fortified HQ/Turrets/Nodes, 100% vs Factories/Engines
+                            // Raider: +30% vs Generators, raider_fort_mult (-45%) vs fortified HQ/Turrets/Nodes, 100% vs Factories/Engines
                             1 => (f32::from(damage) * 1.30).round() as u16,
-                            0 | 2 | 5 => ((f32::from(damage) * 0.70).round() as u16).max(1),
+                            0 | 2 | 5 => ((f32::from(damage) * raider_fort_mult).round() as u16).max(1),
                             _ => damage,
                         }
                     } else {

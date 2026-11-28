@@ -18,6 +18,8 @@
     "teleport_ring_penalty": 0.25,
     "teleport_charge_sec": 2.1,
     "max_base_speed": 125.0,
+    "turret_building_dmg_mult": 1.30,
+    "raider_fortified_dmg_mult": 0.55,
     "drone_kill_score_mult": 0.04,
     "module_kill_score_mult": 0.20,
     "teleport_patrol_pull_speed": 320.0,
