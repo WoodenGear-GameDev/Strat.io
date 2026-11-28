@@ -182,6 +182,8 @@ pub struct WorldConfig {
     pub teleport_charge_sec: f32,
     #[serde(default = "default_drone_kill_score_mult")]
     pub drone_kill_score_mult: f32,
+    #[serde(default = "default_module_kill_score_mult")]
+    pub module_kill_score_mult: f32,
     #[serde(default = "default_tp_patrol_pull_speed")]
     pub teleport_patrol_pull_speed: f32,
     #[serde(default = "default_tp_zone_clearance")]
@@ -238,10 +240,13 @@ fn default_tp_ring() -> f32 {
     0.25
 }
 fn default_tp_charge_sec() -> f32 {
-    2.4
+    2.1
 }
 fn default_drone_kill_score_mult() -> f32 {
     0.04
+}
+fn default_module_kill_score_mult() -> f32 {
+    0.20
 }
 fn default_tp_patrol_pull_speed() -> f32 {
     320.0

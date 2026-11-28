@@ -341,9 +341,9 @@ impl World {
                 }
             } else if is_hq {
                 let hq_score = match victim_hq {
-                    0 | 1 => 300.0,
-                    2 => 500.0,
-                    _ => 800.0,
+                    0 | 1 => 400.0,
+                    2 => 650.0,
+                    _ => 1000.0,
                 };
                 (
                     (invested_cost * 0.60).max(140.0),
@@ -356,7 +356,13 @@ impl World {
                 } else {
                     0.0
                 };
-                let mod_score = if bkind == 5 { 220.0 } else { 90.0 };
+                let mod_score = if bkind == 5 {
+                    220.0
+                } else {
+                    (invested_cost * self.config.world.module_kill_score_mult)
+                        .round()
+                        .max(1.0)
+                };
                 (
                     invested_cost * 0.60,
                     invested_cost * 0.18 + node_bonus,
