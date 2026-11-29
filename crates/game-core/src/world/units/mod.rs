@@ -132,5 +132,6 @@ impl UnitStepCtx<'_> {
 pub(super) struct UnitTarget {
     pub unit: Option<(EntityId, usize, f32, f32)>,
     pub building: Option<(EntityId, usize, PlayerId, f32, f32, f32, u8)>,
+    pub bypass: Option<(f32, f32)>,
     pub hold_course: bool,
 }

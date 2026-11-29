@@ -94,6 +94,19 @@ function setAppScreen(next: AppScreenState): void {
   }
 }
 
+let pendingStartTimer: number | null = null;
+
+function scheduleMatchStart(triggerBtn?: HTMLButtonElement): void {
+  if (pendingStartTimer !== null) return;
+  if (state.screen.kind === "lobby" && state.screen.conn === "connecting") return;
+  triggerBtn?.classList.add("launching");
+  pendingStartTimer = window.setTimeout(() => {
+    pendingStartTimer = null;
+    triggerBtn?.classList.remove("launching");
+    connectMatch();
+  }, 220);
+}
+
 function connectMatch(): void {
   if (state.screen.kind === "lobby" && state.screen.conn === "connecting") return;
   account.closeAllModals();
@@ -204,12 +217,18 @@ transport.onClose(() => {
   }
 });
 
-playBtn.addEventListener("click", connectMatch);
+playBtn.addEventListener("click", () => scheduleMatchStart(playBtn));
 nameInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && state.screen.kind === "lobby") connectMatch();
+  if (e.key === "Enter" && state.screen.kind === "lobby") scheduleMatchStart(playBtn);
 });
-replayBtn.addEventListener("click", connectMatch);
+replayBtn.addEventListener("click", () => scheduleMatchStart(replayBtn));
 goLobbyBtn.addEventListener("click", () => {
+  if (pendingStartTimer !== null) {
+    window.clearTimeout(pendingStartTimer);
+    pendingStartTimer = null;
+  }
+  playBtn.classList.remove("launching");
+  replayBtn.classList.remove("launching");
   hud.resetUiState();
   setAppScreen({ kind: "lobby", reason: "gameover", conn: "idle" });
 });

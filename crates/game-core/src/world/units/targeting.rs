@@ -1,8 +1,319 @@
 use crate::spatial::raycast_first_enemy_building;
-use crate::types::{EntityId, SquadOrder, Unit};
+use crate::types::{EntityId, PlayerId, SquadOrder, Unit};
 
 use super::super::World;
 use super::{PatrolZone, UnitStepCtx, UnitTarget};
+
+type BuildingTarget = (EntityId, usize, PlayerId, f32, f32, f32, u8);
+
+fn is_point_blocked_by_building(
+    wx: f32,
+    wy: f32,
+    u_owner: PlayerId,
+    my_r: f32,
+    ignore_bid: EntityId,
+    ctx: &UnitStepCtx<'_>,
+) -> bool {
+    let mut blocked = false;
+    ctx.b_grid
+        .for_each_in_radius_until(wx, wy, 48.0 + my_r, |bi, bx, by, _d2| {
+            let Some((bid, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
+                return true;
+            };
+            if bhp == 0
+                || b_owner == u_owner
+                || bid == ignore_bid
+                || ctx.is_protected_for(u_owner, b_owner)
+            {
+                return true;
+            }
+            let min_d = br + my_r + 4.0;
+            let dx = wx - bx;
+            let dy = wy - by;
+            if dx * dx + dy * dy < min_d * min_d {
+                blocked = true;
+                return false;
+            }
+            true
+        });
+    blocked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_building_los_or_bypass(
+    u: &Unit,
+    ctx: &UnitStepCtx<'_>,
+    los_pad: f32,
+    my_r: f32,
+    owner_is_hive: bool,
+    cand: BuildingTarget,
+) -> (BuildingTarget, Option<(f32, f32)>) {
+    let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) = raycast_first_enemy_building(
+        u.x,
+        u.y,
+        cand.3,
+        cand.4,
+        u.owner_id,
+        los_pad,
+        ctx.b_grid,
+        ctx.building_snapshot,
+        |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
+    ) else {
+        return (cand, None);
+    };
+    if h_bid == cand.0 {
+        return (cand, None);
+    }
+
+    let adx = h_bx - u.x;
+    let ady = h_by - u.y;
+    let ad = adx.hypot(ady);
+    let gdx = cand.3 - u.x;
+    let gdy = cand.4 - u.y;
+    let gd = gdx.hypot(gdy);
+    if ad > 1.0 && gd > 1.0 {
+        let ax = adx / ad;
+        let ay = ady / ad;
+        let px = -ay;
+        let py = ax;
+        let gx = gdx / gd;
+        let gy = gdy / gd;
+        let clear_pad = h_br + my_r + 14.0;
+        let mut best_side: Option<(f32, f32, f32)> = None;
+
+        for side in [1.0_f32, -1.0_f32] {
+            let wx = h_bx + gx * (h_br * 0.42) + side * px * clear_pad;
+            let wy = h_by + gy * (h_br * 0.42) + side * py * clear_pad;
+            if owner_is_hive && (wx * wx + wy * wy) >= ctx.ring1_r2 {
+                continue;
+            }
+            if (wx - u.x) * gx + (wy - u.y) * gy <= 0.0 {
+                continue;
+            }
+            if is_point_blocked_by_building(wx, wy, u.owner_id, my_r, cand.0, ctx) {
+                continue;
+            }
+            let los_after_bypass = raycast_first_enemy_building(
+                wx,
+                wy,
+                cand.3,
+                cand.4,
+                u.owner_id,
+                los_pad,
+                ctx.b_grid,
+                ctx.building_snapshot,
+                |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
+            );
+            if los_after_bypass.is_some_and(|hit| hit.0 != cand.0) {
+                continue;
+            }
+            let cost = (wx - u.x).hypot(wy - u.y) + (cand.3 - wx).hypot(cand.4 - wy);
+            if best_side.is_none_or(|(_, _, bc)| cost < bc) {
+                best_side = Some((wx, wy, cost));
+            }
+        }
+        if let Some((wx, wy, _)) = best_side {
+            return (cand, Some((wx, wy)));
+        }
+    }
+
+    // Perimeter orbit around the target's base when the desired target module is on the side/back
+    // across from HQ or front defenses, keeping HQ/side modules untouched while curving cleanly
+    // around the base contour until unobstructed LoS opens onto `cand`.
+    if let Some(&(bcx, bcy, base_r)) = ctx.base_patrol_circles.get(&cand.2) {
+        let t_dx = cand.3 - bcx;
+        let t_dy = cand.4 - bcy;
+        let t_r = t_dx.hypot(t_dy);
+        if t_r >= 18.0 {
+            let u_dx = u.x - bcx;
+            let u_dy = u.y - bcy;
+            let u_r = u_dx.hypot(u_dy);
+            if u_r > 1.0 {
+                let theta_u = u_dy.atan2(u_dx);
+                let theta_t = t_dy.atan2(t_dx);
+                let mut dtheta = (theta_t - theta_u) % std::f32::consts::TAU;
+                if dtheta > std::f32::consts::PI {
+                    dtheta -= std::f32::consts::TAU;
+                } else if dtheta < -std::f32::consts::PI {
+                    dtheta += std::f32::consts::TAU;
+                }
+                let h_dx = h_bx - bcx;
+                let h_dy = h_by - bcy;
+                let h_center_or_side = if h_dx.hypot(h_dy) < 24.0 {
+                    true
+                } else {
+                    let mut h_off = (theta_t - h_dy.atan2(h_dx)) % std::f32::consts::TAU;
+                    if h_off > std::f32::consts::PI {
+                        h_off -= std::f32::consts::TAU;
+                    } else if h_off < -std::f32::consts::PI {
+                        h_off += std::f32::consts::TAU;
+                    }
+                    h_off.abs() > 0.25
+                };
+                let min_stop_angle = if h_center_or_side { 0.16 } else { 0.28 };
+                if dtheta.abs() > min_stop_angle {
+                    let orbit_r = base_r + my_r + 18.0;
+                    let sign = if dtheta >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+                    let step = if u_r < orbit_r - 6.0 {
+                        0.22
+                    } else {
+                        dtheta.abs().min(0.45)
+                    };
+                    let mut chosen: Option<(f32, f32)> = None;
+                    for dir_sign in [sign, -sign] {
+                        if dir_sign != sign && dtheta.abs() > 2.35 {
+                            continue;
+                        }
+                        let next_theta = theta_u + dir_sign * step;
+                        let wx = bcx + orbit_r * next_theta.cos();
+                        let wy = bcy + orbit_r * next_theta.sin();
+                        if owner_is_hive && (wx * wx + wy * wy) >= ctx.ring1_r2 {
+                            continue;
+                        }
+                        if is_point_blocked_by_building(wx, wy, u.owner_id, my_r, 0, ctx) {
+                            continue;
+                        }
+                        chosen = Some((wx, wy));
+                        break;
+                    }
+                    if let Some(wp) = chosen {
+                        return (cand, Some(wp));
+                    }
+                }
+            }
+        }
+    }
+
+    let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
+    ((h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind), None)
+}
+
+/// Universal obstacle-avoidance steering for moving drones (chasing units, manual orders,
+/// garrison rallies, returning home) so drones curve smoothly around obstructing bases/modules.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn steer_around_buildings(
+    u: &Unit,
+    ctx: &UnitStepCtx<'_>,
+    my_r: f32,
+    owner_is_hive: bool,
+    min_safe_r: f32,
+    vx: f32,
+    vy: f32,
+    gx: f32,
+    gy: f32,
+) -> (f32, f32) {
+    let v_mag = vx.hypot(vy);
+    if v_mag <= 1.0 {
+        return (vx, vy);
+    }
+    let goal_dist = (gx - u.x).hypot(gy - u.y);
+    if goal_dist <= 20.0 {
+        return (vx, vy);
+    }
+    let dir_x = vx / v_mag;
+    let dir_y = vy / v_mag;
+    let look = goal_dist.min(135.0);
+    let mid_x = u.x + dir_x * (look * 0.5);
+    let mid_y = u.y + dir_y * (look * 0.5);
+
+    let mut best_proj = f32::INFINITY;
+    let mut blocker: Option<(EntityId, PlayerId, f32, f32, f32)> = None;
+    ctx.b_grid
+        .for_each_in_radius(mid_x, mid_y, look * 0.5 + 56.0, |bi, abx, aby, _| {
+            let Some((abid, b_owner, _, _, abr, bhp, _)) = ctx.building_snapshot[bi] else {
+                return;
+            };
+            if bhp == 0 || b_owner == u.owner_id || ctx.is_protected_for(u.owner_id, b_owner) {
+                return;
+            }
+            let to_ax = abx - u.x;
+            let to_ay = aby - u.y;
+            let proj = to_ax * dir_x + to_ay * dir_y;
+            if proj <= -(abr + my_r) * 0.2 || proj >= look || proj >= goal_dist - 8.0 {
+                return;
+            }
+            let lat = to_ax * (-dir_y) + to_ay * dir_x;
+            if lat.abs() < abr + my_r + 12.0 && proj < best_proj {
+                best_proj = proj;
+                blocker = Some((abid, b_owner, abx, aby, abr));
+            }
+        });
+
+    let Some((_abid, b_owner, abx, aby, abr)) = blocker else {
+        return (vx, vy);
+    };
+
+    let valid_point = |wx: f32, wy: f32| -> bool {
+        if owner_is_hive && (wx * wx + wy * wy) >= ctx.ring1_r2 {
+            return false;
+        }
+        if min_safe_r > 0.0 {
+            let sr = min_safe_r + 12.0;
+            if (wx * wx + wy * wy) < sr * sr {
+                return false;
+            }
+        }
+        !is_point_blocked_by_building(wx, wy, u.owner_id, my_r, 0, ctx)
+    };
+
+    let px = -dir_y;
+    let py = dir_x;
+    let clear_pad = abr + my_r + 14.0;
+    let mut best_wp: Option<(f32, f32, f32)> = None;
+    for side in [1.0_f32, -1.0_f32] {
+        let wx = abx + dir_x * (abr * 0.35) + side * px * clear_pad;
+        let wy = aby + dir_y * (abr * 0.35) + side * py * clear_pad;
+        if (wx - u.x) * dir_x + (wy - u.y) * dir_y <= 0.0 || !valid_point(wx, wy) {
+            continue;
+        }
+        let cost = (wx - u.x).hypot(wy - u.y) + (gx - wx).hypot(gy - wy);
+        if best_wp.is_none_or(|(_, _, bc)| cost < bc) {
+            best_wp = Some((wx, wy, cost));
+        }
+    }
+
+    if best_wp.is_none() {
+        if let Some(&(bcx, bcy, base_r)) = ctx.base_patrol_circles.get(&b_owner) {
+            let u_dx = u.x - bcx;
+            let u_dy = u.y - bcy;
+            let u_r = u_dx.hypot(u_dy);
+            if u_r > 1.0 {
+                let theta_u = u_dy.atan2(u_dx);
+                let theta_g = (gy - bcy).atan2(gx - bcx);
+                let mut dtheta = (theta_g - theta_u) % std::f32::consts::TAU;
+                if dtheta > std::f32::consts::PI {
+                    dtheta -= std::f32::consts::TAU;
+                } else if dtheta < -std::f32::consts::PI {
+                    dtheta += std::f32::consts::TAU;
+                }
+                let orbit_r = base_r + my_r + 18.0;
+                let sign = if dtheta >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+                let step = if u_r < orbit_r - 6.0 {
+                    0.22
+                } else {
+                    dtheta.abs().max(0.25).min(0.45)
+                };
+                for dir_sign in [sign, -sign] {
+                    let nt = theta_u + dir_sign * step;
+                    let wx = bcx + orbit_r * nt.cos();
+                    let wy = bcy + orbit_r * nt.sin();
+                    if valid_point(wx, wy) {
+                        best_wp = Some((wx, wy, 0.0));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((wx, wy, _)) = best_wp {
+        let d = (wx - u.x).hypot(wy - u.y);
+        if d > 0.001 {
+            return ((wx - u.x) / d * v_mag, (wy - u.y) / d * v_mag);
+        }
+    }
+    (vx, vy)
+}
 
 impl World {
     #[allow(clippy::too_many_arguments)]
@@ -84,6 +395,7 @@ impl World {
                         return UnitTarget {
                             unit: def_unit,
                             building: None,
+                            bypass: None,
                             hold_course: false,
                         };
                     }
@@ -92,6 +404,7 @@ impl World {
                 return UnitTarget {
                     unit: None,
                     building: None,
+                    bypass: None,
                     hold_course,
                 };
             }
@@ -140,25 +453,9 @@ impl World {
                         }
                     });
             }
-            if let Some((bid, bi, b_owner, bx, by, br, bkind)) = chosen_gen {
-                // Enforce physical LoS so Hive drones never shoot through outer buildings to snipe inner connecting modules
-                let resolved = if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) =
-                    raycast_first_enemy_building(
-                        u.x,
-                        u.y,
-                        bx,
-                        by,
-                        u.owner_id,
-                        los_pad,
-                        ctx.b_grid,
-                        ctx.building_snapshot,
-                        |_b_owner| true,
-                    ) {
-                    let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
-                    (h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind)
-                } else {
-                    (bid, bi, b_owner, bx, by, br, bkind)
-                };
+            if let Some(cand) = chosen_gen {
+                let (resolved, bypass) =
+                    resolve_building_los_or_bypass(u, ctx, los_pad, my_r, true, cand);
                 if (resolved.3 * resolved.3 + resolved.4 * resolved.4) < ctx.ring1_r2 {
                     u.target_id = resolved.0;
                     u.target_idx = resolved.1;
@@ -166,6 +463,7 @@ impl World {
                     return UnitTarget {
                         unit: None,
                         building: Some(resolved),
+                        bypass,
                         hold_course: false,
                     };
                 }
@@ -174,6 +472,7 @@ impl World {
             return UnitTarget {
                 unit: None,
                 building: None,
+                bypass: None,
                 hold_course,
             };
         }
@@ -190,33 +489,23 @@ impl World {
                     .find(|b| b.0 == ro.focus_building_id && b.5 > 0 && b.1 != u.owner_id)
                 {
                     if !ctx.is_protected_for(u.owner_id, f_owner) {
-                        let resolved = if let Some((bid, bi, bx, by, br, bkind)) =
-                            raycast_first_enemy_building(
-                                u.x,
-                                u.y,
-                                fx,
-                                fy,
-                                u.owner_id,
-                                los_pad,
-                                ctx.b_grid,
-                                ctx.building_snapshot,
-                                |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
-                            ) {
-                            let h_owner = ctx.building_snapshot[bi].map(|s| s.1).unwrap_or(0);
-                            Some((bid, bi, h_owner, bx, by, br, bkind))
-                        } else {
-                            ctx.building_snapshot
-                                .iter()
-                                .position(|s| s.is_some_and(|x| x.0 == fb_id))
-                                .map(|bi| (fb_id, bi, f_owner, fx, fy, f_br, f_kind))
-                        };
-                        if let Some((bid, bi, b_owner, bx, by, br, bkind)) = resolved {
-                            u.target_id = bid;
-                            u.target_idx = bi;
+                        if let Some(cand) = ctx
+                            .building_snapshot
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(bi, s)| s.map(|b| (bi, b)))
+                            .find(|(_, b)| b.0 == fb_id)
+                            .map(|(bi, _)| (fb_id, bi, f_owner, fx, fy, f_br, f_kind))
+                        {
+                            let (resolved, bypass) =
+                                resolve_building_los_or_bypass(u, ctx, los_pad, my_r, false, cand);
+                            u.target_id = resolved.0;
+                            u.target_idx = resolved.1;
                             u.target_is_building = true;
                             return UnitTarget {
                                 unit: None,
-                                building: Some((bid, bi, b_owner, bx, by, br, bkind)),
+                                building: Some(resolved),
+                                bypass,
                                 hold_course: false,
                             };
                         }
@@ -226,6 +515,7 @@ impl World {
                     return UnitTarget {
                         unit: None,
                         building: None,
+                        bypass: None,
                         hold_course: true,
                     };
                 }
@@ -267,6 +557,7 @@ impl World {
                                 return UnitTarget {
                                     unit: Some((other_id, u.target_idx, ox, oy)),
                                     building: None,
+                                    bypass: None,
                                     hold_course: false,
                                 };
                             }
@@ -305,58 +596,46 @@ impl World {
                         let lim = chase_r + br;
                         let valid = !hold_course && (dx * dx + dy * dy <= lim * lim);
                         if valid {
-                            if !should_rescan {
-                                // Enforce physical LoS even on cached building target
-                                if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) =
-                                    raycast_first_enemy_building(
-                                        u.x,
-                                        u.y,
-                                        bx,
-                                        by,
+                            let (resolved, bypass) = resolve_building_los_or_bypass(
+                                u,
+                                ctx,
+                                los_pad,
+                                my_r,
+                                false,
+                                (bid, u.target_idx, b_owner, bx, by, br, bkind),
+                            );
+                            if bypass.is_some() || !should_rescan {
+                                if patrol_zone.is_none_or(|pz| {
+                                    ctx.is_patrol_cached_building_valid(
+                                        resolved.1,
                                         u.owner_id,
-                                        los_pad,
-                                        ctx.b_grid,
-                                        ctx.building_snapshot,
-                                        |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
+                                        resolved.2,
+                                        resolved.3,
+                                        resolved.4,
+                                        resolved.5,
+                                        pz,
                                     )
-                                {
-                                    let h_owner =
-                                        ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
-                                    if patrol_zone.is_none_or(|pz| {
-                                        ctx.is_patrol_cached_building_valid(
-                                            h_bi, u.owner_id, h_owner, h_bx, h_by, h_br, pz,
-                                        )
-                                    }) {
-                                        u.target_id = h_bid;
-                                        u.target_idx = h_bi;
-                                        u.target_is_building = true;
-                                        return UnitTarget {
-                                            unit: None,
-                                            building: Some((
-                                                h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind,
-                                            )),
-                                            hold_course: if at_manual_target {
-                                                false
-                                            } else {
-                                                hold_course
-                                            },
-                                        };
-                                    }
-                                    u.target_id = 0;
+                                }) {
+                                    u.target_id = resolved.0;
+                                    u.target_idx = resolved.1;
+                                    u.target_is_building = true;
                                     return UnitTarget {
                                         unit: None,
-                                        building: None,
-                                        hold_course,
+                                        building: Some(resolved),
+                                        bypass,
+                                        hold_course: if at_manual_target {
+                                            false
+                                        } else {
+                                            hold_course
+                                        },
                                     };
                                 }
+                                u.target_id = 0;
                                 return UnitTarget {
                                     unit: None,
-                                    building: Some((bid, u.target_idx, b_owner, bx, by, br, bkind)),
-                                    hold_course: if at_manual_target {
-                                        false
-                                    } else {
-                                        hold_course
-                                    },
+                                    building: None,
+                                    bypass: None,
+                                    hold_course,
                                 };
                             }
                         } else {
@@ -375,6 +654,7 @@ impl World {
             return UnitTarget {
                 unit: None,
                 building: None,
+                bypass: None,
                 hold_course,
             };
         }
@@ -656,31 +936,20 @@ impl World {
             }
         }
 
-        // Physical LoS enforcement: if chosen building target is shielded by another live enemy module,
-        // redirect attack to the closest blocking enemy module on the ray.
-        if let Some((bid, _, _, bx, by, _, _)) = target_building {
+        // Physical LoS enforcement: bypass around single obstructing neighbor if an open flank
+        // gives unobstructed view of target_building; otherwise chew through the blocker directly.
+        let mut bypass = None;
+        if let Some(cand) = target_building {
             let los_pad = if is_ranged { 4.0 } else { my_r * 0.5 + 3.0 };
-            if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) = raycast_first_enemy_building(
-                u.x,
-                u.y,
-                bx,
-                by,
-                u.owner_id,
-                los_pad,
-                ctx.b_grid,
-                ctx.building_snapshot,
-                |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
-            ) {
-                if h_bid != bid {
-                    let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
-                    target_building = Some((h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind));
-                }
-            }
+            let (resolved, bp) = resolve_building_los_or_bypass(u, ctx, los_pad, my_r, false, cand);
+            target_building = Some(resolved);
+            bypass = bp;
         }
 
         UnitTarget {
             unit: target_unit,
             building: target_building,
+            bypass,
             hold_course,
         }
     }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::telemetry::DST_BUILDING_OFFSET;
-use crate::types::{PlayerId, Projectile, Unit};
+use crate::types::{EntityId, PlayerId, Projectile, Unit};
 
 use super::super::World;
 use super::{UnitSnap, UnitStepCtx, UnitTarget};
@@ -77,6 +77,15 @@ impl World {
                     u.attack_cooldown_left = unit_cd;
                 }
             } else if !target.hold_course && d2 > 0.000001 {
+                let dist = d2.sqrt();
+                vx = (dx / dist) * speed;
+                vy = (dy / dist) * speed;
+            }
+        } else if let Some((wx, wy)) = target.bypass {
+            let dx = wx - u.x;
+            let dy = wy - u.y;
+            let d2 = dx * dx + dy * dy;
+            if d2 > 0.000001 {
                 let dist = d2.sqrt();
                 vx = (dx / dist) * speed;
                 vy = (dy / dist) * speed;
@@ -162,6 +171,8 @@ impl World {
         max_b_coll_r: f32,
         coll_bounce_building: f32,
         strict_manual: bool,
+        target_bid: EntityId,
+        is_bypassing: bool,
     ) {
         let ux0 = u.x;
         let uy0 = u.y;
@@ -217,7 +228,7 @@ impl World {
             let mut pushed = false;
             ctx.b_grid
                 .for_each_in_radius(ux1, uy1, max_b_coll_r, |bi, bx, by, _d2| {
-                    let Some((_, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
+                    let Some((bid, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
                         return;
                     };
                     if bhp == 0 || b_owner == u.owner_id {
@@ -239,7 +250,8 @@ impl World {
                         pushed = true;
 
                         let radial_kb = u.knockback_vx * nx + u.knockback_vy * ny;
-                        if !strict_manual {
+                        let is_target_b = !is_bypassing && target_bid != 0 && bid == target_bid;
+                        if !strict_manual && is_target_b {
                             let bounce = coll_bounce_building;
                             if radial_kb < bounce {
                                 let add = bounce - radial_kb;

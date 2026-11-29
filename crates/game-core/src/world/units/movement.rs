@@ -5,6 +5,7 @@ use crate::types::{PlayerId, Projectile, SquadOrder};
 
 use super::super::hex::polar_move_dir;
 use super::super::World;
+use super::targeting::steer_around_buildings;
 use super::{formation_offset, UnitStepCtx};
 
 const PATROL_CLOSE_MARGIN: f32 = 45.0;
@@ -494,18 +495,18 @@ impl World {
         let mut squad_counters: HashMap<(PlayerId, u8), u16> = HashMap::new();
         let elapsed_sec = self.elapsed_sec;
 
-        // Precompute dynamic enclosing circle (center + radius) for each base with garrison drones,
-        // so expanding the base with HQ upgrades or Nodes expands and re-centers the patrol orbit.
-        let mut garrison_owners: Vec<PlayerId> = Vec::new();
+        // Precompute dynamic enclosing circle `(cx, cy, radius)` for every live base
+        // (used both for garrison patrol orbits and target-bypass perimeter steering).
+        let mut garrison_owners: HashSet<PlayerId> = HashSet::new();
         for u in &self.units {
-            if u.hp > 0 && u.owner_id != 0 && u.squad == 0 && !garrison_owners.contains(&u.owner_id)
-            {
-                garrison_owners.push(u.owner_id);
+            if u.hp > 0 && u.owner_id != 0 && u.squad == 0 {
+                garrison_owners.insert(u.owner_id);
             }
         }
+        let zone_pids: Vec<PlayerId> = self.zones.keys().copied().collect();
         let mut base_patrol_circles: HashMap<PlayerId, (f32, f32, f32)> =
-            HashMap::with_capacity(garrison_owners.len());
-        for pid in garrison_owners {
+            HashMap::with_capacity(zone_pids.len());
+        for pid in zone_pids {
             if let Some(circle) = self.base_bounding_circle(pid) {
                 base_patrol_circles.insert(pid, circle);
             }
@@ -570,6 +571,9 @@ impl World {
         let mut hostile_turret_senders: HashSet<(PlayerId, PlayerId)> = HashSet::new();
         let ring1_r2 = ring1_r * ring1_r;
         for (&def_pid, &(pcx, pcy, p_base_r)) in &base_patrol_circles {
+            if !garrison_owners.contains(&def_pid) {
+                continue;
+            }
             let def_is_hive = self.players.get(&def_pid).is_some_and(|p| p.is_hive);
             let close_margin = if def_is_hive { 120.0 } else { PATROL_CLOSE_MARGIN };
             let inner_r2 = (p_base_r + close_margin).powi(2);
@@ -884,6 +888,7 @@ impl World {
                     super::UnitTarget {
                         unit: None,
                         building: None,
+                        bypass: None,
                         hold_course: false,
                     }
                 } else if en_route_manual {
@@ -891,6 +896,7 @@ impl World {
                     super::UnitTarget {
                         unit: None,
                         building: None,
+                        bypass: None,
                         hold_course: true,
                     }
                 } else {
@@ -943,6 +949,12 @@ impl World {
                     0.0
                 };
 
+                let mut move_goal: Option<(f32, f32)> = if target.building.is_none() {
+                    target.unit.map(|(_, _, ox, oy)| (ox, oy))
+                } else {
+                    None
+                };
+
                 if target.hold_course {
                     if let Some(order) = squad_order {
                         let d2 = dist_to_order_sq.unwrap_or(0.0);
@@ -959,6 +971,7 @@ impl World {
                             );
                             vx = dir_x * speed * slow;
                             vy = dir_y * speed * slow;
+                            move_goal = Some((order.target_x, order.target_y));
                         }
                     }
                 } else if target.unit.is_none() && target.building.is_none() && u.owner_id != 0 {
@@ -976,6 +989,7 @@ impl World {
                             );
                             vx = dir_x * speed * slow;
                             vy = dir_y * speed * slow;
+                            move_goal = Some((order.target_x, order.target_y));
                         }
                     } else if let Some(z) = zones.get(&u.owner_id) {
                         let charging_tp = u.squad == 0
@@ -994,11 +1008,13 @@ impl World {
                                         polar_move_dir(u.x, u.y, pcx, pcy, min_safe_r);
                                     vx = dir_x * speed;
                                     vy = dir_y * speed;
+                                    move_goal = Some((pcx, pcy));
                                 } else if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
                                     let (dir_x, dir_y) =
                                         polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
                                     vx = dir_x * speed;
                                     vy = dir_y * speed;
+                                    move_goal = Some((ax, ay));
                                 } else {
                                     let total =
                                         garrison_counts.get(&u.owner_id).copied().unwrap_or(1).max(1);
@@ -1107,6 +1123,22 @@ impl World {
                     }
                 }
 
+                if let Some((gx, gy)) = move_goal {
+                    if u.owner_id != 0 && (vx * vx + vy * vy) > 1.0 {
+                        (vx, vy) = steer_around_buildings(
+                            u,
+                            &ctx,
+                            my_r,
+                            owner_is_hive,
+                            min_safe_r,
+                            vx,
+                            vy,
+                            gx,
+                            gy,
+                        );
+                    }
+                }
+
                 let kb_len2 =
                     u.knockback_vx * u.knockback_vx + u.knockback_vy * u.knockback_vy;
                 if kb_len2 > 360.0 * 360.0 {
@@ -1129,6 +1161,8 @@ impl World {
                     max_b_coll_r,
                     unit_stats.coll_bounce_building,
                     strict_manual,
+                    target.building.map(|b| b.0).unwrap_or(0),
+                    target.bypass.is_some(),
                 );
 
                 // Physical circular shield barrier: enemy non-Hive drones bump & bounce off protected bases
