@@ -145,7 +145,7 @@ export class CanvasRenderer {
     drawCoreAndRings(ctx, state);
     drawZones(ctx, state, zonePositions, visionCircles, now);
     drawOwnHexGrid(ctx, state, zonePositions);
-    drawOverlays(ctx, state, zonePositions, visionCircles);
+    drawOverlays(ctx, state, zonePositions, visionCircles, alpha);
     drawBuildings(ctx, state, zonePositions, now, visionCircles);
     drawEssenceOrbs(ctx, state, alpha, visionCircles, now);
     drawUnits(ctx, state, alpha, visionCircles, this.unitAngles, now);

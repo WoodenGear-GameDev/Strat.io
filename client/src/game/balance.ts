@@ -20,6 +20,7 @@ export interface BuildingLevelConfig {
 export interface BuildingEffectsConfig {
   node_hex_radius?: number;
   node_cost_mult?: number;
+  engine_cost_mult?: number;
 }
 
 export interface BuildingConfig {
@@ -88,6 +89,7 @@ export interface PveBalanceConfig {
   hive_count: number;
   hive_hq_level: number;
   hive_target_nodes: number;
+  hive_target_turrets?: number;
   hive_target_barracks: number;
   hive_target_generators: number;
   hive_energy_cap: number;
@@ -96,6 +98,7 @@ export interface PveBalanceConfig {
   hive_aggro_range: number;
   hive_intruder_aggro_range?: number;
   hive_wave_size: number;
+  hive_greedy_lv1_gen_limit?: number;
   hive_hq_trophy_reward: number;
   hive_hq_energy_reward: number;
   attractor_max_active: number;
@@ -151,8 +154,15 @@ export function getNodeHexRadius(balance: BalanceConfig): number {
 export function getNodeTrophyCost(balance: BalanceConfig, existingNodes: number): number {
   const cfg = getBuildingConfigByKind(balance, 5) ?? DEFAULT_BALANCE.buildings.beacon;
   const base = cfg.levels[0]?.trophy_cost ?? 0;
-  const mult = cfg.effects?.node_cost_mult ?? 1.75;
+  const mult = cfg.effects?.node_cost_mult ?? 1.45;
   return Math.round(base * Math.pow(mult, existingNodes));
+}
+
+export function getEngineTrophyCost(balance: BalanceConfig, existingEngines: number): number {
+  const cfg = getBuildingConfigByKind(balance, 6) ?? DEFAULT_BALANCE.buildings.engine;
+  const base = cfg.levels[0]?.trophy_cost ?? 0;
+  const mult = cfg.effects?.engine_cost_mult ?? 1.45;
+  return Math.round(base * Math.pow(mult, existingEngines));
 }
 
 export async function loadBalanceConfig(): Promise<BalanceConfig> {

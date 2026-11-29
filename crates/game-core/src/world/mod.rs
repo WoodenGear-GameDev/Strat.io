@@ -67,6 +67,7 @@ pub struct World {
     pub(super) attractor_activated_at: HashMap<EntityId, f32>,
     pub(super) attractor_damage: HashMap<EntityId, HashMap<PlayerId, u32>>,
     pub sim_fair_respawn: bool,
+    pub(super) initial_bots_seeded: bool,
     pub metrics_enabled: bool,
     pub metrics: crate::metrics::SimMetrics,
 }
@@ -124,6 +125,7 @@ impl World {
             attractor_activated_at: HashMap::new(),
             attractor_damage: HashMap::new(),
             sim_fair_respawn: false,
+            initial_bots_seeded: false,
             metrics_enabled: false,
             metrics: crate::metrics::SimMetrics::default(),
         }
@@ -525,8 +527,8 @@ mod iter13_tests {
         w.zones.get_mut(&victim).unwrap().y = 0.0;
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
 
-        // 1. Drone kill in R3 by drone (0.10) vs turret (0.08): Titan cost=85 -> drops 10 vs 8 Essence
-        for (src, expected) in [(0_u8, 10.0_f32), (SRC_TURRET_3, 8.0_f32)] {
+        // 1. Drone kill in R3 drops 0 Essence (Essence only comes from buildings, HQs, Beacons, Hive HQs)
+        for src in [0_u8, SRC_TURRET_3] {
             w.players.get_mut(&killer).unwrap().trophies = 0.0;
             w.essence_orbs.clear();
             let uid = w.alloc_entity_id();
@@ -554,9 +556,8 @@ mod iter13_tests {
                 is_reinforce: false,
             });
             let _ = w.step_cleanup();
-            assert_eq!(w.players[&killer].trophies, 0.0, "Essence must drop on ground, not direct");
-            let dropped: f32 = w.essence_orbs.iter().map(|o| o.amount).sum();
-            assert_eq!(dropped, expected);
+            assert_eq!(w.players[&killer].trophies, 0.0);
+            assert!(w.essence_orbs.is_empty(), "drone kills must drop 0 Essence");
         }
 
         // 2. Factory Lv3 (invested_cost = 750) in R3 -> drops round(750 * 0.04 * 1.2) = 36
@@ -1376,5 +1377,151 @@ mod iter13_tests {
         }
         assert!(w.essence_orbs.is_empty(), "drone should magnet-collect nearby orb");
         assert_eq!(w.players[&p].trophies, 205.0);
+    }
+
+    #[test]
+    fn node_and_engine_exponential_pricing_hive_punishment_and_bot_respawn() {
+        let mut w = test_world();
+
+        // 1. Node & Engine exponential pricing (higher base, smoother 1.45x curve)
+        assert_eq!(w.node_trophy_cost(0), 240.0);
+        assert_eq!(w.node_trophy_cost(1), 348.0);
+        assert_eq!(w.node_trophy_cost(2), 505.0);
+        assert_eq!(w.engine_trophy_cost(0), 55.0);
+        assert_eq!(w.engine_trophy_cost(1), 80.0);
+        assert_eq!(w.engine_trophy_cost(2), 116.0);
+
+        // Verify building 2 engines charges 55 then 80 Essence
+        let p = w.add_player("Engineer".into(), None, 0, 0);
+        w.players.get_mut(&p).unwrap().energy = 2000.0;
+        w.players.get_mut(&p).unwrap().trophies = 200.0;
+        let (e1x, e1y) = super::hex_to_rel(1, 0);
+        let (e2x, e2y) = super::hex_to_rel(-1, 0);
+        assert_eq!(
+            w.apply_command(p, ClientMessage::Build { building_kind: 6, rel_x: e1x, rel_y: e1y }),
+            None
+        );
+        assert_eq!(w.players[&p].trophies, 145.0);
+        assert_eq!(
+            w.apply_command(p, ClientMessage::Build { building_kind: 6, rel_x: e2x, rel_y: e2y }),
+            None
+        );
+        assert_eq!(w.players[&p].trophies, 65.0);
+
+        // 2. Fortified Hive + immediate punitive dispatch when Lv1 player builds > 3 generators
+        w.config.pve.hive_count = 1;
+        w.hive_respawn_accum = 0.0;
+        let _ = w.step(0.05);
+        let hive_id = w
+            .players
+            .values()
+            .find(|pl| pl.is_hive)
+            .expect("hive spawned")
+            .id;
+        let hive_turrets = w
+            .buildings
+            .iter()
+            .filter(|b| b.owner_id == hive_id && b.kind == 2 && b.hp > 0)
+            .count();
+        let hive_barracks = w
+            .buildings
+            .iter()
+            .filter(|b| b.owner_id == hive_id && b.kind == 3 && b.hp > 0)
+            .count();
+        assert!(hive_turrets >= 3, "Hive must have defensive turrets, got {hive_turrets}");
+        assert!(hive_barracks >= 3, "Hive must have 3+ barracks, got {hive_barracks}");
+
+        // Give Hive garrison drones so it can immediately punish a greedy Lv1 player
+        let hz = w.zones[&hive_id].clone();
+        for _ in 0..4 {
+            let uid = w.alloc_entity_id();
+            w.units.push(Unit {
+                id: uid,
+                owner_id: hive_id,
+                kind: 0,
+                squad: 0,
+                x: hz.x + 120.0,
+                y: hz.y,
+                vx: 0.0,
+                vy: 0.0,
+                hp: 125,
+                max_hp: 125,
+                attack_cooldown_left: 0.0,
+                last_hit_by: None,
+                last_hit_src: SRC_UNKNOWN,
+                regen_accum: 0.0,
+                home_id: 0,
+                knockback_vx: 0.0,
+                knockback_vy: 0.0,
+                target_id: 0,
+                target_idx: 0,
+                target_is_building: false,
+                is_reinforce: false,
+            });
+        }
+
+        // Greedy Lv1 player far away builds 4 generators -> Hive immediately dispatches punitive squad
+        let greedy = w.add_player("GreedyLv1".into(), None, 0, 0);
+        w.zones.get_mut(&greedy).unwrap().x = -1200.0;
+        w.zones.get_mut(&greedy).unwrap().y = 900.0;
+        w.players.get_mut(&greedy).unwrap().energy = 500.0;
+        let _ = w.ensure_base_grid(greedy);
+        let rh_pts: Vec<(f32, f32)> = w.base_grid_cache[&greedy]
+            .free_rhombuses
+            .iter()
+            .take(4)
+            .map(|r| r.1)
+            .collect();
+        for (rx, ry) in rh_pts {
+            assert_eq!(
+                w.apply_command(greedy, ClientMessage::Build { building_kind: 1, rel_x: rx, rel_y: ry }),
+                None
+            );
+        }
+        let _ = w.step(0.05);
+        assert!(
+            !w.players[&hive_id].squads.is_empty(),
+            "Hive must immediately dispatch a punitive squad against Lv1 player with >3 generators"
+        );
+
+        // 3. Online bot startup seeding across rings (pre-upgraded) vs Ring 1 Lv1 respawn on death
+        let mut wb = test_world();
+        wb.config.world.bot_count = 15;
+        wb.sim_fair_respawn = false;
+        let _ = wb.step(0.05);
+        let r3_bot = wb
+            .players
+            .values()
+            .find(|pl| pl.is_bot && pl.hq_level == 3)
+            .expect("startup should seed Ring 3 Lv3 bots")
+            .id;
+        let r3_buildings = wb
+            .buildings
+            .iter()
+            .filter(|b| b.owner_id == r3_bot && b.hp > 0)
+            .count();
+        assert!(
+            r3_buildings >= 8,
+            "Startup Ring 3 bot should have pre-built upgraded base, got {r3_buildings} buildings"
+        );
+
+        // Kill the Ring 3 bot -> replacement must respawn at HQ Lv1 in Ring 1 (center of map)
+        let before_ids: std::collections::HashSet<u32> = wb.players.keys().copied().collect();
+        wb.remove_player(r3_bot);
+        let _ = wb.step(0.05);
+        let new_bot_id = *wb
+            .players
+            .keys()
+            .find(|id| !before_ids.contains(id))
+            .expect("dead bot should respawn");
+        let new_bot = &wb.players[&new_bot_id];
+        let new_z = &wb.zones[&new_bot_id];
+        assert_eq!(new_bot.hq_level, 1, "Respawned bot must start at HQ Lv1");
+        assert_eq!(new_bot.trophies, 0.0, "Respawned bot must start with 0 Essence");
+        assert_eq!(
+            wb.ring_for_radius(new_z.x.hypot(new_z.y)),
+            1,
+            "Respawned bot must spawn in Ring 1 center"
+        );
     }
 }

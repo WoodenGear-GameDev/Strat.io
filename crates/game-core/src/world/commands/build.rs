@@ -42,16 +42,20 @@ impl World {
             }
         }
 
-        let existing_beacons = if building_kind == 5 {
-            self.buildings
+        let trophy_cost = if building_kind == 5 {
+            let existing_nodes = self
+                .buildings
                 .iter()
                 .filter(|b| b.owner_id == player_id && b.kind == 5 && b.hp > 0)
-                .count() as i32
-        } else {
-            0
-        };
-        let trophy_cost = if building_kind == 5 {
-            self.node_trophy_cost(existing_beacons)
+                .count() as i32;
+            self.node_trophy_cost(existing_nodes)
+        } else if building_kind == 6 {
+            let existing_engines = self
+                .buildings
+                .iter()
+                .filter(|b| b.owner_id == player_id && b.kind == 6 && b.hp > 0)
+                .count() as i32;
+            self.engine_trophy_cost(existing_engines)
         } else {
             lvl0.trophy_cost
         };

@@ -105,7 +105,10 @@ impl World {
                             impact_x = u.x;
                             impact_y = u.y;
                             if u.owner_id != p.owner_id && u.hp > 0 {
-                                let protected = u.owner_id != 0
+                                let attacker_is_hive =
+                                    players.get(&p.owner_id).is_some_and(|pl| pl.is_hive);
+                                let protected = !attacker_is_hive
+                                    && u.owner_id != 0
                                     && players
                                         .get(&u.owner_id)
                                         .is_some_and(|pl| pl.spawn_protection_left > 0.0);
@@ -151,9 +154,12 @@ impl World {
                             }
                             let b = &mut buildings[bi];
                             if b.owner_id != p.owner_id && b.hp > 0 {
-                                let protected = players
-                                    .get(&b.owner_id)
-                                    .is_some_and(|pl| pl.spawn_protection_left > 0.0);
+                                let attacker_is_hive =
+                                    players.get(&p.owner_id).is_some_and(|pl| pl.is_hive);
+                                let protected = !attacker_is_hive
+                                    && players
+                                        .get(&b.owner_id)
+                                        .is_some_and(|pl| pl.spawn_protection_left > 0.0);
                                 if !protected {
                                     let is_turret_shot = (20..=22).contains(&p.src_tag);
                                     let dmg_amt = if is_turret_shot {
@@ -223,7 +229,10 @@ impl World {
                             if u.owner_id == p.owner_id || u.hp == 0 {
                                 return;
                             }
-                            if u.owner_id != 0
+                            let attacker_is_hive =
+                                players.get(&p.owner_id).is_some_and(|pl| pl.is_hive);
+                            if !attacker_is_hive
+                                && u.owner_id != 0
                                 && players
                                     .get(&u.owner_id)
                                     .is_some_and(|pl| pl.spawn_protection_left > 0.0)

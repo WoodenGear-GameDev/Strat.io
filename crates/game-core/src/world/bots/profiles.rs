@@ -1,5 +1,8 @@
 use crate::metrics::{BotProfileId, NUM_BOT_PROFILES};
+use crate::telemetry::SRC_UNKNOWN;
+use crate::types::{Building, PlayerId};
 
+use super::super::hex::hex_to_rel;
 use super::super::World;
 
 #[derive(Debug, Clone, Copy)]
@@ -269,58 +272,199 @@ impl World {
             .map(|p| (p.bot_tier, p.bot_archetype))
             .collect();
 
-        if self.sim_fair_respawn {
-            // Headless simulation: all bots spawn/respawn fairly at HQ Lv1 in Ring 1 (r <= 1350 px)
-            // with balanced representation across all 7 BotProfiles.
-            let mut counts = [0_usize; NUM_BOT_PROFILES];
-            for &(_, arch) in &cur_bots {
-                counts[usize::from(arch).min(NUM_BOT_PROFILES - 1)] += 1;
-            }
-            let missing = target_bot_count.saturating_sub(cur_bots.len());
-            for _ in 0..missing {
-                let mut best_arch = 0_usize;
-                let mut best_cnt = usize::MAX;
-                for (a, &c) in counts.iter().enumerate() {
-                    if c < best_cnt {
-                        best_cnt = c;
-                        best_arch = a;
-                    }
-                }
-                counts[best_arch] += 1;
-                let pid_hint = self.next_player_id;
-                let prof = BotProfileId::from_u8(best_arch as u8);
-                self.add_player_internal(
-                    format!("{}-{pid_hint}", prof.short_ru()),
+        // One-time startup seeding in online mode: place bots across Rings 1/2/3 already upgraded for their ring.
+        // Any subsequent respawns after a bot dies happen fairly in Ring 1 at HQ Lv1 (same as regular players).
+        if !self.sim_fair_respawn && !self.initial_bots_seeded {
+            self.initial_bots_seeded = true;
+            let mut spawned = cur_bots.len();
+            let mut idx = 0_usize;
+            while spawned < target_bot_count {
+                let (tier, arch) = ONLINE_ROSTER[idx % ONLINE_ROSTER.len()];
+                idx += 1;
+                let num = self.next_player_id;
+                let prof = BotProfileId::from_u8(arch);
+                let pid = self.add_player_internal(
+                    format!("{}-{num}", prof.short_ru()),
                     None,
                     0,
-                    1,
-                    best_arch as u8,
+                    tier,
+                    arch,
                 );
-                if self.metrics_enabled {
-                    self.metrics.profile_spawns[best_arch] += 1;
+                if tier >= 2 {
+                    self.seed_initial_tiered_bot_base(pid, tier);
                 }
+                if self.metrics_enabled {
+                    self.metrics.profile_spawns[usize::from(arch).min(NUM_BOT_PROFILES - 1)] += 1;
+                }
+                spawned += 1;
             }
             return;
         }
 
-        // Online mode: keep initial Ring 1/2/3 seeding so arena is lively on startup
-        if cur_bots.len() < target_bot_count {
-            let mut counts_by_slot: Vec<(u8, u8)> = cur_bots;
-            let mut idx = 0_usize;
-            while counts_by_slot.len() < target_bot_count {
-                let (tier, arch) = ONLINE_ROSTER[idx % ONLINE_ROSTER.len()];
-                idx += 1;
-                let already = counts_by_slot
-                    .iter()
-                    .filter(|&&(t, a)| t == tier && a == arch)
-                    .count();
-                if already == 0 || idx >= ONLINE_ROSTER.len() {
-                    let num = self.next_player_id;
-                    let prof = BotProfileId::from_u8(arch);
-                    self.add_player_internal(format!("{}-{num}", prof.short_ru()), None, 0, tier, arch);
-                    counts_by_slot.push((tier, arch));
+        // All respawns (and fair-sim spawns): spawn in center Ring 1 at HQ Lv1 on equal terms with players.
+        let missing = target_bot_count.saturating_sub(cur_bots.len());
+        if missing == 0 {
+            return;
+        }
+        let mut counts = [0_usize; NUM_BOT_PROFILES];
+        for &(_, arch) in &cur_bots {
+            counts[usize::from(arch).min(NUM_BOT_PROFILES - 1)] += 1;
+        }
+        for _ in 0..missing {
+            let mut best_arch = 0_usize;
+            let mut best_cnt = usize::MAX;
+            for (a, &c) in counts.iter().enumerate() {
+                if c < best_cnt {
+                    best_cnt = c;
+                    best_arch = a;
                 }
             }
+            counts[best_arch] += 1;
+            let pid_hint = self.next_player_id;
+            let prof = BotProfileId::from_u8(best_arch as u8);
+            self.add_player_internal(
+                format!("{}-{pid_hint}", prof.short_ru()),
+                None,
+                0,
+                1,
+                best_arch as u8,
+            );
+            if self.metrics_enabled {
+                self.metrics.profile_spawns[best_arch] += 1;
+            }
         }
+    }
+
+    /// Pre-builds an appropriate base for initial Ring 2 / Ring 3 startup bots so they are immediately viable.
+    fn seed_initial_tiered_bot_base(&mut self, pid: PlayerId, tier: u8) {
+        let lvl = tier.clamp(2, 3);
+        let (gens, barracks, turrets, engines, start_energy) = if lvl >= 3 {
+            (6_usize, 2_usize, 3_usize, 1_usize, 420.0_f32)
+        } else {
+            (4_usize, 1_usize, 2_usize, 0_usize, 260.0_f32)
+        };
+
+        // Turrets on outer perimeter
+        for _ in 0..turrets {
+            self.seed_bot_module(pid, 2, lvl, 0, true);
+        }
+        // Engines in inner protected ring
+        for _ in 0..engines {
+            self.seed_bot_module(pid, 6, (lvl - 1).max(1), 0, false);
+        }
+        // Barracks (mix Raiders & Archers at Lv2+)
+        for i in 0..barracks {
+            let meta = if lvl >= 2 && i % 2 == 1 { 1_u8 << 2 } else { 0_u8 };
+            self.seed_bot_module(pid, 3, lvl, meta, false);
+        }
+        // Generators packed in inner rhombuses
+        for _ in 0..gens {
+            self.seed_bot_module(pid, 1, lvl, 0, false);
+        }
+
+        if let Some(p) = self.players.get_mut(&pid) {
+            p.energy = p.energy.max(start_energy);
+        }
+        self.recompute_unit_cap(pid);
+    }
+
+    fn seed_bot_module(
+        &mut self,
+        pid: PlayerId,
+        kind: u8,
+        level: u8,
+        meta: u8,
+        prefer_outer: bool,
+    ) {
+        let _ = self.ensure_base_grid(pid);
+        let pos = if kind == 1 {
+            self.base_grid_cache.get(&pid).and_then(|c| {
+                c.free_rhombuses
+                    .iter()
+                    .min_by(|a, b| {
+                        let da = a.1 .0 * a.1 .0 + a.1 .1 * a.1 .1;
+                        let db = b.1 .0 * b.1 .0 + b.1 .1 * b.1 .1;
+                        da.total_cmp(&db)
+                    })
+                    .map(|x| x.1)
+            })
+        } else {
+            let existing_same: Vec<(f32, f32)> = self
+                .buildings
+                .iter()
+                .filter(|b| b.owner_id == pid && b.kind == kind && b.hp > 0)
+                .map(|b| (b.rel_x, b.rel_y))
+                .collect();
+            self.base_grid_cache.get(&pid).and_then(|c| {
+                c.free_hexes
+                    .iter()
+                    .copied()
+                    .max_by(|a, b| {
+                        let score_of = |(q, r): (i32, i32)| {
+                            let (cx, cy) = hex_to_rel(q, r);
+                            let dist_hq = cx.hypot(cy);
+                            if prefer_outer {
+                                let min_d = existing_same
+                                    .iter()
+                                    .map(|&(tx, ty)| (cx - tx).hypot(cy - ty))
+                                    .fold(200.0_f32, f32::min);
+                                dist_hq + min_d * 0.7
+                            } else {
+                                -dist_hq
+                            }
+                        };
+                        score_of(*a).total_cmp(&score_of(*b))
+                    })
+                    .map(|(q, r)| hex_to_rel(q, r))
+            })
+        };
+        let Some((rel_x, rel_y)) = pos else {
+            return;
+        };
+        let lvl_idx = usize::from(level.saturating_sub(1));
+        let (hp, inv_cost, inv_trophies) = self
+            .config
+            .building_by_kind(kind)
+            .map(|c| {
+                let hp = c
+                    .levels
+                    .get(lvl_idx)
+                    .or_else(|| c.levels.first())
+                    .map(|l| l.hp)
+                    .unwrap_or(200);
+                let mut ec = 0.0_f32;
+                let mut tc = 0.0_f32;
+                for l in c.levels.iter().take(lvl_idx + 1) {
+                    ec += l.cost;
+                    tc += l.trophy_cost;
+                }
+                (hp, ec, tc)
+            })
+            .unwrap_or((200, 0.0, 0.0));
+
+        let id = self.alloc_entity_id();
+        self.buildings.push(Building {
+            id,
+            owner_id: pid,
+            kind,
+            level,
+            meta,
+            rel_x,
+            rel_y,
+            hp,
+            max_hp: hp,
+            angle: 0,
+            cooldown_left: 0.0,
+            invested_cost: inv_cost,
+            invested_trophies: inv_trophies,
+            last_hit_by: None,
+            last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
+            repair_left_sec: 0.0,
+            repair_total_sec: 0.0,
+            repair_hp_left: 0,
+            repair_hp_accum: 0.0,
+        });
+        self.invalidate_base_grid(pid);
     }
 }

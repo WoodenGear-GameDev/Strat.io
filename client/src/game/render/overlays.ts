@@ -23,6 +23,7 @@ export function drawOverlays(
   state: ClientGameState,
   zonePositions: Map<number, ZonePosition>,
   visionCircles: VisionCircle[],
+  alpha = 1,
 ): void {
   // Unified trajectory & building-focus indicator (amber for selected drone squad, blue for base)
   if (state.playerId !== null) {
@@ -116,39 +117,8 @@ export function drawOverlays(
       }
     } else {
       const ownZone = zonePositions.get(state.playerId);
-      // 1. Base (squad 0) pending drone dispatch marker
-      if (state.pendingNewSquadTarget) {
-        const focused = resolveFocusBuilding(state.pendingNewSquadTarget.focusBuildingId);
-        const tx = focused ? focused.x : state.pendingNewSquadTarget.x;
-        const ty = focused ? focused.y : state.pendingNewSquadTarget.y;
-        ctx.save();
-        ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
-        ctx.lineWidth = 1.8;
-        if (ownZone) {
-          ctx.setLineDash([6, 6]);
-          ctx.beginPath();
-          tracePolarPath(ctx, ownZone.x, ownZone.y, tx, ty);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        if (!focused) {
-          ctx.beginPath();
-          ctx.arc(tx, ty, 9, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-        ctx.restore();
-        if (focused) {
-          drawFocusReticle(
-            focused.x,
-            focused.y,
-            focused.r,
-            "rgba(232, 197, 132, 0.95)",
-            "rgba(232, 197, 132, 0.14)",
-          );
-        }
-      }
 
-      // 2. Base movement / building-focus indicator (blue)
+      // Base movement / building-focus indicator (blue); no drone target markers when base is selected
       const baseFocus = resolveFocusBuilding(state.baseFocusBuildingId);
       if (baseFocus && ownZone) {
         ctx.save();
@@ -186,14 +156,69 @@ export function drawOverlays(
 
   if (state.teleportSelectMode && state.playerId !== null) {
     ctx.save();
-    ctx.strokeStyle = "rgba(186, 165, 224, 0.32)";
+    ctx.strokeStyle = "rgba(186, 165, 224, 0.36)";
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 6]);
-    for (const c of visionCircles) {
+
+    // Base & Node teleport range circles
+    const ownZone = zonePositions.get(state.playerId);
+    if (ownZone) {
+      let turretsCount = 0;
+      for (const b of state.buildings.values()) {
+        if (b.ownerId === state.playerId && b.kind === 2 && b.hp > 0) {
+          turretsCount++;
+        }
+      }
+      const turretBonus = Math.min(
+        state.balance.world.turret_vision_cap ?? 240,
+        turretsCount * (state.balance.world.turret_vision_per_turret ?? 20),
+      );
       ctx.beginPath();
-      ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
+      ctx.arc(ownZone.x, ownZone.y, ownZone.radius + 360 + turretBonus, 0, Math.PI * 2);
+      ctx.stroke();
+
+      for (const b of state.buildings.values()) {
+        if (b.ownerId === state.playerId && b.kind === 5 && b.hp > 0) {
+          ctx.beginPath();
+          ctx.arc(ownZone.x + b.relX, ownZone.y + b.relY, beaconExtRadius(b.level) + 220, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // One combined teleport range circle per active drone squad (avoids per-drone lag)
+    const squadPts = new Map<number, Array<{ x: number; y: number }>>();
+    for (const u of state.units.values()) {
+      if (u.ownerId !== state.playerId || u.squad === 0) continue;
+      const prev = state.prevUnits.get(u.id);
+      const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
+      const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+      let list = squadPts.get(u.squad);
+      if (!list) {
+        list = [];
+        squadPts.set(u.squad, list);
+      }
+      list.push({ x, y });
+    }
+    for (const pts of squadPts.values()) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of pts) {
+        sx += p.x;
+        sy += p.y;
+      }
+      const cx = sx / pts.length;
+      const cy = sy / pts.length;
+      let maxSpread = 0;
+      for (const p of pts) {
+        const d = Math.hypot(p.x - cx, p.y - cy);
+        if (d > maxSpread) maxSpread = d;
+      }
+      ctx.beginPath();
+      ctx.arc(cx, cy, 290 + Math.min(120, maxSpread * 0.5), 0, Math.PI * 2);
       ctx.stroke();
     }
+
     ctx.restore();
   }
 

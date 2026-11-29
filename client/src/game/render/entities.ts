@@ -159,30 +159,66 @@ export function drawBuildings(
       }
     }
 
-    ctx.fillStyle = isOwn ? "#4a78c2" : isHive ? "#2e8b57" : "#c95b62";
+    // Layer 1: Base hull background (синий фон)
+    const baseFill =
+      b.kind === 5
+        ? isOwn
+          ? "#3f8ca8"
+          : isHive
+            ? "#22784a"
+            : "#d4556b"
+        : b.kind === 6
+          ? isOwn
+            ? "#4f6d9a"
+            : isHive
+              ? "#2e8b57"
+              : "#a65545"
+          : isOwn
+            ? "#4a78c2"
+            : isHive
+              ? "#2e8b57"
+              : "#c95b62";
+
+    ctx.fillStyle = baseFill;
     ctx.strokeStyle = "#0e1013";
     ctx.lineWidth = 2;
 
-    switch (b.kind) {
-      case 0: // Ядро (Large hex)
-        if (isOwn && state.canUpgradeHq()) {
-          const pulse = 0.55 + 0.45 * Math.sin(now * 0.008);
-          drawHexPolygon(
-            ctx,
-            x,
-            y,
-            HEX_SIZE + 3.5 + pulse * 2.5,
-            undefined,
-            `rgba(255, 209, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`,
-            2.6,
-          );
+    if (b.kind === 0 && isOwn && state.canUpgradeHq()) {
+      const pulse = 0.55 + 0.45 * Math.sin(now * 0.008);
+      drawHexPolygon(
+        ctx,
+        x,
+        y,
+        HEX_SIZE + 3.5 + pulse * 2.5,
+        undefined,
+        `rgba(255, 209, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`,
+        2.6,
+      );
+    }
+
+    if (b.kind === 1) {
+      if (rhVerts) {
+        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.88, baseFill, "#0e1013", 2);
+      } else {
+        drawPolygon(ctx, x, y, 18.5, 6);
+      }
+    } else if (b.kind === 0 || b.kind === 2 || b.kind === 3 || b.kind === 5 || b.kind === 6) {
+      drawPolygon(ctx, x, y, 30, 6);
+    } else {
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Layer 2: Upgrade level rings (метки прокачки — строго поверх фона, под оформлением)
+    if (b.level > 1) {
+      if (isLargeBuilding(b.kind) || !rhVerts) {
+        for (let l = 1; l < b.level; l++) {
+          drawHexPolygon(ctx, x, y, 30 - 5 * l, undefined, "#e8c584", 1.3);
         }
-        drawPolygon(ctx, x, y, 30, 6);
-        ctx.fillStyle = isOwn ? "#a8c7fa" : isHive ? "#86efac" : "#f2b8b5";
-        drawPolygon(ctx, x, y, 10, 6);
-        break;
-      case 1: // Генератор (2-triangle Rhombus)
-        if (rhVerts) {
+      } else {
+        for (let l = 1; l < b.level; l++) {
           drawRhombusPoly(
             ctx,
             zx,
@@ -190,14 +226,24 @@ export function drawBuildings(
             b.relX,
             b.relY,
             rhVerts,
-            0.88,
-            isOwn ? "#4a78c2" : isHive ? "#2e8b57" : "#c95b62",
-            "#0e1013",
-            2,
+            0.88 - 0.18 * l,
+            undefined,
+            "#e8c584",
+            1.3,
           );
-        } else {
-          drawPolygon(ctx, x, y, 18.5, 6);
         }
+      }
+    }
+
+    // Layer 3: Building decorations & functional details (оформление)
+    ctx.strokeStyle = "#0e1013";
+    ctx.lineWidth = 2;
+    switch (b.kind) {
+      case 0: // Ядро
+        ctx.fillStyle = isOwn ? "#a8c7fa" : isHive ? "#86efac" : "#f2b8b5";
+        drawPolygon(ctx, x, y, 10, 6);
+        break;
+      case 1: // Генератор
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(now * 0.002);
@@ -206,10 +252,9 @@ export function drawBuildings(
         ctx.restore();
         break;
       case 2: {
-        // Турель (Large hex)
+        // Турель
         const rad = (b.angle / 255) * Math.PI * 2;
-        drawPolygon(ctx, x, y, 30, 6);
-        ctx.fillStyle = isOwn ? "#385b96" : "#a6454c";
+        ctx.fillStyle = isOwn ? "#385b96" : isHive ? "#1b5e3a" : "#a6454c";
         ctx.beginPath();
         ctx.arc(x, y, 16, 0, Math.PI * 2);
         ctx.fill();
@@ -223,8 +268,8 @@ export function drawBuildings(
         ctx.restore();
         break;
       }
-      case 3: { // Дроны (Large hex)
-        drawPolygon(ctx, x, y, 30, 6);
+      case 3: {
+        // Дроны
         const bayFill = isOwn ? "#284777" : isHive ? "#1b5e3a" : "#87373d";
         const hatchFill = isOwn ? "#101f38" : isHive ? "#0b2e1b" : "#421519";
         const hatchAccent = isOwn ? "#1f3860" : isHive ? "#14482c" : "#66242a";
@@ -285,17 +330,13 @@ export function drawBuildings(
         }
         break;
       }
-      case 5: // Узел (Large 1-hex module)
-        ctx.fillStyle = isOwn ? "#3f8ca8" : isHive ? "#22784a" : "#d4556b";
-        drawPolygon(ctx, x, y, 30, 6);
+      case 5: // Узел
         ctx.fillStyle = isOwn ? "#255b70" : isHive ? "#164d30" : "#8f3344";
         drawPolygon(ctx, x, y, 16, 6);
         ctx.fillStyle = isOwn ? "#a8c7fa" : isHive ? "#86efac" : "#f2b8b5";
         drawPolygon(ctx, x, y, 8, 3);
         break;
-      case 6: // Движок (Large 1-hex thruster module)
-        ctx.fillStyle = isOwn ? "#4f6d9a" : isHive ? "#2e8b57" : "#a65545";
-        drawPolygon(ctx, x, y, 30, 6);
+      case 6: // Движок
         ctx.fillStyle = isOwn ? "#263b5c" : isHive ? "#1b5e3a" : "#6e3229";
         ctx.beginPath();
         ctx.arc(x, y, 15, 0, Math.PI * 2);
@@ -307,33 +348,7 @@ export function drawBuildings(
         ctx.fill();
         break;
       default:
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-    }
-
-    if (b.level > 1) {
-      if (isLargeBuilding(b.kind) || !rhVerts) {
-        for (let l = 1; l < b.level; l++) {
-          drawHexPolygon(ctx, x, y, 30 - 5 * l, undefined, "#e8c584", 1.3);
-        }
-      } else {
-        for (let l = 1; l < b.level; l++) {
-          drawRhombusPoly(
-            ctx,
-            zx,
-            zy,
-            b.relX,
-            b.relY,
-            rhVerts,
-            0.88 - 0.18 * l,
-            undefined,
-            "#e8c584",
-            1.3,
-          );
-        }
-      }
+        break;
     }
 
     if (hitT > 0) {

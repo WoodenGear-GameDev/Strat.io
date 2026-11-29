@@ -448,12 +448,7 @@ impl World {
         let engine_build_allowed = next_hq_t_cost <= 0.0
             || (view.engines == 0 && view.trophies < next_hq_t_cost * 0.60)
             || (view.engines > 0 && view.trophies < next_hq_t_cost * 0.45);
-        let engine_t_cost = self
-            .config
-            .building_by_kind(6)
-            .and_then(|c| c.levels.first())
-            .map(|l| l.trophy_cost)
-            .unwrap_or(35.0);
+        let engine_t_cost = self.engine_trophy_cost(view.engines as i32);
         let node_t_cost = self.node_trophy_cost(view.nodes as i32);
         let hybrid_ring3_nodes =
             profile.id == BotProfileId::TempoHybrid && view.nodes < profile.desired_nodes;

@@ -231,13 +231,13 @@
       "name": "Узел",
       "radius": 28.0,
       "levels": [
-        { "cost": 130.0, "trophy_cost": 180.0, "hp": 900 },
-        { "cost": 280.0, "trophy_cost": 140.0, "hp": 1600 },
-        { "cost": 520.0, "trophy_cost": 240.0, "hp": 2500 }
+        { "cost": 180.0, "trophy_cost": 240.0, "hp": 900 },
+        { "cost": 320.0, "trophy_cost": 180.0, "hp": 1600 },
+        { "cost": 560.0, "trophy_cost": 280.0, "hp": 2500 }
       ],
       "effects": {
         "node_hex_radius": 2,
-        "node_cost_mult": 1.75
+        "node_cost_mult": 1.45
       }
     },
     "engine": {
@@ -245,11 +245,13 @@
       "name": "Движок",
       "radius": 28.0,
       "levels": [
-        { "cost": 50.0, "trophy_cost": 35.0, "hp": 260, "thrust": 950.0 },
-        { "cost": 120.0, "trophy_cost": 65.0, "hp": 420, "thrust": 1650.0 },
-        { "cost": 240.0, "trophy_cost": 120.0, "hp": 600, "thrust": 2500.0 }
+        { "cost": 75.0, "trophy_cost": 55.0, "hp": 260, "thrust": 950.0 },
+        { "cost": 150.0, "trophy_cost": 85.0, "hp": 420, "thrust": 1650.0 },
+        { "cost": 280.0, "trophy_cost": 145.0, "hp": 600, "thrust": 2500.0 }
       ],
-      "effects": {}
+      "effects": {
+        "engine_cost_mult": 1.45
+      }
     }
   },
   "units": {
@@ -297,14 +299,16 @@
     "hive_count": 3,
     "hive_hq_level": 2,
     "hive_target_nodes": 0,
-    "hive_target_barracks": 2,
-    "hive_target_generators": 6,
-    "hive_energy_cap": 550.0,
-    "hive_regrow_interval_sec": 3.0,
+    "hive_target_turrets": 3,
+    "hive_target_barracks": 3,
+    "hive_target_generators": 8,
+    "hive_energy_cap": 900.0,
+    "hive_regrow_interval_sec": 2.5,
     "hive_respawn_sec": 25.0,
     "hive_aggro_range": 650.0,
     "hive_intruder_aggro_range": 1300.0,
-    "hive_wave_size": 5,
+    "hive_wave_size": 6,
+    "hive_greedy_lv1_gen_limit": 3,
     "hive_hq_trophy_reward": 90.0,
     "hive_hq_energy_reward": 240.0,
     "attractor_max_active": 2,

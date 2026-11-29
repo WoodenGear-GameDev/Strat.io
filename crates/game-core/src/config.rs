@@ -142,12 +142,27 @@ impl BalanceConfig {
             .and_then(|c| c.levels.first())
             .map(|l| l.trophy_cost)
             .filter(|&v| v > 0.0)
-            .unwrap_or(180.0);
+            .unwrap_or(240.0);
         let mult = cfg
             .map(|c| c.effects.node_cost_mult)
             .filter(|&v| v > 0.0)
-            .unwrap_or(1.75);
+            .unwrap_or(1.45);
         (base * mult.powi(existing_nodes)).round()
+    }
+
+    #[inline]
+    pub fn engine_trophy_cost(&self, existing_engines: i32) -> f32 {
+        let cfg = self.building_by_kind(6);
+        let base = cfg
+            .and_then(|c| c.levels.first())
+            .map(|l| l.trophy_cost)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(55.0);
+        let mult = cfg
+            .map(|c| c.effects.engine_cost_mult)
+            .filter(|&v| v > 0.0)
+            .unwrap_or(1.45);
+        (base * mult.powi(existing_engines)).round()
     }
 }
 
@@ -364,6 +379,8 @@ pub struct BuildingEffectsConfig {
     pub node_hex_radius: i32,
     #[serde(default = "default_node_cost_mult")]
     pub node_cost_mult: f32,
+    #[serde(default = "default_engine_cost_mult")]
+    pub engine_cost_mult: f32,
 }
 
 fn default_node_hex_radius() -> i32 {
@@ -371,7 +388,11 @@ fn default_node_hex_radius() -> i32 {
 }
 
 fn default_node_cost_mult() -> f32 {
-    1.75
+    1.45
+}
+
+fn default_engine_cost_mult() -> f32 {
+    1.45
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -403,6 +424,7 @@ pub struct PveConfig {
     pub hive_count: usize,
     pub hive_hq_level: u8,
     pub hive_target_nodes: usize,
+    pub hive_target_turrets: usize,
     pub hive_target_barracks: usize,
     pub hive_target_generators: usize,
     pub hive_energy_cap: f32,
@@ -411,6 +433,7 @@ pub struct PveConfig {
     pub hive_aggro_range: f32,
     pub hive_intruder_aggro_range: f32,
     pub hive_wave_size: usize,
+    pub hive_greedy_lv1_gen_limit: usize,
     pub hive_hq_trophy_reward: f32,
     pub hive_hq_energy_reward: f32,
     pub attractor_max_active: usize,
@@ -433,14 +456,16 @@ impl Default for PveConfig {
             hive_count: 3,
             hive_hq_level: 2,
             hive_target_nodes: 0,
-            hive_target_barracks: 2,
-            hive_target_generators: 6,
-            hive_energy_cap: 550.0,
-            hive_regrow_interval_sec: 3.0,
+            hive_target_turrets: 3,
+            hive_target_barracks: 3,
+            hive_target_generators: 8,
+            hive_energy_cap: 900.0,
+            hive_regrow_interval_sec: 2.5,
             hive_respawn_sec: 25.0,
             hive_aggro_range: 650.0,
             hive_intruder_aggro_range: 1300.0,
-            hive_wave_size: 5,
+            hive_wave_size: 6,
+            hive_greedy_lv1_gen_limit: 3,
             hive_hq_trophy_reward: 90.0,
             hive_hq_energy_reward: 240.0,
             attractor_max_active: 2,

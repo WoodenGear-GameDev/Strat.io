@@ -1,4 +1,8 @@
-import { getBuildingConfigByKind, getNodeTrophyCost } from "../balance.ts";
+import {
+  getBuildingConfigByKind,
+  getEngineTrophyCost,
+  getNodeTrophyCost,
+} from "../balance.ts";
 import { beaconExtRadius, type Point2D } from "../hex.ts";
 import type { SnapshotBuilding } from "../protocol.ts";
 import type { ClientGameState } from "./index.ts";
@@ -27,11 +31,15 @@ export function collectBuildingsByKindOf(
 export function dynamicBuildTrophyCostOf(
   state: ClientGameState,
   kind: number,
-  extraBeacons = 0,
+  extraCount = 0,
 ): number {
   if (kind === 5) {
-    const existing = collectBuildingsByKindOf(state, 5).length + extraBeacons;
+    const existing = collectBuildingsByKindOf(state, 5).length + extraCount;
     return getNodeTrophyCost(state.balance, existing);
+  }
+  if (kind === 6) {
+    const existing = collectBuildingsByKindOf(state, 6).length + extraCount;
+    return getEngineTrophyCost(state.balance, existing);
   }
   const cfg = getBuildingConfigByKind(state.balance, kind);
   return cfg?.levels[0]?.trophy_cost ?? 0;

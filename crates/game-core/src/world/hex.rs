@@ -175,6 +175,11 @@ impl World {
     }
 
     #[inline]
+    pub fn engine_trophy_cost(&self, existing_engines: i32) -> f32 {
+        self.config.engine_trophy_cost(existing_engines)
+    }
+
+    #[inline]
     pub fn ring_for_radius_with(r: f32, ring1_r: f32, ring2_r: f32) -> u8 {
         if r < ring1_r {
             1

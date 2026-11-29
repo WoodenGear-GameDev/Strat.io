@@ -35,7 +35,7 @@ impl World {
                     .copied()
                     .find(|b| b.0 == ro.focus_building_id && b.5 > 0 && b.1 != u.owner_id)
                 {
-                    if !ctx.is_protected(f_owner) {
+                    if !ctx.is_protected_for(u.owner_id, f_owner) {
                         let resolved = if let Some((bid, bi, bx, by, br, bkind)) =
                             raycast_first_enemy_building(
                                 u.x,
@@ -80,7 +80,7 @@ impl World {
                     if other_id == u.target_id
                         && other_hp > 0
                         && other_owner != u.owner_id
-                        && (other_owner == 0 || !ctx.is_protected(other_owner))
+                        && (other_owner == 0 || !ctx.is_protected_for(u.owner_id, other_owner))
                     {
                         let search_r = if hold_course { unit_hit_r } else { ctx.aggro_r };
                         let dx = ox - u.x;
@@ -116,7 +116,7 @@ impl World {
                     if bid == u.target_id
                         && bhp > 0
                         && b_owner != u.owner_id
-                        && !ctx.is_protected(b_owner)
+                        && !ctx.is_protected_for(u.owner_id, b_owner)
                     {
                         let valid = if at_manual_target {
                             raw_order.is_some_and(|ro| {
@@ -269,7 +269,7 @@ impl World {
                         else {
                             return;
                         };
-                        if b_owner == u.owner_id || bhp == 0 || ctx.is_protected(b_owner) {
+                        if b_owner == u.owner_id || bhp == 0 || ctx.is_protected_for(u.owner_id, b_owner) {
                             return;
                         }
                         let d_raw_edge = (d2.sqrt() - br).max(0.0);
@@ -292,7 +292,7 @@ impl World {
                         if other_owner == u.owner_id || other_hp == 0 {
                             return;
                         }
-                        if other_owner != 0 && ctx.is_protected(other_owner) {
+                        if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
                             return;
                         }
                         let odx = ox - ro.target_x;
@@ -336,7 +336,7 @@ impl World {
                                 return;
                             }
                         }
-                        if ctx.is_protected(b_owner) {
+                        if ctx.is_protected_for(u.owner_id, b_owner) {
                             return;
                         }
                         let prio: u8 = match bkind {
@@ -404,7 +404,7 @@ impl World {
                                 }
                             }
                         }
-                        if other_owner != 0 && ctx.is_protected(other_owner) {
+                        if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
                             return;
                         }
                         let edge_d = (d2.sqrt() - other_r).max(0.0);
@@ -458,7 +458,7 @@ impl World {
                                 return;
                             }
                         }
-                        if ctx.is_protected(b_owner) {
+                        if ctx.is_protected_for(u.owner_id, b_owner) {
                             return;
                         }
                         let edge_d = (d2.sqrt() - br).max(0.0);

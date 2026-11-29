@@ -45,7 +45,7 @@ impl World {
 
         let regrow_cd = self.config.pve.hive_regrow_interval_sec.max(1.0);
         let mut ready_hives = Vec::new();
-        for pid in live_hives {
+        for &pid in &live_hives {
             if let Some(p) = self.players.get_mut(&pid) {
                 p.bot_think_cooldown -= dt;
                 if p.bot_think_cooldown <= 0.0 {
@@ -59,6 +59,35 @@ impl World {
             self.hive_regrow_step(pid);
             self.hive_aggro_step(pid);
         }
+
+        // Balance Guardian immediate check: if any Lv1 player has > limit generators,
+        // dispatch punitive squads immediately without waiting for the regrow cooldown.
+        let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
+        if gen_limit > 0 && self.has_greedy_lv1_player(gen_limit) {
+            for pid in live_hives {
+                self.hive_punish_greedy_lv1(pid, gen_limit);
+            }
+        }
+    }
+
+    fn has_greedy_lv1_player(&self, gen_limit: usize) -> bool {
+        let mut gen_counts: HashMap<PlayerId, usize> = HashMap::new();
+        for b in &self.buildings {
+            if b.kind == 1 && b.hp > 0 && b.owner_id != 0 {
+                if self
+                    .players
+                    .get(&b.owner_id)
+                    .is_some_and(|p| !p.is_hive && p.hq_level == 1)
+                {
+                    let c = gen_counts.entry(b.owner_id).or_insert(0);
+                    *c += 1;
+                    if *c > gen_limit {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn spawn_hive(&mut self) -> PlayerId {
@@ -138,7 +167,7 @@ impl World {
             user_id: None,
             name: format!("Улей-{hive_idx}"),
             skin_id: 0,
-            energy: 260.0,
+            energy: 450.0,
             trophies: 0.0,
             total_energy_earned: 0.0,
             unit_cap: 0,
@@ -213,25 +242,39 @@ impl World {
         self.zones.insert(player_id, zone);
         self.buildings.push(hq);
 
-        // Seed large hive structure: Nodes -> Barracks (drones only, 0 turrets) -> Generators
+        // Seed fortified hive structure: Nodes -> Turrets -> Barracks (Raiders + Archers) -> Generators
         let target_nodes = self.config.pve.hive_target_nodes;
+        let target_turrets = self.config.pve.hive_target_turrets;
         let target_barracks = self.config.pve.hive_target_barracks;
         let target_gens = self.config.pve.hive_target_generators;
 
         for _ in 0..target_nodes {
-            self.hive_place_module(player_id, 5, true);
+            self.hive_place_module(player_id, 5, hq_lvl, 0, true);
         }
-        for _ in 0..target_barracks {
-            self.hive_place_module(player_id, 3, true);
+        for _ in 0..target_turrets {
+            self.hive_place_module(player_id, 2, hq_lvl, 0, true);
+        }
+        for i in 0..target_barracks {
+            // Mix Raiders (0) and Archers (1 << 2) so Hive squads are resilient & dangerous
+            let meta = if hq_lvl >= 2 && i % 3 == 1 { 1_u8 << 2 } else { 0_u8 };
+            self.hive_place_module(player_id, 3, hq_lvl, meta, true);
         }
         for _ in 0..target_gens {
-            self.hive_place_module(player_id, 1, true);
+            self.hive_place_module(player_id, 1, hq_lvl, 0, true);
         }
         self.recompute_unit_cap(player_id);
         player_id
     }
 
-    fn hive_place_module(&mut self, pid: PlayerId, kind: u8, free_seed: bool) -> bool {
+    fn hive_place_module(
+        &mut self,
+        pid: PlayerId,
+        kind: u8,
+        level: u8,
+        meta: u8,
+        free_seed: bool,
+    ) -> bool {
+        let lvl = level.clamp(1, 3);
         let cost = self.building_build_cost(kind);
         if !free_seed {
             let energy = self.players.get(&pid).map(|p| p.energy).unwrap_or(0.0);
@@ -276,6 +319,34 @@ impl World {
                         })
                         .map(|(q, r)| hex_to_rel(q, r))
                 })
+            } else if kind == 2 {
+                // Place Hive turrets on outer perimeter, spread apart from existing turrets
+                let existing_turrets: Vec<(f32, f32)> = self
+                    .buildings
+                    .iter()
+                    .filter(|b| b.owner_id == pid && b.kind == 2 && b.hp > 0)
+                    .map(|b| (b.rel_x, b.rel_y))
+                    .collect();
+                self.base_grid_cache.get(&pid).and_then(|c| {
+                    c.free_hexes
+                        .iter()
+                        .copied()
+                        .max_by(|a, b| {
+                            let score_of = |(q, r): (i32, i32)| {
+                                let (cx, cy) = hex_to_rel(q, r);
+                                let dist_hq = cx.hypot(cy);
+                                let min_t = existing_turrets
+                                    .iter()
+                                    .map(|&(tx, ty)| (cx - tx).hypot(cy - ty))
+                                    .fold(200.0_f32, f32::min);
+                                dist_hq + min_t * 0.75
+                            };
+                            score_of(*a)
+                                .partial_cmp(&score_of(*b))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|(q, r)| hex_to_rel(q, r))
+                })
             } else {
                 let idx = self.rng.gen_range(0..len);
                 self.base_grid_cache.get(&pid).map(|c| {
@@ -290,7 +361,7 @@ impl World {
         let hp = self
             .config
             .building_by_kind(kind)
-            .and_then(|c| c.levels.first())
+            .and_then(|c| c.levels.get(usize::from(lvl - 1)).or_else(|| c.levels.first()))
             .map(|l| l.hp)
             .unwrap_or(200);
         if !free_seed {
@@ -303,8 +374,8 @@ impl World {
             id,
             owner_id: pid,
             kind,
-            level: 1,
-            meta: 0, // Barracks spawn basic Raiders (kind 0)
+            level: lvl,
+            meta,
             rel_x,
             rel_y,
             hp,
@@ -327,43 +398,56 @@ impl World {
     }
 
     fn hive_regrow_step(&mut self, pid: PlayerId) {
+        let hq_lvl = self.hq_level_of(pid).clamp(1, 3);
         let mut nodes = 0_usize;
+        let mut turrets = 0_usize;
         let mut barracks = 0_usize;
+        let mut archer_barracks = 0_usize;
         let mut gens = 0_usize;
+        let mut repair_target: Option<u32> = None;
+        let mut worst_ratio = 0.85_f32;
         for b in &self.buildings {
             if b.owner_id != pid || b.hp == 0 {
                 continue;
             }
+            if b.repair_left_sec <= 0.0 && b.hp < b.max_hp {
+                let ratio = (b.hp as f32) / (b.max_hp.max(1) as f32);
+                let priority = if b.kind == 0 { ratio * 0.7 } else { ratio };
+                if priority < worst_ratio {
+                    worst_ratio = priority;
+                    repair_target = Some(b.id);
+                }
+            }
             match b.kind {
                 1 => gens += 1,
-                3 => barracks += 1,
+                2 => turrets += 1,
+                3 => {
+                    barracks += 1;
+                    if ((b.meta >> 2) & 0x07) == 1 {
+                        archer_barracks += 1;
+                    }
+                }
                 5 => nodes += 1,
                 _ => {}
             }
         }
+        if let Some(bid) = repair_target {
+            let _ = self.apply_command(pid, ClientMessage::RepairBuilding { building_id: bid });
+        }
         if nodes < self.config.pve.hive_target_nodes {
-            let _ = self.hive_place_module(pid, 5, false);
+            let _ = self.hive_place_module(pid, 5, hq_lvl, 0, false);
+        } else if turrets < self.config.pve.hive_target_turrets {
+            let _ = self.hive_place_module(pid, 2, hq_lvl, 0, false);
         } else if barracks < self.config.pve.hive_target_barracks {
-            let _ = self.hive_place_module(pid, 3, false);
+            let want_archer = hq_lvl >= 2 && archer_barracks == 0 && barracks >= 1;
+            let meta = if want_archer { 1_u8 << 2 } else { 0_u8 };
+            let _ = self.hive_place_module(pid, 3, hq_lvl, meta, false);
         } else if gens < self.config.pve.hive_target_generators {
-            let _ = self.hive_place_module(pid, 1, false);
+            let _ = self.hive_place_module(pid, 1, hq_lvl, 0, false);
         }
     }
 
-    fn hive_aggro_step(&mut self, pid: PlayerId) {
-        let Some(hz) = self.zones.get(&pid).cloned() else {
-            return;
-        };
-        let normal_r = self.config.pve.hive_aggro_range;
-        let normal_r2 = normal_r * normal_r;
-        let intruder_r = self.config.pve.hive_intruder_aggro_range.max(normal_r);
-        let intruder_r2 = intruder_r * intruder_r;
-        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
-        let under_attack = self
-            .players
-            .get(&pid)
-            .is_some_and(|p| (p.survival_sec - p.last_damaged_sec) < 8.0);
-
+    fn hive_squad_counts(&self, pid: PlayerId) -> (usize, usize) {
         let mut garrison = 0_usize;
         let mut active_squads = 0_usize;
         let mut seen_sq = [false; 16];
@@ -380,11 +464,109 @@ impl World {
                 }
             }
         }
-        if garrison < 2 || active_squads >= 2 {
+        (garrison, active_squads)
+    }
+
+    /// Omniscient balance-guardian check: if any Lv1 player has more than `gen_limit` live generators,
+    /// immediately dispatch a punitive squad toward their excess generators.
+    fn hive_punish_greedy_lv1(&mut self, pid: PlayerId, gen_limit: usize) -> bool {
+        let Some(hz) = self.zones.get(&pid).cloned() else {
+            return false;
+        };
+        let (garrison, active_squads) = self.hive_squad_counts(pid);
+        if garrison < 2 || active_squads >= 4 {
+            return false;
+        }
+
+        let mut gen_counts: HashMap<PlayerId, (usize, Option<(u32, f32, f32)>)> = HashMap::new();
+        for b in &self.buildings {
+            if b.kind != 1 || b.hp == 0 || b.owner_id == 0 {
+                continue;
+            }
+            if !self
+                .players
+                .get(&b.owner_id)
+                .is_some_and(|p| !p.is_hive && p.hq_level == 1)
+            {
+                continue;
+            }
+            let Some(z) = self.zones.get(&b.owner_id) else {
+                continue;
+            };
+            let entry = gen_counts.entry(b.owner_id).or_insert((0, None));
+            entry.0 += 1;
+            if entry.1.is_none() {
+                entry.1 = Some((b.id, z.x + b.rel_x, z.y + b.rel_y));
+            }
+        }
+
+        // Pick closest greedy Lv1 player anywhere on the map that this Hive isn't already punishing
+        let existing_orders: Vec<(f32, f32)> = self
+            .players
+            .get(&pid)
+            .map(|p| p.squads.values().map(|o| (o.target_x, o.target_y)).collect())
+            .unwrap_or_default();
+
+        let mut best: Option<(f32, f32, f32)> = None;
+        for (victim_id, (cnt, gen_pos)) in gen_counts {
+            if cnt <= gen_limit {
+                continue;
+            }
+            let Some(vz) = self.zones.get(&victim_id) else {
+                continue;
+            };
+            let (tx, ty) = gen_pos.map(|(_, gx, gy)| (gx, gy)).unwrap_or((vz.x, vz.y));
+            // Avoid spamming multiple squads from the same Hive onto the same base in the same instant
+            let already_targeted = existing_orders
+                .iter()
+                .any(|&(ox, oy)| (ox - tx).hypot(oy - ty) < 220.0);
+            if already_targeted {
+                continue;
+            }
+            let d2 = (tx - hz.x) * (tx - hz.x) + (ty - hz.y) * (ty - hz.y);
+            if best.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                best = Some((tx, ty, d2));
+            }
+        }
+
+        if let Some((tx, ty, _)) = best {
+            let _ = self.apply_command(
+                pid,
+                ClientMessage::ArmyCommand {
+                    squad: 0,
+                    mode: 1,
+                    target_x: tx,
+                    target_y: ty,
+                },
+            );
+            return true;
+        }
+        false
+    }
+
+    fn hive_aggro_step(&mut self, pid: PlayerId) {
+        let Some(hz) = self.zones.get(&pid).cloned() else {
+            return;
+        };
+        let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
+        if gen_limit > 0 && self.hive_punish_greedy_lv1(pid, gen_limit) {
             return;
         }
 
-        // Split aggro: 650 px on attack retaliation, 1300 px on Tier 2+ intrusion inside Ring 1
+        let normal_r = self.config.pve.hive_aggro_range;
+        let normal_r2 = normal_r * normal_r;
+        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
+        let under_attack = self
+            .players
+            .get(&pid)
+            .is_some_and(|p| (p.survival_sec - p.last_damaged_sec) < 8.0);
+
+        let (garrison, active_squads) = self.hive_squad_counts(pid);
+        if garrison < 2 || active_squads >= 4 {
+            return;
+        }
+
+        // Omniscient Hive aggro: any Lv2+ intruder anywhere in Ring 1, or attackers within normal_r
         let mut best_target: Option<(f32, f32, f32)> = None;
         for u in &self.units {
             if u.owner_id == 0 || u.owner_id == pid || u.hp == 0 {
@@ -393,17 +575,38 @@ impl World {
             let Some(op) = self.players.get(&u.owner_id) else {
                 continue;
             };
-            if op.is_hive || op.spawn_protection_left > 0.0 {
+            if op.is_hive {
                 continue;
             }
             let dx = u.x - hz.x;
             let dy = u.y - hz.y;
             let d2 = dx * dx + dy * dy;
             let is_ring1_intruder = op.hq_level >= 2 && (u.x * u.x + u.y * u.y) < ring1_r2;
-            let triggered = (is_ring1_intruder && d2 <= intruder_r2)
-                || (under_attack && d2 <= normal_r2);
+            let triggered = is_ring1_intruder || (under_attack && d2 <= normal_r2);
             if triggered && best_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
                 best_target = Some((u.x, u.y, d2));
+            }
+        }
+        if best_target.is_none() {
+            // Also check Lv2+ bases sitting inside Ring 1 (omniscient)
+            for (&oid, oz) in &self.zones {
+                if oid == pid {
+                    continue;
+                }
+                let Some(op) = self.players.get(&oid) else {
+                    continue;
+                };
+                if op.is_hive || op.hq_level < 2 {
+                    continue;
+                }
+                if (oz.x * oz.x + oz.y * oz.y) < ring1_r2 {
+                    let dx = oz.x - hz.x;
+                    let dy = oz.y - hz.y;
+                    let d2 = dx * dx + dy * dy;
+                    if best_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                        best_target = Some((oz.x, oz.y, d2));
+                    }
+                }
             }
         }
         if let Some((tx, ty, _)) = best_target {

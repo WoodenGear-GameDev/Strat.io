@@ -82,8 +82,7 @@ impl World {
                 self.record_combat_heat(hx, hy, hw);
             }
 
-            for (k, ukind, killer_src, death_ring, victim_is_hive, ux, uy) in unit_killers {
-                let turret_kill = (20..=22).contains(&killer_src);
+            for (k, ukind, _killer_src, death_ring, victim_is_hive, _ux, _uy) in unit_killers {
                 let unit_cost = self.unit_energy_cost(ukind);
                 let ring_bonus = if death_ring >= 3 { 1.2 } else { 1.0 };
 
@@ -98,15 +97,8 @@ impl World {
                 }
 
                 let base_e = unit_cost * 0.35;
-                // Hive drones drop 0 Essence (only Hive HQ drops Essence per spec)
-                let base_t = if victim_is_hive {
-                    0.0
-                } else {
-                    unit_cost * if turret_kill { 0.08 } else { 0.10 }
-                };
                 let base_s = unit_cost * self.config.world.drone_kill_score_mult;
 
-                let gained_t = (base_t * ring_bonus).round();
                 let gained_e = (base_e * ring_bonus).round();
                 let gained_s = (base_s * ring_bonus).round() as u32;
                 let mut killer_is_hive = false;
@@ -118,9 +110,6 @@ impl World {
                 if self.metrics_enabled && !killer_is_hive && gained_s > 0 {
                     let s_idx = if victim_is_hive { 3 } else { 0 };
                     self.metrics.score_by_source[s_idx] += u64::from(gained_s);
-                }
-                if gained_t > 0.0 {
-                    self.spawn_essence_drops(ux, uy, gained_t, 28.0);
                 }
                 self.grant_energy(k, gained_e, 1.25);
             }

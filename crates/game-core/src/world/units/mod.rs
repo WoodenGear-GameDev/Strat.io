@@ -51,6 +51,14 @@ impl UnitStepCtx<'_> {
             .get(&pid)
             .is_some_and(|p| p.spawn_protection_left > 0.0)
     }
+
+    #[inline]
+    pub fn is_protected_for(&self, attacker: PlayerId, target: PlayerId) -> bool {
+        if self.players.get(&attacker).is_some_and(|p| p.is_hive) {
+            return false;
+        }
+        self.is_protected(target)
+    }
 }
 
 pub(super) struct UnitTarget {
