@@ -3,10 +3,93 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::types::{Building, EntityId, PlayerId};
 
 use super::hex::{
-    building_triangles, collect_rhombuses, core_hex_radius, hex_to_rel, insert_hex_disk,
-    is_large_building, rel_to_hex_round, tri_neighbors, TriCoord,
+    building_triangles, collect_rhombuses, core_hex_radius, hex_to_rel, hex_vertex,
+    insert_hex_disk, is_large_building, rel_to_hex_round, tri_neighbors, TriCoord, HEX_EDGE_DIRS,
 };
 use super::{BaseGridCache, World};
+
+fn circle_from_2(a: (f32, f32), b: (f32, f32)) -> (f32, f32, f32) {
+    let cx = (a.0 + b.0) * 0.5;
+    let cy = (a.1 + b.1) * 0.5;
+    let r = (a.0 - cx).hypot(a.1 - cy);
+    (cx, cy, r)
+}
+
+fn circle_from_3(a: (f32, f32), b: (f32, f32), c: (f32, f32)) -> Option<(f32, f32, f32)> {
+    let d = 2.0 * (a.0 * (b.1 - c.1) + b.0 * (c.1 - a.1) + c.0 * (a.1 - b.1));
+    if d.abs() < 1e-4 {
+        return None;
+    }
+    let a2 = a.0 * a.0 + a.1 * a.1;
+    let b2 = b.0 * b.0 + b.1 * b.1;
+    let c2 = c.0 * c.0 + c.1 * c.1;
+    let ux = (a2 * (b.1 - c.1) + b2 * (c.1 - a.1) + c2 * (a.1 - b.1)) / d;
+    let uy = (a2 * (c.0 - b.0) + b2 * (a.0 - c.0) + c2 * (b.0 - a.0)) / d;
+    let r = (a.0 - ux).hypot(a.1 - uy);
+    Some((ux, uy, r))
+}
+
+/// Exact smallest enclosing circle of a 2D point set (incremental Welzl-style).
+fn min_enclosing_circle(pts: &[(f32, f32)]) -> (f32, f32, f32) {
+    if pts.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut c = (pts[0].0, pts[0].1, 0.0_f32);
+    const EPS: f32 = 1e-3;
+    for i in 1..pts.len() {
+        let p = pts[i];
+        if (p.0 - c.0).hypot(p.1 - c.1) <= c.2 + EPS {
+            continue;
+        }
+        c = (p.0, p.1, 0.0);
+        for j in 0..i {
+            let q = pts[j];
+            if (q.0 - c.0).hypot(q.1 - c.1) <= c.2 + EPS {
+                continue;
+            }
+            c = circle_from_2(p, q);
+            for k in 0..j {
+                let r = pts[k];
+                if (r.0 - c.0).hypot(r.1 - c.1) <= c.2 + EPS {
+                    continue;
+                }
+                if let Some(c3) = circle_from_3(p, q, r) {
+                    c = c3;
+                } else {
+                    let c_pr = circle_from_2(p, r);
+                    let c_qr = circle_from_2(q, r);
+                    c = if c_pr.2 >= c_qr.2 { c_pr } else { c_qr };
+                }
+            }
+        }
+    }
+    c
+}
+
+fn compute_open_hexes_bounding_circle(open_hexes: &HashSet<(i32, i32)>) -> ((f32, f32), f32) {
+    let mut seen: HashSet<(i32, i32)> = HashSet::with_capacity(open_hexes.len() * 3);
+    let mut pts: Vec<(f32, f32)> = Vec::with_capacity(open_hexes.len() * 3);
+    for &(q, r) in open_hexes {
+        let is_boundary = HEX_EDGE_DIRS
+            .iter()
+            .any(|&(dq, dr)| !open_hexes.contains(&(q + dq, r + dr)));
+        if !is_boundary {
+            continue;
+        }
+        for corner in 0..6_u8 {
+            let (vx, vy) = hex_vertex(q, r, corner);
+            let key = ((vx * 2.0).round() as i32, (vy * 2.0).round() as i32);
+            if seen.insert(key) {
+                pts.push((vx, vy));
+            }
+        }
+    }
+    let (cx, cy, rad) = min_enclosing_circle(&pts);
+    // Clean tiny floating-point drift on symmetric bases
+    let cx = if cx.abs() < 0.05 { 0.0 } else { cx };
+    let cy = if cy.abs() < 0.05 { 0.0 } else { cy };
+    ((cx, cy), rad)
+}
 
 impl World {
 
@@ -89,18 +172,36 @@ impl World {
                 })
                 .collect();
             free_rhombuses.sort_unstable_by_key(|&(tris, _)| tris);
+            let (base_center_rel, base_radius) = compute_open_hexes_bounding_circle(&open_hexes);
             self.base_grid_cache.insert(
                 player_id,
                 BaseGridCache {
                     occupied_tris,
                     free_hexes,
                     free_rhombuses,
+                    base_center_rel,
+                    base_radius,
                 },
             );
         }
         self.base_grid_cache
             .get(&player_id)
             .expect("base_grid_cache just populated")
+    }
+
+    /// World-space bounding circle `(cx, cy, radius)` enclosing the player's entire base
+    /// (HQ core hexes + all live Node extensions).
+    pub fn base_bounding_circle(&mut self, player_id: PlayerId) -> Option<(f32, f32, f32)> {
+        let (zx, zy, zrad) = {
+            let z = self.zones.get(&player_id)?;
+            (z.x, z.y, z.radius)
+        };
+        let cache = self.ensure_base_grid(player_id);
+        Some((
+            zx + cache.base_center_rel.0,
+            zy + cache.base_center_rel.1,
+            cache.base_radius.max(zrad),
+        ))
     }
 
     pub(super) fn find_valid_placement(

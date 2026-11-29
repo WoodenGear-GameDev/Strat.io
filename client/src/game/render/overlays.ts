@@ -315,7 +315,7 @@ export function drawOverlays(
       ctx.fillStyle = valid ? "#e3e5e8" : "#f2b8b5";
       ctx.font = "700 14px system-ui, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(inVision ? `Телепорт: ${cost}⚡` : "Вне взора дронов", tx, ty - 8);
+      ctx.fillText(inVision ? `Гиперпрыжок: ${cost}⚡` : "Вне взора дронов", tx, ty - 8);
     }
     return;
   }
@@ -339,14 +339,27 @@ export function drawOverlays(
         }
       }
       if (hoveredId !== null && hoveredPos) {
-        const isSell = state.actionMode === "sell";
-        ctx.save();
-        ctx.strokeStyle = isSell ? "#ff7a92" : "#34e5b5";
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(hoveredPos.x, hoveredPos.y, hoveredPos.r + 6, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
+        const hovered = state.buildings.get(hoveredId);
+        let strokeColor: string | null = null;
+        if (state.actionMode === "sell") {
+          strokeColor = "#ff7a92";
+        } else if (state.actionMode === "repair") {
+          if (hovered && hovered.hp < hovered.maxHp && hovered.repairDs === 0) {
+            const perHp = state.balance.world.repair_energy_per_hp ?? 0.35;
+            strokeColor = state.energy >= perHp ? "#81c995" : "#f28b82";
+          }
+        } else {
+          strokeColor = "#34e5b5";
+        }
+        if (strokeColor) {
+          ctx.save();
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(hoveredPos.x, hoveredPos.y, hoveredPos.r + 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     }
     return;

@@ -99,6 +99,10 @@ impl World {
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
             ruin_left: 0.0,
+            repair_left_sec: 0.0,
+            repair_total_sec: 0.0,
+            repair_hp_left: 0,
+            repair_hp_accum: 0.0,
         });
         let ring = self
             .zones
@@ -137,6 +141,13 @@ impl World {
 
         let kind = self.buildings[idx].kind;
         let cur_level = self.buildings[idx].level as usize;
+        let Some(cfg) = self.config.building_by_kind(kind).cloned() else {
+            return Some(6);
+        };
+        let Some(next_lvl) = cfg.levels.get(cur_level) else {
+            return Some(6);
+        };
+
         if kind != 0 {
             let hq_lvl = usize::from(self.hq_level_of(player_id));
             let max_allowed = (hq_lvl + 1).min(3);
@@ -144,13 +155,6 @@ impl World {
                 return Some(9);
             }
         }
-
-        let Some(cfg) = self.config.building_by_kind(kind).cloned() else {
-            return Some(6);
-        };
-        let Some(next_lvl) = cfg.levels.get(cur_level) else {
-            return Some(6);
-        };
 
         let cost = next_lvl.cost;
         let trophy_cost = next_lvl.trophy_cost;
@@ -269,6 +273,9 @@ impl World {
         else {
             return Some(7);
         };
+        if self.buildings[idx].repair_left_sec > 0.0 {
+            return Some(19);
+        }
         let missing = self.buildings[idx]
             .max_hp
             .saturating_sub(self.buildings[idx].hp);
@@ -276,6 +283,7 @@ impl World {
             return None;
         }
         let cost_per_hp = self.config.world.repair_energy_per_hp.max(0.01);
+        let full_duration = self.config.world.repair_full_duration_sec.max(0.6);
         let Some(player) = self.players.get_mut(&player_id) else {
             return Some(1);
         };
@@ -292,7 +300,12 @@ impl World {
             player.repair_save_deadline = player.survival_sec + 10.0;
         }
         let b = &mut self.buildings[idx];
-        b.hp = b.hp.saturating_add(heal).min(b.max_hp);
+        let lost_ratio = f32::from(heal) / f32::from(b.max_hp.max(1));
+        let duration = (lost_ratio * full_duration).clamp(0.6, full_duration);
+        b.repair_left_sec = duration;
+        b.repair_total_sec = duration;
+        b.repair_hp_left = heal;
+        b.repair_hp_accum = 0.0;
         if self.metrics_enabled {
             self.metrics.repair_uses += 1;
             self.metrics.repair_energy_spent += f64::from(spent);

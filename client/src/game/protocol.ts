@@ -22,6 +22,8 @@ export interface SnapshotBuilding {
   hp: number;
   maxHp: number;
   angle: number;
+  repairDs: number;
+  repairTotalDs: number;
 }
 
 export interface SnapshotUnit {
@@ -309,6 +311,8 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
           hp: readU16(),
           maxHp: readU16(),
           angle: readU8(),
+          repairDs: readU8(),
+          repairTotalDs: readU8(),
         });
       }
 

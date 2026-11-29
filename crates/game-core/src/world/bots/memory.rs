@@ -17,6 +17,7 @@ pub(super) struct OwnBuildingInfo {
     pub rel_y: f32,
     pub hp: u16,
     pub max_hp: u16,
+    pub repairing: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -31,10 +32,12 @@ pub(super) struct VisibleEnemyUnit {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct VisibleAttractor {
+    pub id: EntityId,
     pub x: f32,
     pub y: f32,
     pub hp: u16,
     pub max_hp: u16,
+    pub telegraph_left_sec: f32,
 }
 
 /// Strictly fair snapshot-equivalent view for a single bot (zero direct World leaks).
@@ -62,6 +65,7 @@ pub(super) struct BotView {
     pub nodes: usize,
     pub engines: usize,
     pub base_speed: f32,
+    pub base_move_target: Option<(f32, f32)>,
     pub base_focus_building_id: EntityId,
     pub combat_level_sum: u32,
     pub turret_dps_drain: f32,
@@ -144,6 +148,7 @@ impl World {
                 rel_y: b.rel_y,
                 hp: b.hp,
                 max_hp: b.max_hp,
+                repairing: b.repair_left_sec > 0.0,
             });
             match b.kind {
                 0 => {
@@ -301,20 +306,23 @@ impl World {
             }
         }
 
-        // Scan visible buildings & global attractors
+        // Scan visible buildings & global attractors (active + 20s spawn telegraphs, snapshot parity)
         let mut attractors = Vec::new();
         let mut visible_enemy_buildings = Vec::new();
-        let mut vis_b_stats: HashMap<PlayerId, (u8, u16, u16, u16, f32)> = HashMap::new(); // (hq_lvl, hq_hp, hq_max, gens, turret_pwr)
+        // (hq_lvl, hq_hp, hq_max, gens, turrets, turret_pwr)
+        let mut vis_b_stats: HashMap<PlayerId, (u8, u16, u16, u16, u16, f32)> = HashMap::new();
         for b in &self.buildings {
             if b.hp == 0 {
                 continue;
             }
             if b.owner_id == 0 && b.kind == 6 {
                 attractors.push(VisibleAttractor {
+                    id: b.id,
                     x: b.rel_x,
                     y: b.rel_y,
                     hp: b.hp,
                     max_hp: b.max_hp,
+                    telegraph_left_sec: 0.0,
                 });
                 continue;
             }
@@ -336,7 +344,9 @@ impl World {
                 continue;
             }
             visible_enemy_buildings.push((b.id, b.owner_id, b.kind, bx, by, b.hp));
-            let e = vis_b_stats.entry(b.owner_id).or_insert((1, 1400, 1400, 0, 0.0));
+            let e = vis_b_stats
+                .entry(b.owner_id)
+                .or_insert((1, 1400, 1400, 0, 0, 0.0));
             match b.kind {
                 0 => {
                     e.0 = b.level;
@@ -345,7 +355,8 @@ impl World {
                 }
                 1 => e.3 += 1,
                 2 => {
-                    e.4 += match b.level {
+                    e.4 += 1;
+                    e.5 += match b.level {
                         1 => 4.2,
                         2 => 7.2,
                         _ => 11.5,
@@ -353,6 +364,16 @@ impl World {
                 }
                 _ => {}
             }
+        }
+        for pa in &self.pending_attractors {
+            attractors.push(VisibleAttractor {
+                id: pa.id,
+                x: pa.x,
+                y: pa.y,
+                hp: 0,
+                max_hp: pa.max_hp,
+                telegraph_left_sec: pa.remaining_sec,
+            });
         }
 
         // Visible zones + global Top-3 positions (strictly deterministic order)
@@ -391,7 +412,12 @@ impl World {
                     ep.is_hive,
                     ep.spawn_protection_left > 0.0,
                 ));
-                let (ehq_lvl, ehq_hp, ehq_max, egens, etur) = vis_b_stats
+                let center_in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
+                    let dx = ez.x - cx;
+                    let dy = ez.y - cy;
+                    dx * dx + dy * dy <= cr * cr
+                });
+                let (ehq_lvl, ehq_hp, ehq_max, egens, mut eturs, mut etur) = vis_b_stats
                     .get(&zid)
                     .copied()
                     .unwrap_or_else(|| {
@@ -402,8 +428,17 @@ impl World {
                         } else {
                             1
                         };
-                        (lvl, 1400, 1400, 0, 0.0)
+                        (lvl, 1400, 1400, 0, 0, 0.0)
                     });
+                // Avoid downgrading known turret count on a partial edge glimpse without seeing base center
+                if !center_in_vis {
+                    if let Some(prev) = memory.get(&zid) {
+                        if prev.is_full_intel && (now_sec - prev.observed_at_sec) <= 12.0 {
+                            eturs = eturs.max(prev.turrets);
+                            etur = etur.max(prev.turret_power);
+                        }
+                    }
+                }
                 let edef = visible_def_power.get(&zid).copied().unwrap_or(0.0);
                 if ep.spawn_protection_left <= 0.0 {
                     memory.insert(
@@ -415,6 +450,7 @@ impl World {
                             hq_hp: ehq_hp,
                             hq_max_hp: ehq_max,
                             gens: egens,
+                            turrets: eturs,
                             turret_power: etur,
                             defending_unit_power: edef,
                             trophies: 0.0, // Never peek enemy trophies (snapshot parity)
@@ -446,6 +482,7 @@ impl World {
                             hq_hp: 2000,
                             hq_max_hp: 2000,
                             gens: u16::from(est_lvl) * 3,
+                            turrets: u16::from(est_lvl) * 2,
                             turret_power: f32::from(est_lvl) * 4.5,
                             defending_unit_power: f32::from(est_lvl) * 3.0,
                             trophies: 0.0,
@@ -492,6 +529,7 @@ impl World {
             nodes,
             engines,
             base_speed: self.base_speed_of(pid),
+            base_move_target: player.base_move_target,
             base_focus_building_id: player.base_focus_building_id,
             combat_level_sum,
             turret_dps_drain,

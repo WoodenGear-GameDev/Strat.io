@@ -191,6 +191,10 @@ mod tests {
                 last_hit_by: None,
                 last_hit_src: SRC_UNKNOWN,
                 ruin_left: 0.0,
+                repair_left_sec: 0.0,
+                repair_total_sec: 0.0,
+                repair_hp_left: 0,
+                repair_hp_accum: 0.0,
             });
         }
 
@@ -213,6 +217,10 @@ mod tests {
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
             ruin_left: 0.0,
+            repair_left_sec: 0.0,
+            repair_total_sec: 0.0,
+            repair_hp_left: 0,
+            repair_hp_accum: 0.0,
         });
 
         // Give Attacker an Archer (ranged) and a Raider (melee)

@@ -48,20 +48,21 @@ impl World {
                                 ctx.building_snapshot,
                                 ctx.players,
                             ) {
-                            Some((bid, bi, bx, by, br, bkind))
+                            let h_owner = ctx.building_snapshot[bi].map(|s| s.1).unwrap_or(0);
+                            Some((bid, bi, h_owner, bx, by, br, bkind))
                         } else {
                             ctx.building_snapshot
                                 .iter()
                                 .position(|s| s.is_some_and(|x| x.0 == fb_id))
-                                .map(|bi| (fb_id, bi, fx, fy, f_br, f_kind))
+                                .map(|bi| (fb_id, bi, f_owner, fx, fy, f_br, f_kind))
                         };
-                        if let Some((bid, bi, bx, by, br, bkind)) = resolved {
+                        if let Some((bid, bi, b_owner, bx, by, br, bkind)) = resolved {
                             u.target_id = bid;
                             u.target_idx = bi;
                             u.target_is_building = true;
                             return UnitTarget {
                                 unit: None,
-                                building: Some((bid, bi, bx, by, br, bkind)),
+                                building: Some((bid, bi, b_owner, bx, by, br, bkind)),
                                 hold_course: false,
                             };
                         }
@@ -164,12 +165,16 @@ impl World {
                                         ctx.players,
                                     )
                                 {
+                                    let h_owner =
+                                        ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
                                     u.target_id = h_bid;
                                     u.target_idx = h_bi;
                                     u.target_is_building = true;
                                     return UnitTarget {
                                         unit: None,
-                                        building: Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)),
+                                        building: Some((
+                                            h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind,
+                                        )),
                                         hold_course: if at_manual_target {
                                             false
                                         } else {
@@ -179,7 +184,7 @@ impl World {
                                 }
                                 return UnitTarget {
                                     unit: None,
-                                    building: Some((bid, u.target_idx, bx, by, br, bkind)),
+                                    building: Some((bid, u.target_idx, b_owner, bx, by, br, bkind)),
                                     hold_course: if at_manual_target {
                                         false
                                     } else {
@@ -226,7 +231,7 @@ impl World {
             u.target_id = uid;
             u.target_idx = idx;
             u.target_is_building = false;
-        } else if let Some((bid, idx, _, _, _, _)) = target.building {
+        } else if let Some((bid, idx, _, _, _, _, _)) = target.building {
             u.target_id = bid;
             u.target_idx = idx;
             u.target_is_building = true;
@@ -253,7 +258,7 @@ impl World {
     ) -> UnitTarget {
         let mut best_edge_dist = ctx.aggro_r;
         let mut target_unit: Option<(EntityId, usize, f32, f32)> = None;
-        let mut target_building: Option<(EntityId, usize, f32, f32, f32, u8)> = None;
+        let mut target_building: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> = None;
 
         if at_manual_target {
             if let Some(ro) = raw_order {
@@ -270,7 +275,7 @@ impl World {
                         let d_raw_edge = (d2.sqrt() - br).max(0.0);
                         if d_raw_edge <= 110.0 && d_raw_edge < best_b_d {
                             best_b_d = d_raw_edge;
-                            target_building = Some((bid, bi, bx, by, br, bkind));
+                            target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
                         }
                     });
                 if target_building.is_some() {
@@ -345,13 +350,13 @@ impl World {
                         {
                             best_prio = prio;
                             best_b_edge = edge_d;
-                            target_building = Some((bid, bi, bx, by, br, bkind));
+                            target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
                         }
                     });
             }
 
             // 2. Unit search by role
-            let titan_in_b_hit = target_building.is_some_and(|(_, _, bx, by, br, _)| {
+            let titan_in_b_hit = target_building.is_some_and(|(_, _, _, bx, by, br, _)| {
                 let dx = bx - u.x;
                 let dy = by - u.y;
                 let hit_d = my_r + br + 8.0;
@@ -459,7 +464,7 @@ impl World {
                         let edge_d = (d2.sqrt() - br).max(0.0);
                         if edge_d <= best_edge_dist {
                             best_edge_dist = edge_d;
-                            target_building = Some((bid, bi, bx, by, br, bkind));
+                            target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
                         }
                     });
             }
@@ -467,7 +472,7 @@ impl World {
 
         // Physical LoS enforcement: if chosen building target is shielded by another live enemy module,
         // redirect attack to the closest blocking enemy module on the ray.
-        if let Some((bid, _, bx, by, _, _)) = target_building {
+        if let Some((bid, _, _, bx, by, _, _)) = target_building {
             let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
             if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) = raycast_first_enemy_building(
                 u.x,
@@ -481,7 +486,8 @@ impl World {
                 ctx.players,
             ) {
                 if h_bid != bid {
-                    target_building = Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind));
+                    let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
+                    target_building = Some((h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind));
                 }
             }
         }

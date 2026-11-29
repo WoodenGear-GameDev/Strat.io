@@ -139,6 +139,18 @@ export function applySnapshotToState(
           });
         }
       }
+    } else if (oldB && oldB.repairDs > 0 && b.repairDs === 0 && b.hp > 0) {
+      const z = nextZones.get(b.ownerId) ?? state.zones.get(b.ownerId);
+      if (z) {
+        state.effects.push({
+          x: z.x + b.relX,
+          y: z.y + b.relY,
+          radius: 12,
+          maxRadius: 34,
+          color: "#81c995",
+          alpha: 0.85,
+        });
+      }
     }
   }
 
@@ -296,6 +308,7 @@ export function applySnapshotToState(
         }
         if (mergedId !== null) {
           state.activeSquad = mergedId;
+          state.lastSquadCentroidSquad = mergedId;
           state.droneFreezeHold = null;
         } else {
           const ownZone = state.zones.get(state.playerId);
@@ -319,6 +332,7 @@ export function applySnapshotToState(
             state.droneFreezeHold = null;
             state.activeSquad = 0;
             state.lastSquadCentroid = null;
+            state.lastSquadCentroidSquad = 0;
           }
         }
       } else if (state.activeSquad !== state.reinforceSquad) {

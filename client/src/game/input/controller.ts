@@ -85,7 +85,7 @@ export class InputController {
     this.callbacks.onUiChange();
   }
 
-  toggleActionMode(mode: "upgrade" | "sell"): void {
+  toggleActionMode(mode: "upgrade" | "repair" | "sell"): void {
     this.state.buildKind = null;
     this.state.rallySelectMode = false;
     this.state.teleportSelectMode = false;
@@ -115,7 +115,7 @@ export class InputController {
     this.state.selectedBuildingId = null;
     this.state.teleportSelectMode = !this.state.teleportSelectMode;
     if (this.state.teleportSelectMode) {
-      if (this.state.getDroneFocusTarget(1) !== null) {
+      if (this.state.getDroneFocusTarget(1, false) !== null) {
         this.state.cameraAnchor = "drones";
       } else {
         this.callbacks.onToast("Нет дронов — отправьте дронов для выбора дальнего места");
@@ -130,7 +130,7 @@ export class InputController {
       const { x, y } = this.state.pendingTeleport;
       if (!this.state.hasVisionAt(x, y)) {
         this.state.pendingTeleport = null;
-        this.callbacks.onToast("Телепорт возможен только в зоне взора дронов или базы");
+        this.callbacks.onToast("Гиперпрыжок возможен только в зоне взора дронов или базы");
         this.callbacks.onUiChange();
         return;
       }
@@ -151,6 +151,8 @@ export class InputController {
     this.state.pendingTeleport = null;
     if (squadId === 0) {
       this.state.activeSquad = 0;
+      this.state.lastSquadCentroid = null;
+      this.state.lastSquadCentroidSquad = 0;
       this.state.cameraAnchor = "hq";
       this.state.rallySelectMode = false;
       this.transport.send(encodeArmyCommand(0, 0, 0, 0));
@@ -160,13 +162,19 @@ export class InputController {
       const summaries = this.state.getSquadSummaries();
       const target = summaries.find((s) => s.squad === squadId && s.count > 0);
       if (target) {
+        if (this.state.activeSquad !== squadId) {
+          this.state.lastSquadCentroid = null;
+          this.state.lastSquadCentroidSquad = 0;
+        }
         this.state.activeSquad = squadId;
         this.state.cameraAnchor = "drones";
         this.state.rallySelectMode = true;
-        const focus = this.state.getDroneFocusTarget(1);
+        const focus = this.state.getDroneFocusTarget(1, false);
         if (focus) this.renderer.flyTo(focus.x, focus.y);
       } else {
         this.state.activeSquad = 0;
+        this.state.lastSquadCentroid = null;
+        this.state.lastSquadCentroidSquad = 0;
         this.state.cameraAnchor = "hq";
         this.state.rallySelectMode = false;
         this.transport.send(encodeArmyCommand(0, 0, 0, 0));
@@ -197,7 +205,7 @@ export class InputController {
   centerOnActiveFocus(): void {
     if (this.state.playerId === null) return;
     if (this.state.cameraAnchor === "drones" && this.state.activeSquad > 0) {
-      const focus = this.state.getDroneFocusTarget(1);
+      const focus = this.state.getDroneFocusTarget(1, false);
       if (focus) {
         this.renderer.flyTo(focus.x, focus.y);
         return;
@@ -217,7 +225,7 @@ export class InputController {
         return;
       }
       const garrison = summaries.find((s) => s.squad === 0)?.count ?? 0;
-      const focus = this.state.getDroneFocusTarget(1);
+      const focus = this.state.getDroneFocusTarget(1, false);
       if (garrison > 0 || focus !== null) {
         this.state.buildKind = null;
         this.state.actionMode = null;

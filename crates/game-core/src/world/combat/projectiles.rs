@@ -36,6 +36,8 @@ impl World {
 
         let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
         let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
+        let mut metric_dmg: Vec<(PlayerId, u8, u16)> = Vec::new();
+        let record_metrics = self.metrics_enabled;
 
         {
             let unit_grid = &self.unit_grid;
@@ -114,6 +116,9 @@ impl World {
                                     unit_snap[ui].4 = u.hp;
                                     u.last_hit_by = Some(p.owner_id);
                                     u.last_hit_src = p.src_tag;
+                                    if record_metrics && dealt > 0 {
+                                        metric_dmg.push((p.owner_id, p.src_tag, dealt));
+                                    }
                                     if u.owner_id != 0 {
                                         damaged_owners.insert(u.owner_id);
                                     }
@@ -163,6 +168,9 @@ impl World {
                                     }
                                     b.last_hit_by = Some(p.owner_id);
                                     b.last_hit_src = p.src_tag;
+                                    if record_metrics && dealt > 0 {
+                                        metric_dmg.push((p.owner_id, p.src_tag, dealt));
+                                    }
                                     if b.owner_id == 0 && b.kind == 6 && dealt > 0 {
                                         *attractor_damage
                                             .entry(b.id)
@@ -227,6 +235,9 @@ impl World {
                             unit_snap[ui].4 = u.hp;
                             u.last_hit_by = Some(p.owner_id);
                             u.last_hit_src = p.src_tag;
+                            if record_metrics && dealt > 0 {
+                                metric_dmg.push((p.owner_id, p.src_tag, dealt));
+                            }
                             if u.owner_id != 0 {
                                 damaged_owners.insert(u.owner_id);
                             }
@@ -247,6 +258,24 @@ impl World {
             });
         }
 
+        if record_metrics && !metric_dmg.is_empty() {
+            for (attacker, src_tag, dealt) in metric_dmg {
+                if let Some(ap) = self.players.get(&attacker) {
+                    if ap.is_bot && !ap.is_hive {
+                        let p_idx = usize::from(ap.bot_archetype)
+                            .min(crate::metrics::NUM_BOT_PROFILES - 1);
+                        let s_idx = match src_tag {
+                            0 => 0,
+                            1 => 1,
+                            2 => 2,
+                            20..=22 => 3,
+                            _ => 1,
+                        };
+                        self.metrics.profile_dmg_by_src[p_idx][s_idx] += u64::from(dealt);
+                    }
+                }
+            }
+        }
         for (pid, dmg, is_turret) in hq_dmg_by_owner {
             if let Some(pl) = self.players.get_mut(&pid) {
                 if is_turret {

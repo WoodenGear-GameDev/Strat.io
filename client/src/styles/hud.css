@@ -945,6 +945,10 @@
   border-color: #81c995;
 }
 
+.hq-regen-btn.active:disabled {
+  opacity: 0.92;
+}
+
 .bcard-barracks {
   display: flex;
   flex-direction: column;
@@ -1130,8 +1134,8 @@
 }
 
 .build-btn {
-  width: 68px;
-  min-width: 68px;
+  width: 74px;
+  min-width: 74px;
 }
 
 .cmd-btn {
@@ -1140,8 +1144,8 @@
 }
 
 .warp-btn {
-  width: 68px;
-  min-width: 68px;
+  width: 80px;
+  min-width: 80px;
 }
 
 .tool-btn:active:not(:disabled) {
@@ -1193,6 +1197,45 @@
   font-variant-numeric: tabular-nums;
   color: var(--md-tertiary);
   line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.tool-cost > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+.res-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 1.5px;
+  vertical-align: -1.5px;
+  line-height: 1;
+}
+
+.tool-cost .res-pair {
+  vertical-align: 0;
+}
+
+.res-ico {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.tool-cost .res-ico {
+  width: 9.5px;
+  height: 9.5px;
+}
+
+.btn-label {
+  display: inline;
+  line-height: 1.15;
 }
 
 /* M3 Expressive Active Shape Morphing on Dock Items */
@@ -1228,6 +1271,16 @@
   background: var(--md-success);
   color: var(--md-on-success);
   border-color: var(--md-success);
+}
+
+.action-repair-btn.active {
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+  border-color: var(--md-primary);
+}
+
+.action-repair-btn.active .hotkey {
+  color: var(--md-on-primary);
 }
 
 .action-sell-btn.active {

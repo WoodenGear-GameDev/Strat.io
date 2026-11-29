@@ -19,6 +19,18 @@ pub struct PendingTeleport {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct PendingAttractor {
+    pub id: EntityId,
+    pub x: f32,
+    pub y: f32,
+    pub ring: u8,
+    pub max_hp: u16,
+    pub radius: f32,
+    pub remaining_sec: f32,
+    pub total_sec: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct BotKnownTarget {
     pub x: f32,
     pub y: f32,
@@ -26,6 +38,7 @@ pub struct BotKnownTarget {
     pub hq_hp: u16,
     pub hq_max_hp: u16,
     pub gens: u16,
+    pub turrets: u16,
     pub turret_power: f32,
     pub defending_unit_power: f32,
     pub trophies: f32,
@@ -128,6 +141,10 @@ pub struct Building {
     pub last_hit_by: Option<PlayerId>,
     pub last_hit_src: u8,
     pub ruin_left: f32,
+    pub repair_left_sec: f32,
+    pub repair_total_sec: f32,
+    pub repair_hp_left: u16,
+    pub repair_hp_accum: f32,
 }
 
 #[derive(Debug, Clone)]

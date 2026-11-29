@@ -55,6 +55,6 @@ impl UnitStepCtx<'_> {
 
 pub(super) struct UnitTarget {
     pub unit: Option<(EntityId, usize, f32, f32)>,
-    pub building: Option<(EntityId, usize, f32, f32, f32, u8)>,
+    pub building: Option<(EntityId, usize, PlayerId, f32, f32, f32, u8)>,
     pub hold_course: bool,
 }

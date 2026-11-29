@@ -394,7 +394,10 @@ impl World {
             }
         }
 
-        for z in self.zones.values_mut() {
+        let players = &self.players;
+        let ring1_r = self.config.world.ring1_radius;
+        let ring2_r = self.config.world.ring2_radius;
+        for (&pid, z) in &mut self.zones {
             let max_r = (map_r - z.radius).max(0.0);
             let d2 = z.x * z.x + z.y * z.y;
             if d2 > max_r * max_r {
@@ -402,6 +405,18 @@ impl World {
                 if d > 0.001 {
                     z.x = z.x / d * max_r;
                     z.y = z.y / d * max_r;
+                }
+            } else if let Some(p) = players.get(&pid) {
+                if !p.is_hive && !p.hq_upgrade_shield && p.hq_level >= 2 {
+                    let ring_border = if p.hq_level == 2 { ring1_r } else { ring2_r };
+                    let min_r = (ring_border + z.radius + 60.0).min(max_r);
+                    if d2 < min_r * min_r {
+                        let d = d2.sqrt();
+                        if d > 0.001 {
+                            z.x = z.x / d * min_r;
+                            z.y = z.y / d * min_r;
+                        }
+                    }
                 }
             }
         }
@@ -434,12 +449,29 @@ impl World {
         let pressure_speed_step = self.config.world.cross_ring_drone_speed_step.clamp(0.0, 0.5);
         let pressure_dps_per_tier = self.config.world.cross_ring_drone_dps_per_tier.max(0.0);
         let raider_fort_mult = self.config.world.raider_fortified_dmg_mult.clamp(0.1, 2.0);
+        let raider_gen_mult = self.config.world.raider_generator_dmg_mult.clamp(0.1, 3.0);
         let cur_tick = self.tick;
         let kb_damp = (-6.5 * dt).exp();
 
         let mut squad_counters: HashMap<(PlayerId, u8), u16> = HashMap::new();
-        let patrol_omega: f32 = 0.45;
-        let patrol_base_angle = self.elapsed_sec * patrol_omega;
+        let elapsed_sec = self.elapsed_sec;
+
+        // Precompute dynamic enclosing circle (center + radius) for each base with garrison drones,
+        // so expanding the base with HQ upgrades or Nodes expands and re-centers the patrol orbit.
+        let mut garrison_owners: Vec<PlayerId> = Vec::new();
+        for u in &self.units {
+            if u.hp > 0 && u.owner_id != 0 && u.squad == 0 && !garrison_owners.contains(&u.owner_id)
+            {
+                garrison_owners.push(u.owner_id);
+            }
+        }
+        let mut base_patrol_circles: HashMap<PlayerId, (f32, f32, f32)> =
+            HashMap::with_capacity(garrison_owners.len());
+        for pid in garrison_owners {
+            if let Some(circle) = self.base_bounding_circle(pid) {
+                base_patrol_circles.insert(pid, circle);
+            }
+        }
 
         {
             let ctx = UnitStepCtx {
@@ -493,10 +525,10 @@ impl World {
                             })
                     };
                     if let Some((tx, ty)) = target_pos {
-                        if let Some(z) = zones.get(&u.owner_id) {
-                            let max_def_r = z.radius + ctx.aggro_r + 260.0;
-                            let dx = tx - z.x;
-                            let dy = ty - z.y;
+                        if let Some(&(pcx, pcy, p_base_r)) = base_patrol_circles.get(&u.owner_id) {
+                            let max_def_r = p_base_r + ctx.aggro_r + 260.0;
+                            let dx = tx - pcx;
+                            let dy = ty - pcy;
                             let d2 = dx * dx + dy * dy;
                             if d2 <= max_def_r * max_def_r {
                                 garrison_alert
@@ -704,6 +736,7 @@ impl World {
                     my_r,
                     unit_hit_r,
                     raider_fort_mult,
+                    raider_gen_mult,
                     &mut new_projectiles,
                     &mut unit_damage_events,
                     &mut building_damage_events,
@@ -773,34 +806,68 @@ impl World {
                                     let slot = *slot_entry;
                                     *slot_entry += 1;
 
-                                    let slot_angle = patrol_base_angle
+                                    let (pcx, pcy, p_base_r) = base_patrol_circles
+                                        .get(&u.owner_id)
+                                        .copied()
+                                        .unwrap_or((z.x, z.y, z.radius));
+                                    let orbit_r = if total > 14 {
+                                        p_base_r + 18.0 + ((slot % 2) as f32) * 18.0
+                                    } else {
+                                        p_base_r + 20.0
+                                    };
+                                    let eff_omega = (60.0 / orbit_r.max(95.0)).min(0.45);
+                                    let slot_angle = elapsed_sec * eff_omega
                                         + (slot as f32)
                                             * (std::f32::consts::TAU / (total as f32));
-                                    let orbit_r = if total > 14 {
-                                        z.radius + 16.0 + ((slot % 2) as f32) * 18.0
-                                    } else {
-                                        z.radius + 18.0
-                                    };
                                     let cos_a = slot_angle.cos();
                                     let sin_a = slot_angle.sin();
-                                    let mut tx = z.x + orbit_r * cos_a;
-                                    let mut ty = z.y + orbit_r * sin_a;
-                                    let mut slot_vx = -orbit_r * patrol_omega * sin_a;
-                                    let mut slot_vy = orbit_r * patrol_omega * cos_a;
+                                    let mut tx = pcx + orbit_r * cos_a;
+                                    let mut ty = pcy + orbit_r * sin_a;
+                                    let mut clamped_ring = false;
                                     if min_safe_r > 0.0 {
                                         let safe_r = min_safe_r + 18.0;
                                         let tr = tx.hypot(ty);
                                         if tr < safe_r && tr > 0.001 {
                                             tx = tx / tr * safe_r;
                                             ty = ty / tr * safe_r;
-                                            slot_vx = 0.0;
-                                            slot_vy = 0.0;
+                                            clamped_ring = true;
                                         }
                                     }
-                                    // Smooth feed-forward + proportional tracking (no start-stop jitter)
+                                    // Polar orbital tracking around the base center so drones orbit
+                                    // around the perimeter and never chord-cut through the base.
                                     let kp = 2.8;
-                                    let raw_vx = slot_vx + (tx - u.x) * kp;
-                                    let raw_vy = slot_vy + (ty - u.y) * kp;
+                                    let (raw_vx, raw_vy) = if clamped_ring {
+                                        ((tx - u.x) * kp, (ty - u.y) * kp)
+                                    } else {
+                                        let ux_rel = u.x - pcx;
+                                        let uy_rel = u.y - pcy;
+                                        let r_u = ux_rel.hypot(uy_rel);
+                                        let (rx, ry, theta_u) = if r_u > 1.0 {
+                                            (ux_rel / r_u, uy_rel / r_u, uy_rel.atan2(ux_rel))
+                                        } else {
+                                            (cos_a, sin_a, slot_angle)
+                                        };
+                                        let tx_hat = -ry;
+                                        let ty_hat = rx;
+                                        let mut dtheta = (slot_angle - theta_u) % std::f32::consts::TAU;
+                                        if dtheta > std::f32::consts::PI {
+                                            dtheta -= std::f32::consts::TAU;
+                                        } else if dtheta < -std::f32::consts::PI {
+                                            dtheta += std::f32::consts::TAU;
+                                        }
+                                        let mut v_rad = (orbit_r - r_u) * kp;
+                                        if r_u < p_base_r + 6.0 {
+                                            // Freshly spawned or displaced inside base: exit outward first
+                                            v_rad = v_rad.max(speed * 0.55);
+                                        }
+                                        let v_tan = orbit_r * eff_omega
+                                            + (orbit_r * dtheta * kp)
+                                                .clamp(-speed * 0.85, speed * 0.85);
+                                        (
+                                            rx * v_rad + tx_hat * v_tan,
+                                            ry * v_rad + ty_hat * v_tan,
+                                        )
+                                    };
                                     let raw_len = raw_vx.hypot(raw_vy);
                                     let max_patrol_v = speed * 0.85;
                                     if raw_len > max_patrol_v && raw_len > 0.001 {

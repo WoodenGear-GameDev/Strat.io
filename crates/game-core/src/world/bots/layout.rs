@@ -165,7 +165,7 @@ impl World {
             let desired_utype = if profile.scout_barrack_only {
                 0_u8
             } else if profile.prefer_node_snipe {
-                // NodeSniper: Raider-heavy for +30% vs Generators & fast surgical strikes
+                // NodeSniper: Raider-heavy for +15% vs Generators & fast surgical strikes
                 match b.level {
                     3.. => [0_u8, 0, 1, 0][slot],
                     2 => [0_u8, 1, 0, 0][slot],

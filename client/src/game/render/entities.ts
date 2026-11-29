@@ -223,10 +223,57 @@ export function drawBuildings(
         ctx.restore();
         break;
       }
-      case 3: // Дроны (Large hex)
+      case 3: { // Дроны (Large hex)
         drawPolygon(ctx, x, y, 30, 6);
-        ctx.fillStyle = isOwn ? "#284777" : isHive ? "#1b5e3a" : "#87373d";
+        const bayFill = isOwn ? "#284777" : isHive ? "#1b5e3a" : "#87373d";
+        const hatchFill = isOwn ? "#101f38" : isHive ? "#0b2e1b" : "#421519";
+        const hatchAccent = isOwn ? "#1f3860" : isHive ? "#14482c" : "#66242a";
+        ctx.fillStyle = bayFill;
         drawPolygon(ctx, x, y, 16, 4);
+
+        // Recessed launch hatch silhouette showing currently selected unit type
+        const reqUnit = (b.meta >> 2) & 0x07;
+        const unitType = reqUnit === 2 && b.level >= 3 ? 2 : reqUnit === 1 && b.level >= 2 ? 1 : 0;
+        ctx.save();
+        ctx.fillStyle = hatchFill;
+        ctx.strokeStyle = "rgba(7, 10, 16, 0.85)";
+        ctx.lineWidth = 1.2;
+        ctx.lineJoin = "round";
+        if (unitType === 2) {
+          // Титан — тяжёлый гексагональный люк
+          drawPolygon(ctx, x, y, 9.4, 6);
+          ctx.strokeStyle = hatchAccent;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          for (let i = 0; i < 6; i++) {
+            const a = (Math.PI / 3) * i;
+            const px = x + Math.cos(a) * 4.8;
+            const py = y + Math.sin(a) * 4.8;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.stroke();
+        } else if (unitType === 1) {
+          // Стрелок — ромбовидный люк с сердцевиной
+          drawPolygon(ctx, x, y, 9.6, 4);
+          ctx.fillStyle = hatchAccent;
+          ctx.strokeStyle = "rgba(7, 10, 16, 0.7)";
+          ctx.lineWidth = 0.9;
+          drawPolygon(ctx, x, y, 3.6, 4);
+        } else {
+          // Рейдер — вытянутый треугольный люк-истребитель
+          ctx.beginPath();
+          ctx.moveTo(x, y - 8.8);
+          ctx.lineTo(x + 6.4, y + 6.2);
+          ctx.lineTo(x, y + 3.4);
+          ctx.lineTo(x - 6.4, y + 6.2);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.restore();
+
         if ((b.meta & 1) !== 0) {
           ctx.fillStyle = "rgba(18, 19, 22, 0.85)";
           ctx.beginPath();
@@ -237,6 +284,7 @@ export function drawBuildings(
           ctx.fillRect(x + 1.5, y - 5, 3, 10);
         }
         break;
+      }
       case 5: // Узел (Large 1-hex module)
         ctx.fillStyle = isOwn ? "#3f8ca8" : isHive ? "#22784a" : "#d4556b";
         drawPolygon(ctx, x, y, 30, 6);
@@ -296,6 +344,25 @@ export function drawBuildings(
       } else {
         drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.88, hitFill, hitStroke, 2.2);
       }
+    }
+
+    if (b.repairDs > 0) {
+      const totalDs = Math.max(b.repairDs, b.repairTotalDs, 1);
+      const prog = Math.max(0, Math.min(1, 1 - b.repairDs / totalDs));
+      const arcR = isLargeBuilding(b.kind) ? 21 : 12.5;
+      ctx.save();
+      ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
+      ctx.lineWidth = 3.4;
+      ctx.beginPath();
+      ctx.arc(x, y, arcR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#81c995";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 }
@@ -542,7 +609,58 @@ export function drawAttractorsOverFog(
   ctx.translate(-camX, -camY);
 
   const pulse = (now % 2200) / 2200;
+  const teleTotalSec = Math.max(1, state.balance.pve?.attractor_telegraph_sec ?? 20);
   for (const a of state.attractors) {
+    if (a.hp === 0) {
+      // 20s spawn telegraph (invulnerable hologram visible through fog of war)
+      const remSec = a.maxHp * 0.1;
+      const prog = Math.max(0, Math.min(1, 1 - remSec / teleTotalSec));
+
+      const glowR = a.radius * 4.4;
+      const grad = ctx.createRadialGradient(a.x, a.y, a.radius * 0.25, a.x, a.y, glowR);
+      grad.addColorStop(0, "rgba(124, 242, 212, 0.30)");
+      grad.addColorStop(0.5, "rgba(255, 214, 102, 0.14)");
+      grad.addColorStop(1, "rgba(124, 242, 212, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Inward converging telegraph ring
+      const waveR = a.radius + (1 - pulse) * (a.radius * 3.4);
+      ctx.strokeStyle = `rgba(124, 242, 212, ${(pulse * 0.65).toFixed(2)})`;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, waveR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Ghost octagonal footprint + countdown arc
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.fillStyle = "rgba(32, 44, 48, 0.42)";
+      ctx.strokeStyle = "rgba(124, 242, 212, 0.78)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      drawPolygon(ctx, 0, 0, a.radius, 8);
+      ctx.setLineDash([]);
+      ctx.restore();
+
+      const startAng = -Math.PI / 2;
+      ctx.strokeStyle = "#ffd166";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, a.radius + 7, startAng, startAng + prog * Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = "#baf7e8";
+      ctx.font = "700 12px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`Маяк через ${Math.ceil(remSec)}с`, a.x, a.y - a.radius - 16);
+      continue;
+    }
+
     // Wide luminous beacon glow visible through fog of war
     const glowR = a.radius * 5.2;
     const grad = ctx.createRadialGradient(a.x, a.y, a.radius * 0.4, a.x, a.y, glowR);
@@ -615,7 +733,7 @@ export function drawAttractorsOverFog(
     ctx.save();
     ctx.translate(ix, iy);
     ctx.rotate(ang);
-    ctx.fillStyle = "rgba(255, 209, 102, 0.9)";
+    ctx.fillStyle = a.hp === 0 ? "rgba(124, 242, 212, 0.88)" : "rgba(255, 209, 102, 0.9)";
     ctx.strokeStyle = "#0e1013";
     ctx.lineWidth = 2;
     ctx.beginPath();

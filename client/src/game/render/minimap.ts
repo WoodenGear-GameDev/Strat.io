@@ -86,11 +86,29 @@ export function drawMinimap(
     ctx.fill();
   }
 
-  // Global Points of Interest (Attractors) visible through fog of war
+  // Global Points of Interest (Attractors & 20s Telegraphs) visible through fog of war
   const attrPulse = (now % 1800) / 1800;
   for (const a of state.attractors) {
     const ax = cx + a.x * scale;
     const ay = cy + a.y * scale;
+    if (a.hp === 0) {
+      ctx.strokeStyle = `rgba(124, 242, 212, ${((1 - attrPulse) * 0.9).toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(ax, ay, 3 + attrPulse * 9, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#7cf2d4";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - 4);
+      ctx.lineTo(ax + 4, ay);
+      ctx.lineTo(ax, ay + 4);
+      ctx.lineTo(ax - 4, ay);
+      ctx.closePath();
+      ctx.stroke();
+      continue;
+    }
     ctx.strokeStyle = `rgba(255, 209, 102, ${((1 - attrPulse) * 0.9).toFixed(2)})`;
     ctx.lineWidth = 1.5;
     ctx.beginPath();

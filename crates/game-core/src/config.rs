@@ -142,11 +142,11 @@ impl BalanceConfig {
             .and_then(|c| c.levels.first())
             .map(|l| l.trophy_cost)
             .filter(|&v| v > 0.0)
-            .unwrap_or(90.0);
+            .unwrap_or(180.0);
         let mult = cfg
             .map(|c| c.effects.node_cost_mult)
             .filter(|&v| v > 0.0)
-            .unwrap_or(1.65);
+            .unwrap_or(1.75);
         (base * mult.powi(existing_nodes)).round()
     }
 }
@@ -172,6 +172,8 @@ pub struct WorldConfig {
     pub ruin_block_sec: f32,
     #[serde(default = "default_repair_energy_per_hp")]
     pub repair_energy_per_hp: f32,
+    #[serde(default = "default_repair_full_duration_sec")]
+    pub repair_full_duration_sec: f32,
     #[serde(default = "default_tp_base")]
     pub teleport_base_cost: f32,
     #[serde(default = "default_tp_module")]
@@ -188,6 +190,8 @@ pub struct WorldConfig {
     pub turret_building_dmg_mult: f32,
     #[serde(default = "default_raider_fortified_dmg_mult")]
     pub raider_fortified_dmg_mult: f32,
+    #[serde(default = "default_raider_generator_dmg_mult")]
+    pub raider_generator_dmg_mult: f32,
     #[serde(default = "default_drone_kill_score_mult")]
     pub drone_kill_score_mult: f32,
     #[serde(default = "default_module_kill_score_mult")]
@@ -238,6 +242,9 @@ fn default_ruin_block_sec() -> f32 {
 fn default_repair_energy_per_hp() -> f32 {
     0.35
 }
+fn default_repair_full_duration_sec() -> f32 {
+    10.0
+}
 fn default_tp_base() -> f32 {
     80.0
 }
@@ -254,13 +261,16 @@ fn default_tp_charge_sec() -> f32 {
     1.05
 }
 fn default_max_base_speed() -> f32 {
-    125.0
+    155.0
 }
 fn default_turret_building_dmg_mult() -> f32 {
     1.30
 }
 fn default_raider_fortified_dmg_mult() -> f32 {
     0.55
+}
+fn default_raider_generator_dmg_mult() -> f32 {
+    1.15
 }
 fn default_drone_kill_score_mult() -> f32 {
     0.04
@@ -361,7 +371,7 @@ fn default_node_hex_radius() -> i32 {
 }
 
 fn default_node_cost_mult() -> f32 {
-    1.65
+    1.75
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,10 +416,15 @@ pub struct PveConfig {
     pub attractor_max_active: usize,
     pub attractor_initial_delay_sec: f32,
     pub attractor_spawn_interval_sec: f32,
+    pub attractor_telegraph_sec: f32,
     pub attractor_hp: u16,
+    pub attractor_hp_by_ring: [u16; 3],
     pub attractor_radius: f32,
     pub attractor_trophy_reward: f32,
+    pub attractor_trophy_by_ring: [f32; 3],
     pub attractor_energy_reward: f32,
+    pub attractor_energy_by_ring: [f32; 3],
+    pub attractor_score_by_ring: [f32; 3],
 }
 
 impl Default for PveConfig {
@@ -426,15 +441,20 @@ impl Default for PveConfig {
             hive_aggro_range: 650.0,
             hive_intruder_aggro_range: 1300.0,
             hive_wave_size: 5,
-            hive_hq_trophy_reward: 120.0,
+            hive_hq_trophy_reward: 90.0,
             hive_hq_energy_reward: 240.0,
             attractor_max_active: 2,
             attractor_initial_delay_sec: 18.0,
             attractor_spawn_interval_sec: 45.0,
-            attractor_hp: 2600,
+            attractor_telegraph_sec: 20.0,
+            attractor_hp: 11000,
+            attractor_hp_by_ring: [5500, 11000, 20000],
             attractor_radius: 36.0,
-            attractor_trophy_reward: 150.0,
-            attractor_energy_reward: 220.0,
+            attractor_trophy_reward: 320.0,
+            attractor_trophy_by_ring: [160.0, 320.0, 500.0],
+            attractor_energy_reward: 700.0,
+            attractor_energy_by_ring: [350.0, 700.0, 1200.0],
+            attractor_score_by_ring: [300.0, 500.0, 750.0],
         }
     }
 }

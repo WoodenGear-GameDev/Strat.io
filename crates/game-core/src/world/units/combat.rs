@@ -19,6 +19,7 @@ impl World {
         my_r: f32,
         unit_hit_r: f32,
         raider_fort_mult: f32,
+        raider_gen_mult: f32,
         new_projectiles: &mut Vec<Projectile>,
         unit_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
         building_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
@@ -71,7 +72,7 @@ impl World {
                 vx = (dx / dist) * speed;
                 vy = (dy / dist) * speed;
             }
-        } else if let Some((bid, bi, bx, by, br, bkind)) = target.building {
+        } else if let Some((bid, bi, b_owner, bx, by, br, bkind)) = target.building {
             let dx = bx - u.x;
             let dy = by - u.y;
             let d2 = dx * dx + dy * dy;
@@ -82,12 +83,17 @@ impl World {
             };
             if d2 <= hit_dist * hit_dist {
                 if u.attack_cooldown_left <= 0.0 {
+                    let is_attractor = b_owner == 0 && bkind == 6;
                     let b_dmg = if u.kind == 0 {
-                        match bkind {
-                            // Raider: +30% vs Generators, raider_fort_mult (-45%) vs fortified HQ/Turrets/Nodes, 100% vs Factories/Engines
-                            1 => (f32::from(damage) * 1.30).round() as u16,
-                            0 | 2 | 5 => ((f32::from(damage) * raider_fort_mult).round() as u16).max(1),
-                            _ => damage,
+                        if is_attractor || matches!(bkind, 0 | 2 | 5) {
+                            // Raider: raider_fort_mult (-45%) vs fortified HQ/Turrets/Nodes/Attractors
+                            ((f32::from(damage) * raider_fort_mult).round() as u16).max(1)
+                        } else if bkind == 1 {
+                            // Raider: raider_gen_mult (+15%) vs Generators
+                            (f32::from(damage) * raider_gen_mult).round() as u16
+                        } else {
+                            // 100% vs Factories (kind 3) & player Engines (kind 6, owner != 0)
+                            damage
                         }
                     } else {
                         damage
@@ -272,6 +278,8 @@ impl World {
 
         let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
         let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
+        let mut metric_dmg: Vec<(PlayerId, u8, u16)> = Vec::new();
+        let record_metrics = self.metrics_enabled;
         {
             let units = &mut self.units;
             let buildings = &mut self.buildings;
@@ -283,6 +291,9 @@ impl World {
                     target.hp = target.hp.saturating_sub(dmg);
                     target.last_hit_by = Some(attacker);
                     target.last_hit_src = src_kind;
+                    if record_metrics && dealt > 0 {
+                        metric_dmg.push((attacker, src_kind, dealt));
+                    }
                     if target.owner_id != 0 {
                         damaged_owners.insert(target.owner_id);
                     }
@@ -303,6 +314,9 @@ impl World {
                     target.hp = target.hp.saturating_sub(dmg);
                     target.last_hit_by = Some(attacker);
                     target.last_hit_src = src_kind;
+                    if record_metrics && dealt > 0 {
+                        metric_dmg.push((attacker, src_kind, dealt));
+                    }
                     if target.owner_id == 0 && target.kind == 6 && dealt > 0 {
                         *attractor_damage
                             .entry(target.id)
@@ -319,6 +333,23 @@ impl World {
                         let sr = owner_rings.get(&attacker).copied().unwrap_or(0);
                         let dr = owner_rings.get(&target.owner_id).copied().unwrap_or(1);
                         tl.log_damage(src_kind, DST_BUILDING_OFFSET + target.kind, sr, dr, dealt);
+                    }
+                }
+            }
+        }
+        if record_metrics && !metric_dmg.is_empty() {
+            for (attacker, src_kind, dealt) in metric_dmg {
+                if let Some(ap) = self.players.get(&attacker) {
+                    if ap.is_bot && !ap.is_hive {
+                        let p_idx = usize::from(ap.bot_archetype)
+                            .min(crate::metrics::NUM_BOT_PROFILES - 1);
+                        let s_idx = match src_kind {
+                            0 => 0,
+                            1 => 1,
+                            2 => 2,
+                            _ => 0,
+                        };
+                        self.metrics.profile_dmg_by_src[p_idx][s_idx] += u64::from(dealt);
                     }
                 }
             }

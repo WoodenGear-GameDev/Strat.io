@@ -119,7 +119,11 @@ export function getSquadSummariesOf(
   return list;
 }
 
-export function getDroneFocusTargetOf(state: ClientGameState, alpha: number): Point2D | null {
+export function getDroneFocusTargetOf(
+  state: ClientGameState,
+  alpha: number,
+  commit = true,
+): Point2D | null {
   if (state.playerId === null) return null;
 
   let targetSquad = state.activeSquad;
@@ -154,13 +158,18 @@ export function getDroneFocusTargetOf(state: ClientGameState, alpha: number): Po
     if (!caughtUp) {
       return { x: state.droneFreezeHold.x, y: state.droneFreezeHold.y };
     }
-    state.droneFreezeHold = null;
+    if (commit) {
+      state.droneFreezeHold = null;
+    }
   }
+
+  const sameCentroid =
+    state.lastSquadCentroidSquad === targetSquad ? state.lastSquadCentroid : null;
 
   if (pts.length > 0) {
     const orderPt = state.squadOrders.get(targetSquad);
     if (targetSquad > 0 && state.reinforceSquad === targetSquad) {
-      const holdRef = state.lastSquadCentroid ?? orderPt;
+      const holdRef = sameCentroid ?? orderPt;
       if (holdRef) {
         let minD = Infinity;
         for (const p of pts) {
@@ -170,35 +179,67 @@ export function getDroneFocusTargetOf(state: ClientGameState, alpha: number): Po
         if (minD > 420) return holdRef;
       }
     }
-    const refPt = orderPt ?? state.lastSquadCentroid;
-    let lead = pts[0];
-    if (refPt && pts.length > 1) {
-      let bestD = Infinity;
-      for (const p of pts) {
-        const d = Math.hypot(p.x - refPt.x, p.y - refPt.y);
-        if (d < bestD) {
-          bestD = d;
-          lead = p;
+
+    let cx = pts[0].x;
+    let cy = pts[0].y;
+    if (pts.length > 1) {
+      // Smooth Gaussian-weighted cluster center (no discrete lead-drone flips or hard cutoff jumps)
+      const invTwoSigma2 = 1 / (2 * 260 * 260);
+      if (sameCentroid) {
+        cx = sameCentroid.x;
+        cy = sameCentroid.y;
+      } else {
+        let bestScore = -1;
+        for (let i = 0; i < pts.length; i++) {
+          const pi = pts[i];
+          let density = 0;
+          for (let j = 0; j < pts.length; j++) {
+            const dx = pts[j].x - pi.x;
+            const dy = pts[j].y - pi.y;
+            density += Math.exp(-(dx * dx + dy * dy) * invTwoSigma2);
+          }
+          if (orderPt) {
+            const od = Math.hypot(pi.x - orderPt.x, pi.y - orderPt.y);
+            density /= 1 + od / 1200;
+          }
+          if (density > bestScore) {
+            bestScore = density;
+            cx = pi.x;
+            cy = pi.y;
+          }
+        }
+      }
+
+      for (let iter = 0; iter < 2; iter++) {
+        let sx = 0;
+        let sy = 0;
+        let wSum = 0;
+        for (let i = 0; i < pts.length; i++) {
+          const p = pts[i];
+          const dx = p.x - cx;
+          const dy = p.y - cy;
+          const w = Math.exp(-(dx * dx + dy * dy) * invTwoSigma2) + 1e-4;
+          sx += p.x * w;
+          sy += p.y * w;
+          wSum += w;
+        }
+        if (wSum > 0) {
+          cx = sx / wSum;
+          cy = sy / wSum;
         }
       }
     }
-    let sx = 0;
-    let sy = 0;
-    let cnt = 0;
-    for (const p of pts) {
-      if (!refPt || Math.hypot(p.x - lead.x, p.y - lead.y) <= 360) {
-        sx += p.x;
-        sy += p.y;
-        cnt += 1;
-      }
+
+    const pt = { x: cx, y: cy };
+    if (commit) {
+      state.lastSquadCentroid = pt;
+      state.lastSquadCentroidSquad = targetSquad;
     }
-    const pt = cnt > 0 ? { x: sx / cnt, y: sy / cnt } : lead;
-    state.lastSquadCentroid = pt;
     return pt;
   }
 
   if (targetSquad > 0 && state.reinforceSquad === targetSquad) {
-    const holdRef = state.lastSquadCentroid ?? state.squadOrders.get(targetSquad);
+    const holdRef = sameCentroid ?? state.squadOrders.get(targetSquad);
     if (holdRef) return holdRef;
   }
 

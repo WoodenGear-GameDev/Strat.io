@@ -2,6 +2,7 @@ import { getBuildingConfigByKind, getBuildingRadius } from "../balance.ts";
 import {
   encodeArmyCommand,
   encodeBuild,
+  encodeRepairBuilding,
   encodeSellBuilding,
   encodeSetBaseMoveOrFocus,
   encodeSetSquadTarget,
@@ -94,6 +95,25 @@ export function tryActionOnBuildingAtWorld(
     return;
   }
 
+  if (mode === "repair") {
+    if (b.repairDs > 0) {
+      if (isDirectClick) ctrl.callbacks.onToast("Здание уже ремонтируется");
+      return;
+    }
+    if (b.hp >= b.maxHp) {
+      if (isDirectClick) ctrl.callbacks.onToast("Здание уже полностью цело");
+      return;
+    }
+    const perHp = ctrl.state.balance.world.repair_energy_per_hp ?? 0.35;
+    if (ctrl.state.energy < perHp) {
+      if (isDirectClick) ctrl.callbacks.onToast("Недостаточно Энергии");
+      return;
+    }
+    ctrl.lastActedBuildingId = hitId;
+    ctrl.transport.send(encodeRepairBuilding(hitId));
+    return;
+  }
+
   const cfg = getBuildingConfigByKind(ctrl.state.balance, b.kind);
   const nextLvl = cfg?.levels[b.level];
   const hqLevel = ctrl.state.getHqLevel();
@@ -144,7 +164,7 @@ export function tryPaintBuildAtWorld(
     if (showFeedbackToast) {
       const tCost = ctrl.state.dynamicBuildTrophyCost(ctrl.state.buildKind);
       ctrl.callbacks.onToast(
-        ctrl.state.trophies < tCost ? "Недостаточно Трофеев" : "Недостаточно Энергии",
+        ctrl.state.trophies < tCost ? "Недостаточно Эссенции" : "Недостаточно Энергии",
       );
     }
     return;
@@ -218,7 +238,7 @@ export function handlePrimaryAction(
   if (minimapHit) {
     if (ctrl.state.teleportSelectMode) {
       issueSquadOrder(ctrl, minimapHit.x, minimapHit.y, true);
-      if (ctrl.state.getDroneFocusTarget(1) !== null) {
+      if (ctrl.state.getDroneFocusTarget(1, false) !== null) {
         ctrl.state.cameraAnchor = "drones";
         ctrl.callbacks.onToast("Дроны летят в точку — выберите место в их взоре");
       } else {
@@ -260,9 +280,18 @@ export function handlePrimaryAction(
 
   if (ctrl.state.teleportSelectMode) {
     if (!ctrl.state.hasVisionAt(w.x, w.y)) {
-      ctrl.callbacks.onToast("Телепорт возможен только в зоне взора (у дронов)");
+      ctrl.callbacks.onToast("Гиперпрыжок возможен только в зоне взора (у дронов)");
       ctrl.callbacks.onUiChange();
       return false;
+    }
+    const ownZone = ctrl.state.zones.get(ctrl.state.playerId);
+    if (ownZone) {
+      const minR = ctrl.state.minRadiusForHq(ctrl.state.getHqLevel(), ownZone.radius);
+      if (Math.hypot(w.x, w.y) < minR) {
+        ctrl.callbacks.onToast("Гиперпрыжок внутрь младшего кольца запрещён");
+        ctrl.callbacks.onUiChange();
+        return false;
+      }
     }
     if (isTouch) {
       ctrl.state.pendingTeleport = { x: w.x, y: w.y };

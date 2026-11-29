@@ -195,6 +195,14 @@ impl World {
             } else {
                 b.meta
             };
+            let (repair_ds, repair_total_ds) = if b.hp > 0 && b.repair_left_sec > 0.0 {
+                (
+                    (b.repair_left_sec * 10.0).ceil().clamp(1.0, 255.0) as u8,
+                    (b.repair_total_sec * 10.0).ceil().clamp(1.0, 255.0) as u8,
+                )
+            } else {
+                (0, 0)
+            };
             buildings.push(SnapshotBuilding {
                 id: b.id,
                 owner_id: b.owner_id,
@@ -206,6 +214,19 @@ impl World {
                 hp: b.hp,
                 max_hp: b.max_hp,
                 angle: b.angle,
+                repair_ds,
+                repair_total_ds,
+            });
+        }
+        // Global Beacon spawn telegraphs visible through fog of war (hp = 0, max_hp = remaining deciseconds)
+        for pa in &self.pending_attractors {
+            attractors.push(SnapshotAttractor {
+                id: pa.id,
+                x: pa.x,
+                y: pa.y,
+                hp: 0,
+                max_hp: (pa.remaining_sec * 10.0).ceil().clamp(1.0, u16::MAX as f32) as u16,
+                radius: pa.radius,
             });
         }
 
@@ -378,6 +399,8 @@ impl World {
             out.extend_from_slice(&b.hp.to_le_bytes());
             out.extend_from_slice(&b.max_hp.to_le_bytes());
             out.push(b.angle);
+            out.push(b.repair_ds);
+            out.push(b.repair_total_ds);
         }
 
         out.extend_from_slice(&(units.len() as u16).to_le_bytes());

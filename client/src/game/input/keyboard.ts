@@ -50,6 +50,7 @@ export function bindKeyboardEvents(ctrl: InputController): void {
       e.preventDefault();
       ctrl.cycleSquad(1);
     } else if (e.code === "KeyU") ctrl.toggleActionMode("upgrade");
+    else if (e.code === "KeyR") ctrl.toggleActionMode("repair");
     else if (e.code === "KeyX") ctrl.toggleActionMode("sell");
     else if (e.code === "KeyT") ctrl.toggleTeleportMode();
     else if (e.code === "Space") {

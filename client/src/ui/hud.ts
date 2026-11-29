@@ -11,6 +11,15 @@ import type { CanvasRenderer } from "../game/renderer.ts";
 import type { ClientGameState } from "../game/state.ts";
 import type { WsTransport } from "../transport/wsTransport.ts";
 
+const ENERGY_ICO_SVG =
+  '<svg class="res-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4.5 13.5H11L10 22l9.5-11.5H13L13 2z" fill="currentColor" /></svg>';
+const ESSENCE_ICO_SVG =
+  '<svg class="res-ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12,3 20,12 12,21 4,12" fill="none" stroke="currentColor" stroke-width="2.2" /></svg>';
+
+function resPairHtml(amount: number | string, icoSvg: string): string {
+  return `<span class="res-pair">${icoSvg}<span>${amount}</span></span>`;
+}
+
 export class HudController {
   private hudEnergy = document.getElementById("hud-energy") as HTMLElement;
   private hudEnergyRate = document.getElementById("hud-energy-rate") as HTMLElement;
@@ -57,6 +66,7 @@ export class HudController {
   private confirmCancelBtn = document.getElementById("confirm-cancel-btn") as HTMLButtonElement;
 
   private btnActionUpgrade = document.getElementById("btn-action-upgrade") as HTMLButtonElement;
+  private btnActionRepair = document.getElementById("btn-action-repair") as HTMLButtonElement;
   private btnActionSell = document.getElementById("btn-action-sell") as HTMLButtonElement;
   private squadBar = document.getElementById("squad-bar") as HTMLDivElement;
   private btnTeleport = document.getElementById("btn-teleport") as HTMLButtonElement;
@@ -72,7 +82,14 @@ export class HudController {
 
   private toastTimer: number | undefined;
   private lastSquadBarKey = "";
+  private htmlCache = new WeakMap<HTMLElement, string>();
   private input: InputController | null = null;
+
+  private setHtml(el: HTMLElement, html: string): void {
+    if (this.htmlCache.get(el) === html) return;
+    this.htmlCache.set(el, html);
+    el.innerHTML = html;
+  }
 
   constructor(
     private state: ClientGameState,
@@ -112,6 +129,7 @@ export class HudController {
     }
 
     this.btnActionUpgrade.addEventListener("click", () => input.toggleActionMode("upgrade"));
+    this.btnActionRepair.addEventListener("click", () => input.toggleActionMode("repair"));
     this.btnActionSell.addEventListener("click", () => input.toggleActionMode("sell"));
     this.btnTeleport.addEventListener("click", () => input.toggleTeleportMode());
     this.btnCenter.addEventListener("click", () => input.centerOnBase());
@@ -198,19 +216,23 @@ export class HudController {
       const costEl = document.getElementById(`cost-${kind}`);
       if (costEl) {
         if (beaconLocked) {
-          costEl.textContent = "Ядро 3";
+          this.setHtml(costEl, "Ядро 3");
+        } else if (c > 0 && tc > 0) {
+          this.setHtml(costEl, `${resPairHtml(c, ENERGY_ICO_SVG)}${resPairHtml(tc, ESSENCE_ICO_SVG)}`);
         } else if (tc > 0) {
-          costEl.textContent = `${c}/${tc}⚔`;
+          this.setHtml(costEl, resPairHtml(tc, ESSENCE_ICO_SVG));
+        } else if (c > 0) {
+          this.setHtml(costEl, resPairHtml(c, ENERGY_ICO_SVG));
         } else {
-          costEl.textContent = c > 0 ? String(c) : "—";
+          this.setHtml(costEl, "—");
         }
       }
       const hk = kind === 5 ? 4 : kind === 6 ? 5 : kind;
       btn.title = beaconLocked
         ? "Узел [4] (нужно Ядро Ур. 3)"
         : tc > 0
-          ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c}⚡ + ${tc}⚔)`
-          : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}]`;
+          ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии + ${tc} эссенции)`
+          : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии)`;
       btn.classList.toggle(
         "cant-afford",
         !beaconLocked &&
@@ -219,6 +241,7 @@ export class HudController {
     }
 
     this.btnActionUpgrade.classList.toggle("active", this.state.actionMode === "upgrade");
+    this.btnActionRepair.classList.toggle("active", this.state.actionMode === "repair");
     this.btnActionSell.classList.toggle("active", this.state.actionMode === "sell");
     const ownTp =
       this.state.playerId !== null
@@ -228,7 +251,7 @@ export class HudController {
     this.btnTeleport.disabled = Boolean(ownTp);
     this.teleportLabel.textContent = ownTp
       ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%`
-      : "Телепорт";
+      : "Гиперпрыжок";
     this.btnCenter.classList.toggle("active", this.state.cameraAnchor === "drones");
     this.camAnchorLabel.textContent =
       this.state.cameraAnchor === "drones" && this.state.activeSquad > 0
@@ -245,7 +268,7 @@ export class HudController {
         this.state.pendingTeleport.y,
       );
       this.confirmOkBtn.disabled = this.state.energy < cost;
-      this.confirmOkLabel.textContent = `Телепорт (${cost})`;
+      this.setHtml(this.confirmOkLabel, `Гиперпрыжок (${resPairHtml(cost, ENERGY_ICO_SVG)})`);
       this.confirmBar.classList.remove("hidden");
     } else {
       this.confirmOkBtn.disabled = false;
@@ -268,7 +291,8 @@ export class HudController {
         const maxAllowedLvl = Math.min(3, hqLevel + 1);
         const tierBlocked = b.kind !== 0 && b.level >= maxAllowedLvl;
         const missingHp = Math.max(0, Math.ceil(b.maxHp - b.hp));
-        const showRepair = missingHp > 0;
+        const isRepairing = b.repairDs > 0;
+        const showRepair = missingHp > 0 || isRepairing;
         const showBarracks = b.kind === 3;
 
         this.bcardHq.classList.toggle("hidden", !showRepair);
@@ -276,11 +300,33 @@ export class HudController {
         this.bcardUpgrade.classList.remove("hidden");
 
         if (showRepair) {
-          const perHp = this.state.balance.world.repair_energy_per_hp ?? 0.35;
-          const repairCost = Math.ceil(missingHp * perHp);
-          this.bcardHqRegen.classList.remove("active");
-          this.bcardHqRegen.disabled = this.state.energy < perHp;
-          this.bcardHqRegen.textContent = `Ремонт (+${missingHp} HP · ${repairCost}⚡)`;
+          if (isRepairing) {
+            const remSec = b.repairDs * 0.1;
+            this.bcardHqRegen.classList.add("active");
+            this.bcardHqRegen.disabled = true;
+            this.setHtml(this.bcardHqRegen, `Ремонт... ${remSec.toFixed(1)}с`);
+          } else {
+            const perHp = this.state.balance.world.repair_energy_per_hp ?? 0.35;
+            const fullDur = Math.max(
+              0.6,
+              this.state.balance.world.repair_full_duration_sec ?? 10.0,
+            );
+            const affordableHp = Math.floor(
+              Math.max(0, this.state.energy) / Math.max(0.01, perHp),
+            );
+            const healHp = Math.min(missingHp, affordableHp > 0 ? affordableHp : missingHp);
+            const repairCost = Math.ceil(healHp * perHp);
+            const durSec = Math.max(
+              0.6,
+              Math.min(fullDur, (healHp / Math.max(1, b.maxHp)) * fullDur),
+            );
+            this.bcardHqRegen.classList.remove("active");
+            this.bcardHqRegen.disabled = this.state.energy < perHp;
+            this.setHtml(
+              this.bcardHqRegen,
+              `<span class="btn-label">Ремонт (+${healHp} HP · ${resPairHtml(repairCost, ENERGY_ICO_SVG)} · ${durSec.toFixed(1)}с)</span>`,
+            );
+          }
         }
 
         if (showBarracks) {
@@ -294,43 +340,58 @@ export class HudController {
             if (uCfg) {
               const sup = uCfg.supply_cost ?? (idx === 2 ? 3 : 1);
               const uCost = Math.round(uCfg.cost ?? 0);
-              const costStr = uCost > 0 ? ` ${uCost}⚡` : "";
-              btn.textContent =
-                sup > 1 ? `${uCfg.name}${costStr} [${sup}]` : `${uCfg.name}${costStr}`;
+              const costStr = uCost > 0 ? ` ${resPairHtml(uCost, ENERGY_ICO_SVG)}` : "";
+              this.setHtml(
+                btn,
+                `<span class="btn-label">${sup > 1 ? `${uCfg.name}${costStr} [${sup}]` : `${uCfg.name}${costStr}`}</span>`,
+              );
             }
             btn.classList.toggle("active", unitType === idx);
             btn.disabled = (idx === 1 && b.level < 2) || (idx === 2 && b.level < 3);
           });
         }
 
-        if (tierBlocked) {
+        if (!nextLvl) {
           this.bcardUpgrade.disabled = true;
-          this.bcardUpgradeLabel.textContent = `Нужно Ядро Ур.${b.level}`;
-        } else if (nextLvl) {
+          this.setHtml(this.bcardUpgradeLabel, "Макс. ур.");
+        } else if (tierBlocked) {
+          this.bcardUpgrade.disabled = true;
+          this.setHtml(this.bcardUpgradeLabel, `Нужно Ядро Ур.${b.level}`);
+        } else {
           const tCost = nextLvl.trophy_cost ?? 0;
           const eCost = nextLvl.cost ?? 0;
           if (tCost > 0 && eCost <= 0) {
             this.bcardUpgrade.disabled = this.state.trophies < tCost;
-            this.bcardUpgradeLabel.textContent = `Улучшить (${tCost} ⚔)`;
+            this.setHtml(
+              this.bcardUpgradeLabel,
+              `Улучшить (${resPairHtml(tCost, ESSENCE_ICO_SVG)})`,
+            );
           } else if (tCost > 0) {
             this.bcardUpgrade.disabled =
               this.state.energy < eCost || this.state.trophies < tCost;
-            this.bcardUpgradeLabel.textContent = `Улучшить (${eCost}⚡/${tCost}⚔)`;
+            this.setHtml(
+              this.bcardUpgradeLabel,
+              `Улучшить (${resPairHtml(eCost, ENERGY_ICO_SVG)} ${resPairHtml(tCost, ESSENCE_ICO_SVG)})`,
+            );
           } else {
             this.bcardUpgrade.disabled = this.state.energy < eCost;
-            this.bcardUpgradeLabel.textContent = `Улучшить (${eCost}⚡)`;
+            this.setHtml(
+              this.bcardUpgradeLabel,
+              `Улучшить (${resPairHtml(eCost, ENERGY_ICO_SVG)})`,
+            );
           }
-        } else {
-          this.bcardUpgrade.disabled = true;
-          this.bcardUpgradeLabel.textContent = "Макс. ур.";
         }
 
         this.bcardSell.classList.toggle("hidden", b.kind === 0);
         if (b.kind !== 0) {
           const eRef = this.state.computeSellRefund(b);
           const tRef = this.state.computeSellTrophyRefund(b);
-          this.bcardSellLabel.textContent =
-            tRef > 0 ? `Продать (+${eRef}⚡/+${tRef}⚔)` : `Продать (+${eRef}⚡)`;
+          this.setHtml(
+            this.bcardSellLabel,
+            tRef > 0
+              ? `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)} ${resPairHtml(`+${tRef}`, ESSENCE_ICO_SVG)})`
+              : `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)})`,
+          );
         }
 
         this.buildingCard.classList.remove("hidden");

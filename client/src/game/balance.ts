@@ -59,12 +59,16 @@ export interface WorldBalanceConfig {
   hq_upgrade_shield_sec: number;
   ruin_block_sec?: number;
   repair_energy_per_hp: number;
+  repair_full_duration_sec?: number;
   teleport_base_cost: number;
   teleport_module_cost: number;
   teleport_dist_factor: number;
   teleport_ring_penalty: number;
   teleport_charge_sec: number;
   max_base_speed?: number;
+  turret_building_dmg_mult?: number;
+  raider_fortified_dmg_mult?: number;
+  raider_generator_dmg_mult?: number;
   teleport_patrol_pull_speed: number;
   teleport_zone_clearance: number;
   teleport_node_clearance: number;
@@ -97,10 +101,15 @@ export interface PveBalanceConfig {
   attractor_max_active: number;
   attractor_initial_delay_sec: number;
   attractor_spawn_interval_sec: number;
+  attractor_telegraph_sec?: number;
   attractor_hp: number;
+  attractor_hp_by_ring?: number[];
   attractor_radius: number;
   attractor_trophy_reward: number;
+  attractor_trophy_by_ring?: number[];
   attractor_energy_reward: number;
+  attractor_energy_by_ring?: number[];
+  attractor_score_by_ring?: number[];
 }
 
 export interface BalanceConfig {
@@ -142,7 +151,7 @@ export function getNodeHexRadius(balance: BalanceConfig): number {
 export function getNodeTrophyCost(balance: BalanceConfig, existingNodes: number): number {
   const cfg = getBuildingConfigByKind(balance, 5) ?? DEFAULT_BALANCE.buildings.beacon;
   const base = cfg.levels[0]?.trophy_cost ?? 0;
-  const mult = cfg.effects?.node_cost_mult ?? 1.65;
+  const mult = cfg.effects?.node_cost_mult ?? 1.75;
   return Math.round(base * Math.pow(mult, existingNodes));
 }
 

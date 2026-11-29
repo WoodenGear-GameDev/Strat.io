@@ -64,6 +64,7 @@ export class ClientGameState {
   reinforceSquad = 0;
   squadOrders = new Map<number, { x: number; y: number; focusBuildingId?: number }>();
   lastSquadCentroid: Point2D | null = null;
+  lastSquadCentroidSquad = 0;
   droneFreezeHold: { squad: number; x: number; y: number } | null = null;
   pendingNewSquadTarget: { x: number; y: number; focusBuildingId?: number } | null = null;
   pendingNewSquadPrevIds: Set<number> | null = null;
@@ -71,7 +72,7 @@ export class ClientGameState {
   baseFocusBuildingId: number | null = null;
 
   buildKind: number | null = null;
-  actionMode: "upgrade" | "sell" | null = null;
+  actionMode: "upgrade" | "repair" | "sell" | null = null;
   rallySelectMode = false;
   teleportSelectMode = false;
   pendingTeleport: Point2D | null = null;
@@ -192,8 +193,8 @@ export class ClientGameState {
     return getSquadSummariesOf(this);
   }
 
-  getDroneFocusTarget(alpha: number): Point2D | null {
-    return getDroneFocusTargetOf(this, alpha);
+  getDroneFocusTarget(alpha: number, commit = true): Point2D | null {
+    return getDroneFocusTargetOf(this, alpha, commit);
   }
 
   getVisionCircles(
@@ -235,6 +236,7 @@ export class ClientGameState {
     this.activeSquad = 0;
     this.squadOrders.clear();
     this.lastSquadCentroid = null;
+    this.lastSquadCentroidSquad = 0;
     this.droneFreezeHold = null;
     this.pendingNewSquadTarget = null;
     this.pendingNewSquadPrevIds = null;

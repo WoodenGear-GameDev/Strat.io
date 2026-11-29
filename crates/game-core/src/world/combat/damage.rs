@@ -94,7 +94,7 @@ impl World {
                 let base_t = if victim_is_hive {
                     0.0
                 } else {
-                    unit_cost * if turret_kill { 0.12 } else { 0.32 }
+                    unit_cost * if turret_kill { 0.08 } else { 0.10 }
                 };
                 let base_s = unit_cost * self.config.world.drone_kill_score_mult;
 
@@ -126,8 +126,9 @@ impl World {
             return Vec::new();
         }
 
-        // (killer, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, victim_hq)
-        let mut building_destroyers: Vec<(PlayerId, u8, u8, f32, f32, f32, bool, u8)> = Vec::new();
+        // (killer, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, victim_hq, is_cascade)
+        let mut building_destroyers: Vec<(PlayerId, u8, u8, f32, f32, f32, bool, u8, bool)> =
+            Vec::new();
         // (attractor_id, max_hp, ring, last_hit_by)
         let mut dead_attractors: Vec<(u32, u16, u8, Option<PlayerId>)> = Vec::new();
         let mut hq_destroyed_owners: Vec<(PlayerId, Option<PlayerId>, u8)> = Vec::new();
@@ -193,6 +194,7 @@ impl World {
                             victim_t,
                             is_hive_owner,
                             victim_hq,
+                            false,
                         ));
                     }
                     if b.kind == 0 {
@@ -263,7 +265,7 @@ impl World {
         }
 
         // Honest fixed-point BFS detachment on any destroyed non-HQ module (sorted for determinism);
-        // attacker receives 100% reward for every detached module.
+        // attacker receives 50% reward for every detached module.
         let mut affected_sorted: Vec<(PlayerId, (Option<PlayerId>, u8, bool, u8))> =
             affected_owners.into_iter().collect();
         affected_sorted.sort_unstable_by_key(|&(oid, _)| oid);
@@ -283,18 +285,36 @@ impl World {
                         0.0,
                         is_hive_owner,
                         victim_hq,
+                        true,
                     ));
                 }
             }
         }
 
-        // Distribute Attractor rewards: 75% proportional to damage (>=15% max_hp) + 25% last-hit
+        // Distribute Attractor rewards: 75% proportional to damage (>=15% max_hp) + 25% last-hit.
+        // Per-ring pools are final (no additional x1.2 multiplier in Ring 3).
         for (attr_id, max_hp, ring, killer_opt) in dead_attractors {
-            let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
-            let total_e = self.config.pve.attractor_energy_reward * ring_bonus;
-            let total_t = self.config.pve.attractor_trophy_reward * ring_bonus;
-            let total_s = 400.0 * ring_bonus;
+            let r_idx = usize::from(ring.clamp(1, 3) - 1);
+            let total_e = self.config.pve.attractor_energy_by_ring[r_idx];
+            let total_t = self.config.pve.attractor_trophy_by_ring[r_idx];
+            let total_s = self.config.pve.attractor_score_by_ring[r_idx];
             let dmg_map = self.attractor_damage.remove(&attr_id).unwrap_or_default();
+            let activated_at = self.attractor_activated_at.remove(&attr_id);
+            if self.metrics_enabled {
+                let contestants = dmg_map
+                    .iter()
+                    .filter(|&(&pid, &d)| {
+                        d > 0 && !self.players.get(&pid).is_some_and(|p| p.is_hive)
+                    })
+                    .count() as u64;
+                self.metrics.beacons_destroyed += 1;
+                self.metrics.beacon_contestants_sum += contestants;
+                if let Some(t0) = activated_at {
+                    self.metrics
+                        .beacon_ttk_sec
+                        .push((self.elapsed_sec - t0).max(0.0));
+                }
+            }
             let min_dmg = ((u32::from(max_hp) * 15) / 100).max(1);
             let mut eligible: Vec<(PlayerId, u32)> = dmg_map
                 .into_iter()
@@ -363,10 +383,20 @@ impl World {
             }
         }
 
-        for (k, ring, bkind, invested_cost, invested_trophies, victim_t, is_hive_owner, victim_hq)
-            in building_destroyers
+        for (
+            k,
+            ring,
+            bkind,
+            invested_cost,
+            invested_trophies,
+            victim_t,
+            is_hive_owner,
+            victim_hq,
+            is_cascade,
+        ) in building_destroyers
         {
             let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
+            let cascade_mult = if is_cascade { 0.5 } else { 1.0 };
             let is_hq = bkind == 0;
             if self.metrics_enabled && !is_hive_owner && !is_hq {
                 self.metrics.total_modules_destroyed += 1;
@@ -401,14 +431,20 @@ impl World {
                     2 => 650.0,
                     _ => 1000.0,
                 };
+                let hq_base_t = match victim_hq {
+                    0 | 1 => 100.0,
+                    2 => 200.0,
+                    _ => 350.0,
+                };
                 (
                     (invested_cost * 0.60).max(140.0),
-                    80.0 + victim_t * 0.50,
+                    hq_base_t + victim_t * 0.25,
                     hq_score,
                 )
             } else {
-                let node_bonus = if bkind == 5 {
-                    invested_trophies * 0.25
+                // Normal modules: 4% of invested energy. Nodes (5) & Engines (6): 4% energy + 20% invested Essence.
+                let essence_bonus = if bkind == 5 || bkind == 6 {
+                    invested_trophies * 0.20
                 } else {
                     0.0
                 };
@@ -421,14 +457,14 @@ impl World {
                 };
                 (
                     invested_cost * 0.60,
-                    invested_cost * 0.18 + node_bonus,
+                    invested_cost * 0.04 + essence_bonus,
                     mod_score,
                 )
             };
 
-            let gained_t = (base_t * ring_bonus).round();
-            let gained_e = (base_e * ring_bonus).round();
-            let gained_s = (base_s * ring_bonus).round().max(1.0) as u32;
+            let gained_t = (base_t * ring_bonus * cascade_mult).round();
+            let gained_e = (base_e * ring_bonus * cascade_mult).round();
+            let gained_s = (base_s * ring_bonus * cascade_mult).round().max(1.0) as u32;
             let mut killer_is_hive = false;
             if let Some(p) = self.players.get_mut(&k) {
                 killer_is_hive = p.is_hive;
@@ -578,6 +614,11 @@ impl World {
                                     self.metrics.cross_ring_kills_by_pair[pair_idx] += 1;
                                     let c_bin = if cause_idx == 0 { 0 } else { 1 };
                                     self.metrics.cross_ring_kills_by_cause[c_bin] += 1;
+                                    if v_ring > p.hq_level {
+                                        self.metrics.cross_ring_victim_ventured_out += 1;
+                                    } else {
+                                        self.metrics.cross_ring_victim_in_home_ring += 1;
+                                    }
                                 }
                             }
                         }

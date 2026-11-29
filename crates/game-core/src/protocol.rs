@@ -74,6 +74,8 @@ pub struct SnapshotBuilding {
     pub hp: u16,
     pub max_hp: u16,
     pub angle: u8,
+    pub repair_ds: u8,
+    pub repair_total_ds: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -306,7 +308,7 @@ impl ClientMessage {
 
 pub const SNAPSHOT_HEADER_BYTES: usize = 26;
 pub const SNAPSHOT_ZONE_BYTES: usize = 20;
-pub const SNAPSHOT_BUILDING_BYTES: usize = 24;
+pub const SNAPSHOT_BUILDING_BYTES: usize = 26;
 pub const SNAPSHOT_UNIT_BYTES: usize = 22;
 pub const SNAPSHOT_PROJECTILE_BYTES: usize = 17;
 pub const SNAPSHOT_TELEPORT_BYTES: usize = 13;
@@ -441,6 +443,8 @@ impl ServerMessage {
                     out.extend_from_slice(&b.hp.to_le_bytes());
                     out.extend_from_slice(&b.max_hp.to_le_bytes());
                     out.push(b.angle);
+                    out.push(b.repair_ds);
+                    out.push(b.repair_total_ds);
                 }
 
                 out.extend_from_slice(&(units.len() as u16).to_le_bytes());

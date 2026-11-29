@@ -329,6 +329,21 @@ impl World {
         if target_r < min_r || target_r > max_map_r {
             return Some(12);
         }
+        if hq_lvl >= 2 {
+            let ring_border = if hq_lvl == 2 {
+                self.config.world.ring1_radius
+            } else {
+                self.config.world.ring2_radius
+            };
+            for b in &self.buildings {
+                if b.owner_id == player_id && b.kind == 5 && b.hp > 0 {
+                    let node_r = (target_x + b.rel_x).hypot(target_y + b.rel_y);
+                    if node_r < ring_border + beacon_ext_radius(b.level) + 20.0 {
+                        return Some(12);
+                    }
+                }
+            }
+        }
         if !self.has_vision_at(player_id, target_x, target_y) {
             return Some(18);
         }
@@ -449,6 +464,12 @@ impl World {
         }
 
         for (pid, tx, ty) in completed {
+            let hq_lvl = self.hq_level_of(pid);
+            let zone_r = self.zones.get(&pid).map(|z| z.radius).unwrap_or(0.0);
+            let min_r = self.min_radius_for_hq(hq_lvl, zone_r);
+            if min_r > 0.0 && tx.hypot(ty) < min_r {
+                continue;
+            }
             let Some((dx, dy, from_r)) = self.zones.get_mut(&pid).map(|z| {
                 let from_r = z.x.hypot(z.y);
                 let dx = tx - z.x;

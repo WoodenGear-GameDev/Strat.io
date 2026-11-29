@@ -13,14 +13,16 @@
     "hq_upgrade_shield_sec": 15.0,
     "ruin_block_sec": 3.0,
     "repair_energy_per_hp": 0.35,
+    "repair_full_duration_sec": 10.0,
     "teleport_base_cost": 80.0,
     "teleport_module_cost": 25.0,
     "teleport_dist_factor": 0.15,
     "teleport_ring_penalty": 0.25,
     "teleport_charge_sec": 1.05,
-    "max_base_speed": 125.0,
+    "max_base_speed": 155.0,
     "turret_building_dmg_mult": 1.30,
     "raider_fortified_dmg_mult": 0.55,
+    "raider_generator_dmg_mult": 1.15,
     "drone_kill_score_mult": 0.04,
     "module_kill_score_mult": 0.20,
     "teleport_patrol_pull_speed": 320.0,
@@ -59,7 +61,7 @@
         },
         {
           "cost": 0.0,
-          "trophy_cost": 85.0,
+          "trophy_cost": 160.0,
           "energy_cap": 950.0,
           "hp": 2300,
           "income_per_sec": 5.0,
@@ -72,7 +74,7 @@
         },
         {
           "cost": 0.0,
-          "trophy_cost": 190.0,
+          "trophy_cost": 360.0,
           "energy_cap": 1050.0,
           "hp": 3000,
           "income_per_sec": 8.0,
@@ -229,13 +231,13 @@
       "name": "Узел",
       "radius": 28.0,
       "levels": [
-        { "cost": 130.0, "trophy_cost": 90.0, "hp": 900 },
-        { "cost": 280.0, "trophy_cost": 180.0, "hp": 1400 },
-        { "cost": 520.0, "trophy_cost": 340.0, "hp": 2000 }
+        { "cost": 130.0, "trophy_cost": 180.0, "hp": 900 },
+        { "cost": 280.0, "trophy_cost": 140.0, "hp": 1600 },
+        { "cost": 520.0, "trophy_cost": 240.0, "hp": 2500 }
       ],
       "effects": {
         "node_hex_radius": 2,
-        "node_cost_mult": 1.65
+        "node_cost_mult": 1.75
       }
     },
     "engine": {
@@ -243,9 +245,9 @@
       "name": "Движок",
       "radius": 28.0,
       "levels": [
-        { "cost": 50.0, "trophy_cost": 10.0, "hp": 260, "thrust": 520.0 },
-        { "cost": 120.0, "trophy_cost": 15.0, "hp": 420, "thrust": 900.0 },
-        { "cost": 240.0, "trophy_cost": 25.0, "hp": 600, "thrust": 1350.0 }
+        { "cost": 50.0, "trophy_cost": 35.0, "hp": 260, "thrust": 950.0 },
+        { "cost": 120.0, "trophy_cost": 65.0, "hp": 420, "thrust": 1650.0 },
+        { "cost": 240.0, "trophy_cost": 120.0, "hp": 600, "thrust": 2500.0 }
       ],
       "effects": {}
     }
@@ -303,14 +305,19 @@
     "hive_aggro_range": 650.0,
     "hive_intruder_aggro_range": 1300.0,
     "hive_wave_size": 5,
-    "hive_hq_trophy_reward": 120.0,
+    "hive_hq_trophy_reward": 90.0,
     "hive_hq_energy_reward": 240.0,
     "attractor_max_active": 2,
     "attractor_initial_delay_sec": 18.0,
     "attractor_spawn_interval_sec": 45.0,
-    "attractor_hp": 2600,
+    "attractor_telegraph_sec": 20.0,
+    "attractor_hp": 11000,
+    "attractor_hp_by_ring": [5500, 11000, 20000],
     "attractor_radius": 36.0,
-    "attractor_trophy_reward": 150.0,
-    "attractor_energy_reward": 220.0
+    "attractor_trophy_reward": 320.0,
+    "attractor_trophy_by_ring": [160.0, 320.0, 500.0],
+    "attractor_energy_reward": 700.0,
+    "attractor_energy_by_ring": [350.0, 700.0, 1200.0],
+    "attractor_score_by_ring": [300.0, 500.0, 750.0]
   }
 }

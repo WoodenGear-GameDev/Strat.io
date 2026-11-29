@@ -17,6 +17,10 @@ export class CameraController {
   private transferElapsed = 0;
   private transferVelX = 0;
   private transferVelY = 0;
+  private droneTargetX: number | null = null;
+  private droneTargetY: number | null = null;
+  private droneVelX = 0;
+  private droneVelY = 0;
 
   reset(): void {
     this.lastFrameMs = null;
@@ -33,6 +37,10 @@ export class CameraController {
     this.transferElapsed = 0;
     this.transferVelX = 0;
     this.transferVelY = 0;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
+    this.droneVelX = 0;
+    this.droneVelY = 0;
   }
 
   zoomAt(factor: number): void {
@@ -48,16 +56,24 @@ export class CameraController {
     this.transferFollowActive = false;
     this.transferVelX = 0;
     this.transferVelY = 0;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
+    this.droneVelX = 0;
+    this.droneVelY = 0;
   }
 
   flyTo(wx: number, wy: number): void {
     this.camFlyTarget = { x: wx, y: wy };
     this.camFollowPaused = false;
     this.transferFollowActive = false;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
   }
 
   resumeFollow(): void {
     this.camFollowPaused = false;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
   }
 
   panBy(screenDx: number, screenDy: number): void {
@@ -66,6 +82,10 @@ export class CameraController {
     this.transferFollowActive = false;
     this.transferVelX = 0;
     this.transferVelY = 0;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
+    this.droneVelX = 0;
+    this.droneVelY = 0;
     this.camX -= screenDx / this.zoom;
     this.camY -= screenDy / this.zoom;
   }
@@ -97,6 +117,10 @@ export class CameraController {
       this.transferElapsed = 0;
       this.transferVelX = 0;
       this.transferVelY = 0;
+      this.droneTargetX = null;
+      this.droneTargetY = null;
+      this.droneVelX = 0;
+      this.droneVelY = 0;
     }
 
     if (state.playerId === null) return;
@@ -124,6 +148,10 @@ export class CameraController {
       this.transferFollowActive = false;
       this.transferVelX = 0;
       this.transferVelY = 0;
+      this.droneTargetX = null;
+      this.droneTargetY = null;
+      this.droneVelX = 0;
+      this.droneVelY = 0;
     }
     this.lastOwnZonePos = { x: ownX, y: ownY };
 
@@ -146,12 +174,19 @@ export class CameraController {
 
     if (state.activeSquad !== this.lastTrackedSquad) {
       this.lastTrackedSquad = state.activeSquad;
+      this.droneTargetX = null;
+      this.droneTargetY = null;
+      this.droneVelX = 0;
+      this.droneVelY = 0;
       if (state.activeSquad > 0) {
         this.camFollowPaused = false;
         this.camFlyTarget = null;
         this.transferFollowActive = false;
       }
     }
+
+    const followingDrones =
+      !this.camFollowPaused && state.cameraAnchor === "drones" && state.activeSquad > 0;
 
     if (this.transferFollowActive) {
       if (transferring) {
@@ -183,22 +218,60 @@ export class CameraController {
         this.transferVelY = 0;
         this.transferFollowActive = false;
       }
-    } else if (!this.camFollowPaused && state.cameraAnchor === "drones" && state.activeSquad > 0) {
+    } else if (followingDrones) {
+      this.camFlyTarget = null;
       const droneFocus = state.getDroneFocusTarget(alpha);
       if (droneFocus) {
-        const dx = droneFocus.x - this.camX;
-        const dy = droneFocus.y - this.camY;
+        // Stage 1: Deadzone-buffered low-pass target absorbs combat/orbit wobble without lag
+        const deadzone = 22;
+        if (this.droneTargetX === null || this.droneTargetY === null) {
+          this.droneTargetX = droneFocus.x;
+          this.droneTargetY = droneFocus.y;
+        } else {
+          const tdx = droneFocus.x - this.droneTargetX;
+          const tdy = droneFocus.y - this.droneTargetY;
+          const td = Math.hypot(tdx, tdy);
+          if (td > 2200) {
+            this.droneTargetX = droneFocus.x;
+            this.droneTargetY = droneFocus.y;
+          } else if (td > deadzone) {
+            const goalX = droneFocus.x - (tdx / td) * deadzone;
+            const goalY = droneFocus.y - (tdy / td) * deadzone;
+            const targetRate = 1 - Math.exp(-8 * dt);
+            this.droneTargetX += (goalX - this.droneTargetX) * targetRate;
+            this.droneTargetY += (goalY - this.droneTargetY) * targetRate;
+          }
+        }
+
+        // Stage 2: Critically damped spring prevents abrupt snaps & side-to-side jitter
+        const dx = this.droneTargetX - this.camX;
+        const dy = this.droneTargetY - this.camY;
         const d = Math.hypot(dx, dy);
         if (d > 2200) {
-          this.camX = droneFocus.x;
-          this.camY = droneFocus.y;
+          this.camX = this.droneTargetX;
+          this.camY = this.droneTargetY;
+          this.droneVelX = 0;
+          this.droneVelY = 0;
         } else {
-          const followRate = 1 - Math.exp(-12 * dt);
-          this.camX += dx * followRate;
-          this.camY += dy * followRate;
+          const farT = Math.min(1, d / 500);
+          const omega = 5.5 + 4.0 * farT;
+          const x = omega * dt;
+          const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+          const changeX = this.camX - this.droneTargetX;
+          const changeY = this.camY - this.droneTargetY;
+          const tempX = (this.droneVelX + omega * changeX) * dt;
+          const tempY = (this.droneVelY + omega * changeY) * dt;
+          this.droneVelX = (this.droneVelX - omega * tempX) * exp;
+          this.droneVelY = (this.droneVelY - omega * tempY) * exp;
+          this.camX = this.droneTargetX + (changeX + tempX) * exp;
+          this.camY = this.droneTargetY + (changeY + tempY) * exp;
         }
       }
     } else if (this.camFlyTarget) {
+      this.droneTargetX = null;
+      this.droneTargetY = null;
+      this.droneVelX = 0;
+      this.droneVelY = 0;
       const dx = this.camFlyTarget.x - this.camX;
       const dy = this.camFlyTarget.y - this.camY;
       const d = Math.hypot(dx, dy);
@@ -211,16 +284,26 @@ export class CameraController {
         this.camX += dx * followRate;
         this.camY += dy * followRate;
       }
+    } else {
+      this.droneTargetX = null;
+      this.droneTargetY = null;
+      this.droneVelX = 0;
+      this.droneVelY = 0;
     }
 
-    // Clamp camera smoothly inside the union of all active vision circles,
-    // unless holding camera at a reinforced squad or frozen on a lead drone's death spot.
+    // Clamp camera smoothly inside active vision circles ONLY when not auto-tracking/flying to owned focus
+    // (preventing vision-circle ping-pong when a squad spreads >580px or during cross-fog camera transitions).
     const holdingDroneFreeze =
       state.cameraAnchor === "drones" &&
       state.activeSquad > 0 &&
       (state.reinforceSquad === state.activeSquad ||
         state.droneFreezeHold?.squad === state.activeSquad);
-    if (!holdingDroneFreeze && visionCircles.length > 0) {
+    const allowVisionClamp =
+      !holdingDroneFreeze &&
+      !followingDrones &&
+      !this.transferFollowActive &&
+      this.camFlyTarget === null;
+    if (allowVisionClamp && visionCircles.length > 0) {
       let inside = false;
       let bestDist = Infinity;
       let projX = ownX;

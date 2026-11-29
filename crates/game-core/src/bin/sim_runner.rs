@@ -32,6 +32,12 @@ struct ProfileSummary {
     avg_lv3_engines: f64,
     #[serde(default)]
     avg_lv3_speed: f64,
+    /// [Tur, Fab, GenHex, Eng, Node] average live counts at HQ Lv3
+    #[serde(default)]
+    avg_lv3_build: [f64; 5],
+    /// [Raider, Gunner, Titan, Turret] damage share (%)
+    #[serde(default)]
+    dmg_share_pct: [f64; 4],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +64,19 @@ struct AggregatedReport {
     cross_ring_kills_by_pair: [u32; 3],
     #[serde(default)]
     cross_ring_kills_by_cause: [u32; 2],
+    #[serde(default)]
+    cross_ring_victim_in_home_ring: u32,
+    #[serde(default)]
+    cross_ring_victim_ventured_out: u32,
+    #[serde(default)]
+    beacons_destroyed: u32,
+    #[serde(default)]
+    beacon_contestants_avg: f64,
+    #[serde(default)]
+    beacon_ttk_med_sec: f32,
+    /// Global damage share (%) across all bots: [Raider, Gunner, Titan, Turret]
+    #[serde(default)]
+    dmg_share_pct: [f64; 4],
     pressure_field_drone_deaths: u32,
     #[serde(default)]
     pressure_field_deaths_by_src: [u32; 3],
@@ -196,6 +215,13 @@ fn run_batch(
             agg.profile_lv3_alive_ticks[i] += m.profile_lv3_alive_ticks[i];
             agg.profile_lv3_engines_ticks[i] += m.profile_lv3_engines_ticks[i];
             agg.profile_lv3_speed_sum_ticks[i] += m.profile_lv3_speed_sum_ticks[i];
+            agg.profile_lv3_turrets_ticks[i] += m.profile_lv3_turrets_ticks[i];
+            agg.profile_lv3_factories_ticks[i] += m.profile_lv3_factories_ticks[i];
+            agg.profile_lv3_generators_ticks[i] += m.profile_lv3_generators_ticks[i];
+            agg.profile_lv3_nodes_ticks[i] += m.profile_lv3_nodes_ticks[i];
+            for s in 0..4 {
+                agg.profile_dmg_by_src[i][s] += m.profile_dmg_by_src[i][s];
+            }
             agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
             for j in 0..NUM_BOT_PROFILES {
                 agg.kill_matrix[i][j] += m.kill_matrix[i][j];
@@ -222,6 +248,11 @@ fn run_batch(
         agg.turret_ready_with_target_ticks += m.turret_ready_with_target_ticks;
         agg.turret_starved_ticks += m.turret_starved_ticks;
         agg.cross_ring_kills += m.cross_ring_kills;
+        agg.cross_ring_victim_in_home_ring += m.cross_ring_victim_in_home_ring;
+        agg.cross_ring_victim_ventured_out += m.cross_ring_victim_ventured_out;
+        agg.beacons_destroyed += m.beacons_destroyed;
+        agg.beacon_contestants_sum += m.beacon_contestants_sum;
+        agg.beacon_ttk_sec.extend(m.beacon_ttk_sec);
         agg.pressure_field_drone_deaths += m.pressure_field_drone_deaths;
         agg.hive_intercept_kills += m.hive_intercept_kills;
         agg.total_modules_destroyed += m.total_modules_destroyed;
@@ -245,14 +276,39 @@ fn run_batch(
     }
 
     let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
+    let mut global_dmg = [0_u64; 4];
     let mut profiles = Vec::with_capacity(NUM_BOT_PROFILES);
     for (i, &pid) in BotProfileId::ALL.iter().enumerate() {
         let alive = agg.profile_alive_ticks[i].max(1);
+        let lv3_alive = agg.profile_lv3_alive_ticks[i].max(1) as f64;
         let k = agg.profile_kills[i];
         let d = agg.profile_deaths[i];
         let slots = profile_bot_slots(bots, i);
         let top3_pct = (agg.profile_top3_ticks[i] as f64 / total_top3 as f64) * 100.0;
         let top3_per_slot = top3_pct / (slots.max(1) as f64);
+        let mut p_dmg_sum = 0_u64;
+        for s in 0..4 {
+            p_dmg_sum += agg.profile_dmg_by_src[i][s];
+            global_dmg[s] += agg.profile_dmg_by_src[i][s];
+        }
+        let p_dmg_denom = p_dmg_sum.max(1) as f64;
+        let dmg_share_pct = [
+            agg.profile_dmg_by_src[i][0] as f64 / p_dmg_denom * 100.0,
+            agg.profile_dmg_by_src[i][1] as f64 / p_dmg_denom * 100.0,
+            agg.profile_dmg_by_src[i][2] as f64 / p_dmg_denom * 100.0,
+            agg.profile_dmg_by_src[i][3] as f64 / p_dmg_denom * 100.0,
+        ];
+        let avg_lv3_build = if agg.profile_lv3_alive_ticks[i] > 0 {
+            [
+                agg.profile_lv3_turrets_ticks[i] as f64 / lv3_alive,
+                agg.profile_lv3_factories_ticks[i] as f64 / lv3_alive,
+                agg.profile_lv3_generators_ticks[i] as f64 / (3.0 * lv3_alive),
+                agg.profile_lv3_engines_ticks[i] as f64 / lv3_alive,
+                agg.profile_lv3_nodes_ticks[i] as f64 / lv3_alive,
+            ]
+        } else {
+            [0.0; 5]
+        };
         profiles.push(ProfileSummary {
             profile: pid.name().to_string(),
             ru: pid.short_ru().to_string(),
@@ -267,12 +323,19 @@ fn run_batch(
             kd: f64::from(k) / f64::from(d.max(1)),
             avg_engines_per_base: agg.profile_engines_ticks[i] as f64 / alive as f64,
             avg_base_speed: agg.profile_base_speed_sum_ticks[i] / alive as f64,
-            avg_lv3_engines: agg.profile_lv3_engines_ticks[i] as f64
-                / agg.profile_lv3_alive_ticks[i].max(1) as f64,
-            avg_lv3_speed: agg.profile_lv3_speed_sum_ticks[i]
-                / agg.profile_lv3_alive_ticks[i].max(1) as f64,
+            avg_lv3_engines: agg.profile_lv3_engines_ticks[i] as f64 / lv3_alive,
+            avg_lv3_speed: agg.profile_lv3_speed_sum_ticks[i] / lv3_alive,
+            avg_lv3_build,
+            dmg_share_pct,
         });
     }
+    let global_dmg_denom = global_dmg.iter().sum::<u64>().max(1) as f64;
+    let global_dmg_share_pct = [
+        global_dmg[0] as f64 / global_dmg_denom * 100.0,
+        global_dmg[1] as f64 / global_dmg_denom * 100.0,
+        global_dmg[2] as f64 / global_dmg_denom * 100.0,
+        global_dmg[3] as f64 / global_dmg_denom * 100.0,
+    ];
 
     let total_min = (agg.total_sec / 60.0).max(0.001);
     let total_ticks = agg.ticks.max(1) as f64;
@@ -313,6 +376,16 @@ fn run_batch(
         cross_ring_kills: agg.cross_ring_kills,
         cross_ring_kills_by_pair: agg.cross_ring_kills_by_pair,
         cross_ring_kills_by_cause: agg.cross_ring_kills_by_cause,
+        cross_ring_victim_in_home_ring: agg.cross_ring_victim_in_home_ring,
+        cross_ring_victim_ventured_out: agg.cross_ring_victim_ventured_out,
+        beacons_destroyed: agg.beacons_destroyed,
+        beacon_contestants_avg: if agg.beacons_destroyed > 0 {
+            agg.beacon_contestants_sum as f64 / f64::from(agg.beacons_destroyed)
+        } else {
+            0.0
+        },
+        beacon_ttk_med_sec: percentile_f32(&mut agg.beacon_ttk_sec, 0.50),
+        dmg_share_pct: global_dmg_share_pct,
         pressure_field_drone_deaths: agg.pressure_field_drone_deaths,
         pressure_field_deaths_by_src: agg.pressure_field_deaths_by_src,
         pressure_field_deaths_by_profile: agg.pressure_field_deaths_by_profile,
@@ -386,6 +459,36 @@ fn print_report(r: &AggregatedReport) {
         );
     }
 
+    println!("\n[1b] Lv3 Build (Tur/Fab/GenHex/Eng/Node) & Damage Share:");
+    println!(
+        "{:<15} {:>5} {:>5} {:>6} {:>5} {:>5}  | {:>7} {:>7} {:>7} {:>7}",
+        "Profile", "Tur", "Fab", "GenHx", "Eng", "Node", "Raider", "Gunner", "Titan", "Turret"
+    );
+    for p in &r.profiles {
+        println!(
+            "{:<15} {:>5.2} {:>5.2} {:>6.2} {:>5.2} {:>5.2}  | {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}%",
+            p.profile,
+            p.avg_lv3_build[0],
+            p.avg_lv3_build[1],
+            p.avg_lv3_build[2],
+            p.avg_lv3_build[3],
+            p.avg_lv3_build[4],
+            p.dmg_share_pct[0],
+            p.dmg_share_pct[1],
+            p.dmg_share_pct[2],
+            p.dmg_share_pct[3],
+        );
+    }
+    println!(
+        "{:<15} {:>30}  | {:>6.1}% {:>6.1}% {:>6.1}% {:>6.1}%",
+        "ALL",
+        "",
+        r.dmg_share_pct[0],
+        r.dmg_share_pct[1],
+        r.dmg_share_pct[2],
+        r.dmg_share_pct[3],
+    );
+
     println!("\n[2] Pacing & Survival:");
     println!(
         "  Lv1->Lv2: med {:.0}s / p90 {:.0}s | Lv2->Lv3: med {:.0}s / p90 {:.0}s | Hive kill: med {:.0}s | Lv1 lifetime: med {:.0}s",
@@ -419,16 +522,22 @@ fn print_report(r: &AggregatedReport) {
     println!("  turret_starvation_pct:       {:.2}%", r.turret_starvation_pct);
     println!("  avg_nodes_per_lv3_base:      {:.2}", r.avg_nodes_per_lv3_base);
     println!(
+        "  beacons:                     destroyed={}  contestants_avg={:.2}  ttk_med={:.1}s",
+        r.beacons_destroyed, r.beacon_contestants_avg, r.beacon_ttk_med_sec
+    );
+    println!(
         "  cross_ring_kills / pressure_deaths / hive_intercepts: {} / {} / {}",
         r.cross_ring_kills, r.pressure_field_drone_deaths, r.hive_intercept_kills
     );
     println!(
-        "  cross_ring_breakdown:        r2->r1={}  r3->r2={}  r3->r1={} | drones={}  turret/combo={}",
+        "  cross_ring_breakdown:        r2->r1={}  r3->r2={}  r3->r1={} | drones={}  turret/combo={} | home_ring={}  ventured_out={}",
         r.cross_ring_kills_by_pair[0],
         r.cross_ring_kills_by_pair[1],
         r.cross_ring_kills_by_pair[2],
         r.cross_ring_kills_by_cause[0],
-        r.cross_ring_kills_by_cause[1]
+        r.cross_ring_kills_by_cause[1],
+        r.cross_ring_victim_in_home_ring,
+        r.cross_ring_victim_ventured_out,
     );
     println!(
         "  pressure_deaths_by_src:      garrison={}  combat={}  reinforce={}",
