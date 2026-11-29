@@ -1,6 +1,6 @@
+use crate::spatial::raycast_first_enemy_building;
 use crate::types::{EntityId, SquadOrder, Unit};
 
-use super::super::combat::los::raycast_first_enemy_building;
 use super::super::World;
 use super::{UnitStepCtx, UnitTarget};
 
@@ -92,7 +92,7 @@ impl World {
                         los_pad,
                         ctx.b_grid,
                         ctx.building_snapshot,
-                        ctx.players,
+                        |_b_owner| true,
                     ) {
                     let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
                     (h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind)
@@ -138,7 +138,7 @@ impl World {
                                 los_pad,
                                 ctx.b_grid,
                                 ctx.building_snapshot,
-                                ctx.players,
+                                |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
                             ) {
                             let h_owner = ctx.building_snapshot[bi].map(|s| s.1).unwrap_or(0);
                             Some((bid, bi, h_owner, bx, by, br, bkind))
@@ -231,7 +231,7 @@ impl World {
                                         los_pad,
                                         ctx.b_grid,
                                         ctx.building_snapshot,
-                                        ctx.players,
+                                        |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
                                     )
                                 {
                                     let h_owner =
@@ -554,7 +554,7 @@ impl World {
                 los_pad,
                 ctx.b_grid,
                 ctx.building_snapshot,
-                ctx.players,
+                |b_owner| !ctx.is_protected_for(u.owner_id, b_owner),
             ) {
                 if h_bid != bid {
                     let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);

@@ -1,5 +1,4 @@
 import { getBuildingConfigByKind, getUnitConfigByKind } from "../game/balance.ts";
-import type { InputController } from "../game/input.ts";
 import {
   encodeConfigureBuilding,
   encodeRepairBuilding,
@@ -7,9 +6,20 @@ import {
   encodeUpgradeBuilding,
   type LeaderboardEntry,
 } from "../game/protocol.ts";
-import type { CanvasRenderer } from "../game/renderer.ts";
 import type { ClientGameState } from "../game/state.ts";
-import type { WsTransport } from "../transport/wsTransport.ts";
+import type { Transport } from "../transport/transport.ts";
+
+export interface HudControlCallbacks {
+  selectSquad(squadId: number): void;
+  toggleBuild(kind: number): void;
+  toggleActionMode(mode: "upgrade" | "repair" | "sell"): void;
+  toggleTeleportMode(): void;
+  confirmPendingAction(): void;
+  toggleReinforce(squadId: number): void;
+  recallSquadHome(squadId: number): void;
+  selectBuilding(id: number | null): void;
+  clearPendingTeleport(): void;
+}
 
 const ENERGY_ICO_SVG =
   '<svg class="res-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2L4.5 13.5H11L10 22l9.5-11.5H13L13 2z" fill="currentColor" /></svg>';
@@ -80,8 +90,15 @@ export class HudController {
 
   private toastTimer: number | undefined;
   private lastSquadBarKey = "";
+  private lastLeaderboardKey = "";
+  private lastIntegrityKey = "";
+  private lastHqLevelText = "";
+  private lastHqReady: boolean | null = null;
   private htmlCache = new WeakMap<HTMLElement, string>();
-  private input: InputController | null = null;
+  private textCache = new WeakMap<HTMLElement, string>();
+  private titleCache = new WeakMap<HTMLElement, string>();
+  private widthCache = new WeakMap<HTMLElement, string>();
+  private controls: HudControlCallbacks | null = null;
 
   private setHtml(el: HTMLElement, html: string): void {
     if (this.htmlCache.get(el) === html) return;
@@ -89,14 +106,31 @@ export class HudController {
     el.innerHTML = html;
   }
 
+  private setText(el: HTMLElement, text: string): void {
+    if (this.textCache.get(el) === text) return;
+    this.textCache.set(el, text);
+    el.textContent = text;
+  }
+
+  private setTitle(el: HTMLElement, title: string): void {
+    if (this.titleCache.get(el) === title) return;
+    this.titleCache.set(el, title);
+    el.title = title;
+  }
+
+  private setWidth(el: HTMLElement, width: string): void {
+    if (this.widthCache.get(el) === width) return;
+    this.widthCache.set(el, width);
+    el.style.width = width;
+  }
+
   constructor(
     private state: ClientGameState,
-    private transport: WsTransport,
-    _renderer: CanvasRenderer,
+    private transport: Transport,
   ) {}
 
-  bindControls(input: InputController): void {
-    this.input = input;
+  bindControls(controls: HudControlCallbacks): void {
+    this.controls = controls;
 
     this.debugToggleBtn.addEventListener("click", () => {
       const isHidden = this.debugPanel.classList.toggle("hidden");
@@ -111,25 +145,24 @@ export class HudController {
       if (this.state.canUpgradeHq()) {
         this.transport.send(encodeUpgradeBuilding(hq.id));
       } else {
-        this.state.selectedBuildingId = hq.id;
-        this.updateToolbarUi();
+        controls.selectBuilding(hq.id);
       }
     });
 
     this.hudIntegrityBtn?.addEventListener("click", () => {
-      input.selectSquad(0);
+      controls.selectSquad(0);
     });
 
     for (const btn of document.querySelectorAll<HTMLButtonElement>(".build-btn")) {
       btn.addEventListener("click", () => {
-        input.toggleBuild(Number(btn.dataset.kind));
+        controls.toggleBuild(Number(btn.dataset.kind));
       });
     }
 
-    this.btnActionUpgrade.addEventListener("click", () => input.toggleActionMode("upgrade"));
-    this.btnActionRepair.addEventListener("click", () => input.toggleActionMode("repair"));
-    this.btnActionSell.addEventListener("click", () => input.toggleActionMode("sell"));
-    this.btnTeleport.addEventListener("click", () => input.toggleTeleportMode());
+    this.btnActionUpgrade.addEventListener("click", () => controls.toggleActionMode("upgrade"));
+    this.btnActionRepair.addEventListener("click", () => controls.toggleActionMode("repair"));
+    this.btnActionSell.addEventListener("click", () => controls.toggleActionMode("sell"));
+    this.btnTeleport.addEventListener("click", () => controls.toggleTeleportMode());
 
     this.bcardUpgrade.addEventListener("click", () => {
       if (this.state.selectedBuildingId !== null) {
@@ -163,20 +196,17 @@ export class HudController {
     this.bcardSell.addEventListener("click", () => {
       if (this.state.selectedBuildingId !== null) {
         this.transport.send(encodeSellBuilding(this.state.selectedBuildingId));
-        this.state.selectedBuildingId = null;
-        this.updateToolbarUi();
+        controls.selectBuilding(null);
       }
     });
 
     this.bcardClose.addEventListener("click", () => {
-      this.state.selectedBuildingId = null;
-      this.updateToolbarUi();
+      controls.selectBuilding(null);
     });
 
-    this.confirmOkBtn.addEventListener("click", () => input.confirmPendingAction());
+    this.confirmOkBtn.addEventListener("click", () => controls.confirmPendingAction());
     this.confirmCancelBtn.addEventListener("click", () => {
-      this.state.pendingTeleport = null;
-      this.updateToolbarUi();
+      controls.clearPendingTeleport();
     });
   }
 
@@ -189,9 +219,16 @@ export class HudController {
 
   updateHqStatusUi(): void {
     const hqLevel = this.state.getHqLevel();
-    this.hudHqLevel.textContent = String(hqLevel);
+    const lvlStr = String(hqLevel);
+    if (this.lastHqLevelText !== lvlStr) {
+      this.lastHqLevelText = lvlStr;
+      this.hudHqLevel.textContent = lvlStr;
+    }
     const ready = this.state.canUpgradeHq();
-    this.hudHqBtn.classList.toggle("hq-ready", ready);
+    if (this.lastHqReady !== ready) {
+      this.lastHqReady = ready;
+      this.hudHqBtn.classList.toggle("hq-ready", ready);
+    }
   }
 
   private getEffectiveBuildCost(kind: number): number {
@@ -225,11 +262,14 @@ export class HudController {
         }
       }
       const hk = kind === 5 ? 4 : kind === 6 ? 5 : kind;
-      btn.title = beaconLocked
-        ? "Узел [4] (нужно Ядро Ур. 3)"
-        : tc > 0
-          ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии + ${tc} эссенции)`
-          : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии)`;
+      this.setTitle(
+        btn,
+        beaconLocked
+          ? "Узел [4] (нужно Ядро Ур. 3)"
+          : tc > 0
+            ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии + ${tc} эссенции)`
+            : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии)`,
+      );
       btn.classList.toggle(
         "cant-afford",
         !beaconLocked &&
@@ -246,9 +286,10 @@ export class HudController {
         : undefined;
     this.btnTeleport.classList.toggle("active", this.state.teleportSelectMode || Boolean(ownTp));
     this.btnTeleport.disabled = Boolean(ownTp);
-    this.teleportLabel.textContent = ownTp
-      ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%`
-      : "Гиперпрыжок";
+    this.setText(
+      this.teleportLabel,
+      ownTp ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%` : "Гиперпрыжок",
+    );
 
     this.renderSquadBar();
 
@@ -269,13 +310,13 @@ export class HudController {
       const b = this.state.buildings.get(this.state.selectedBuildingId);
       if (b) {
         const cfg = getBuildingConfigByKind(this.state.balance, b.kind);
-        this.bcardName.textContent = cfg?.name ?? "Здание";
-        this.bcardLevel.textContent = `Ур. ${b.level}`;
+        this.setText(this.bcardName, cfg?.name ?? "Здание");
+        this.setText(this.bcardLevel, `Ур. ${b.level}`);
 
         const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
-        this.bcardHpFill.style.width = `${(hpRatio * 100).toFixed(1)}%`;
+        this.setWidth(this.bcardHpFill, `${(hpRatio * 100).toFixed(1)}%`);
         this.bcardHpFill.classList.toggle("low", hpRatio < 0.4);
-        this.bcardHpText.textContent = `${Math.ceil(b.hp)} / ${Math.ceil(b.maxHp)} HP`;
+        this.setText(this.bcardHpText, `${Math.ceil(b.hp)} / ${Math.ceil(b.maxHp)} HP`);
 
         const nextLvl = cfg?.levels[b.level];
         const maxAllowedLvl = Math.min(3, hqLevel + 1);
@@ -422,7 +463,7 @@ export class HudController {
     baseBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       baseBtn.blur();
-      this.input?.selectSquad(0);
+      this.controls?.selectSquad(0);
     });
     this.squadBar.appendChild(baseBtn);
 
@@ -435,7 +476,7 @@ export class HudController {
     dronesBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       dronesBtn.blur();
-      this.input?.selectSquad(1);
+      this.controls?.selectSquad(1);
     });
     this.squadBar.appendChild(dronesBtn);
 
@@ -449,7 +490,7 @@ export class HudController {
       rfBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         rfBtn.blur();
-        this.input?.toggleReinforce(1);
+        this.controls?.toggleReinforce(1);
       });
       this.squadBar.appendChild(rfBtn);
 
@@ -462,15 +503,25 @@ export class HudController {
       homeBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         homeBtn.blur();
-        this.input?.recallSquadHome(1);
+        this.controls?.recallSquadHome(1);
       });
       this.squadBar.appendChild(homeBtn);
     }
   }
 
   updateMatchLeaderboard(entries: LeaderboardEntry[]): void {
+    const top = entries.slice(0, 5);
+    let key = String(this.state.playerId ?? "");
+    for (let i = 0; i < top.length; i++) {
+      const e = top[i];
+      const name = this.state.playerNames.get(e.playerId) ?? `#${e.playerId}`;
+      key += `|${e.playerId}:${e.score}:${name}`;
+    }
+    if (this.lastLeaderboardKey === key) return;
+    this.lastLeaderboardKey = key;
+
     this.hudLeaderboard.innerHTML = "";
-    entries.slice(0, 5).forEach((entry, idx) => {
+    top.forEach((entry, idx) => {
       const li = document.createElement("li");
       li.className = "lb-item";
       const isSelf = entry.playerId === this.state.playerId;
@@ -514,39 +565,44 @@ export class HudController {
         income += cfg?.levels[b.level - 1]?.income_per_sec ?? 0;
       }
     }
-    this.hudEnergy.textContent = `${Math.floor(this.state.energy)} / ${Math.floor(eCap)}`;
-    this.hudEnergyRate.textContent = `+${Math.round(income)}/с`;
-    this.hudTrophies.textContent = `${Math.floor(this.state.trophies)}`;
+    this.setText(this.hudEnergy, `${Math.floor(this.state.energy)} / ${Math.floor(eCap)}`);
+    this.setText(this.hudEnergyRate, `+${Math.round(income)}/с`);
+    this.setText(this.hudTrophies, `${Math.floor(this.state.trophies)}`);
     this.trophyChip?.classList.remove("at-cap");
     this.updateHqStatusUi();
     if (this.hudIntegrityBtn && this.hudIntegrityFill && this.hudIntegrityPct) {
       const ratio = totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0;
       const pct = Math.round(ratio * 100);
       const underAttack = performance.now() - this.state.lastBaseDamagedAtMs < 3500;
-      this.hudIntegrityFill.style.width = `${pct}%`;
-      this.hudIntegrityPct.textContent = `${pct}%`;
-      this.hudIntegrityBtn.classList.toggle("under-attack", underAttack);
-      this.hudIntegrityBtn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
-      this.hudIntegrityBtn.classList.toggle("state-crit", !underAttack && pct < 35);
+      const intKey = `${pct}:${underAttack ? 1 : 0}`;
+      if (this.lastIntegrityKey !== intKey) {
+        this.lastIntegrityKey = intKey;
+        this.setWidth(this.hudIntegrityFill, `${pct}%`);
+        this.setText(this.hudIntegrityPct, `${pct}%`);
+        this.hudIntegrityBtn.classList.toggle("under-attack", underAttack);
+        this.hudIntegrityBtn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
+        this.hudIntegrityBtn.classList.toggle("state-crit", !underAttack && pct < 35);
+      }
     }
-    this.hudUnits.textContent = `${this.state.unitCount} / ${this.state.unitCap}`;
-    this.hudTick.textContent = this.state.tick.toString();
-    this.hudEntities.textContent = String(
-      this.state.buildings.size + this.state.units.size + this.state.projectiles.size,
+    this.setText(this.hudUnits, `${this.state.unitCount} / ${this.state.unitCap}`);
+    this.setText(this.hudTick, this.state.tick.toString());
+    this.setText(
+      this.hudEntities,
+      String(this.state.buildings.size + this.state.units.size + this.state.projectiles.size),
     );
     this.updateToolbarUi();
   }
 
   setFps(fps: number): void {
-    this.hudFps.textContent = fps.toString();
+    this.setText(this.hudFps, fps.toString());
   }
 
   setTps(tps: number): void {
-    this.hudTps.textContent = String(tps);
+    this.setText(this.hudTps, String(tps));
   }
 
   setPing(pingMs: number): void {
-    this.hudPing.textContent = pingMs.toString();
+    this.setText(this.hudPing, pingMs.toString());
   }
 
   setGameOverStats(score: number, survivalSec: number, kills: number, buildingsDestroyed: number): void {

@@ -3,6 +3,7 @@ import {
   collectRhombuses,
   coreHexRadius,
   findLocalRhombusVerts,
+  getHexSize,
   hexKey,
   hexToRel,
   insertHexDisk,
@@ -38,9 +39,10 @@ export function getOpenLargeHexesForState(
   const isHive = zone !== undefined && (zone.flags & 16) !== 0;
   if (hqLevel >= 3 || isHive) {
     const nodeHexR = getNodeHexRadius(state.balance);
+    const hexSize = getHexSize(state.balance);
     for (const b of state.buildings.values()) {
       if (b.ownerId === ownerId && b.kind === 5 && b.hp > 0) {
-        const centerAnchor = relToHexRound(b.relX, b.relY);
+        const centerAnchor = relToHexRound(b.relX, b.relY, hexSize);
         insertHexDisk(centerAnchor.q, centerAnchor.r, nodeHexR, open);
       }
     }
@@ -112,18 +114,19 @@ export function hitTestOwnBuildingForState(
   if (state.playerId === null) return null;
   const relX = wx - zonePos.x;
   const relY = wy - zonePos.y;
-  const cursorHex = relToHexRound(relX, relY);
+  const hexSize = getHexSize(state.balance);
+  const cursorHex = relToHexRound(relX, relY, hexSize);
 
   // Pass 1: Exact geometric hit (exact hex for large buildings, exact rhombus polygon for generators)
   for (const b of state.buildings.values()) {
     if (b.ownerId !== state.playerId || b.hp <= 0) continue;
     if (isLargeBuilding(b.kind)) {
-      const bh = relToHexRound(b.relX, b.relY);
+      const bh = relToHexRound(b.relX, b.relY, hexSize);
       if (bh.q === cursorHex.q && bh.r === cursorHex.r) {
         return b.id;
       }
     } else {
-      const verts = findLocalRhombusVerts(b.relX, b.relY);
+      const verts = findLocalRhombusVerts(b.relX, b.relY, hexSize);
       if (verts && pointInQuad(relX, relY, verts)) {
         return b.id;
       }
@@ -154,8 +157,9 @@ export function resolveBuildPreviewForState(
   useExistingSnap = false,
 ): BuildPreview | null {
   if (state.playerId === null || kind === 0) return null;
+  const hexSize = getHexSize(state.balance);
   const openHexes = getOpenLargeHexesForState(state);
-  const rhombuses = collectRhombuses(openHexes);
+  const rhombuses = collectRhombuses(openHexes, hexSize);
   const occupiedTris = getOccupiedTrisForState(state, state.playerId, rhombuses, true);
   const liveTris = getOccupiedTrisForState(state, state.playerId, rhombuses, false);
   const cfg = getBuildingConfigByKind(state.balance, kind);
@@ -193,8 +197,8 @@ export function resolveBuildPreviewForState(
 
   if (isLargeBuilding(kind)) {
     // Strictly select the exact hex under the cursor — never jump 50px to a neighbor hex.
-    const chosenHex = relToHexRound(relX, relY);
-    const centerRel = hexToRel(chosenHex.q, chosenHex.r);
+    const chosenHex = relToHexRound(relX, relY, hexSize);
+    const centerRel = hexToRel(chosenHex.q, chosenHex.r, hexSize);
     const insideTerritory = openHexes.has(hexKey(chosenHex.q, chosenHex.r));
     const overlapsExisting = [0, 1, 2, 3, 4, 5].some((s) =>
       occupiedTris.has(triKey(chosenHex.q, chosenHex.r, s)),
@@ -235,7 +239,7 @@ export function resolveBuildPreviewForState(
   }
 
   if (!picked) {
-    const fallbackVerts = findLocalRhombusVerts(relX, relY);
+    const fallbackVerts = findLocalRhombusVerts(relX, relY, hexSize);
     return {
       isLarge: false,
       centerRel: { x: relX, y: relY },

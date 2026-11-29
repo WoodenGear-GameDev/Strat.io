@@ -1,5 +1,4 @@
 import { encodeArmyCommand, encodeTeleportZone } from "../protocol.ts";
-import type { CanvasRenderer } from "../renderer.ts";
 import { beaconExtRadius, type ClientGameState } from "../state.ts";
 import type { Transport } from "../../transport/transport.ts";
 import {
@@ -12,6 +11,16 @@ import {
 import { bindKeyboardEvents } from "./keyboard.ts";
 import { bindPointerEvents } from "./pointer.ts";
 import { bindTouchEvents } from "./touch.ts";
+
+export interface CameraViewport {
+  panBy(screenDx: number, screenDy: number): void;
+  zoomAt(factor: number, screenX: number, screenY: number): void;
+  flyTo(wx: number, wy: number): void;
+  resumeFollow(): void;
+  screenToWorld(sx: number, sy: number): { x: number; y: number };
+  hitTestMinimap(sx: number, sy: number, mapRadius: number): { x: number; y: number } | null;
+  getZonePosition(playerId: number): { x: number; y: number; radius: number } | undefined;
+}
 
 export interface InputCallbacks {
   onUiChange: () => void;
@@ -28,7 +37,7 @@ export class InputController {
   constructor(
     public readonly canvas: HTMLCanvasElement,
     public readonly state: ClientGameState,
-    public readonly renderer: CanvasRenderer,
+    public readonly renderer: CameraViewport,
     public readonly transport: Transport,
     public readonly callbacks: InputCallbacks,
   ) {
@@ -62,7 +71,7 @@ export class InputController {
       if (b.ownerId === this.state.playerId && b.kind === 5 && b.hp > 0) {
         const bx = ownZone.x + b.relX;
         const by = ownZone.y + b.relY;
-        if (Math.hypot(wx - bx, wy - by) <= beaconExtRadius(b.level) + 28) {
+        if (Math.hypot(wx - bx, wy - by) <= beaconExtRadius(b.level, this.state.balance) + 28) {
           return true;
         }
       }

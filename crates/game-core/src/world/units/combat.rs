@@ -18,6 +18,9 @@ impl World {
         is_ranged: bool,
         my_r: f32,
         unit_hit_r: f32,
+        unit_proj_speed: f32,
+        unit_recoil: f32,
+        unit_bounce_b: f32,
         raider_fort_mult: f32,
         raider_gen_mult: f32,
         new_projectiles: &mut Vec<Projectile>,
@@ -36,7 +39,7 @@ impl World {
                 if u.attack_cooldown_left <= 0.0 {
                     if is_ranged && d2 > 0.000001 {
                         let dist = d2.sqrt();
-                        let p_speed = 540.0;
+                        let p_speed = unit_proj_speed.max(1.0);
                         let flight_sec = (dist / p_speed).clamp(0.02, 1.0);
                         new_projectiles.push(Projectile {
                             id: 0,
@@ -60,7 +63,7 @@ impl World {
                         unit_damage_events.push((ti, damage, u.owner_id, u.kind));
                         if !target.hold_course && d2 > 0.000001 {
                             let dist = d2.sqrt();
-                            let recoil = if u.kind == 2 { 110.0 } else { 195.0 };
+                            let recoil = unit_recoil;
                             u.knockback_vx = -(dx / dist) * recoil;
                             u.knockback_vy = -(dy / dist) * recoil;
                         }
@@ -100,7 +103,7 @@ impl World {
                     };
                     if is_ranged && d2 > 0.000001 {
                         let dist = d2.sqrt();
-                        let p_speed = 540.0;
+                        let p_speed = unit_proj_speed.max(1.0);
                         let flight_sec = (dist / p_speed).clamp(0.02, 1.0);
                         new_projectiles.push(Projectile {
                             id: 0,
@@ -124,7 +127,7 @@ impl World {
                         building_damage_events.push((bi, b_dmg, u.owner_id, u.kind));
                         if !target.hold_course && d2 > 0.000001 {
                             let dist = d2.sqrt();
-                            let bounce = if u.kind == 2 { 175.0 } else { 290.0 };
+                            let bounce = unit_bounce_b;
                             u.knockback_vx = -(dx / dist) * bounce;
                             u.knockback_vy = -(dy / dist) * bounce;
                         }
@@ -149,6 +152,7 @@ impl World {
         my_r: f32,
         max_sep_query: f32,
         max_b_coll_r: f32,
+        coll_bounce_building: f32,
         strict_manual: bool,
     ) {
         let ux0 = u.x;
@@ -228,7 +232,7 @@ impl World {
 
                         let radial_kb = u.knockback_vx * nx + u.knockback_vy * ny;
                         if !strict_manual {
-                            let bounce = if u.kind == 2 { 155.0 } else { 240.0 };
+                            let bounce = coll_bounce_building;
                             if radial_kb < bounce {
                                 let add = bounce - radial_kb;
                                 u.knockback_vx += nx * add;

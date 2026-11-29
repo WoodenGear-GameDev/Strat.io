@@ -1,4 +1,4 @@
-import { DEFAULT_BALANCE, getNodeHexRadius } from "./balance.ts";
+import { type BalanceConfig, DEFAULT_BALANCE, getNodeHexRadius } from "./balance.ts";
 
 export const HEX_SIZE = DEFAULT_BALANCE.world.hex_size;
 const SQRT3 = Math.sqrt(3);
@@ -46,16 +46,26 @@ export function isLargeBuilding(kind: number): boolean {
   return kind === 0 || kind === 2 || kind === 3 || kind === 5 || kind === 6;
 }
 
-export function hexToRel(q: number, r: number): Point2D {
+export function getHexSize(balance: BalanceConfig = DEFAULT_BALANCE): number {
+  return balance.world.hex_size ?? HEX_SIZE;
+}
+
+export function hexToRel(q: number, r: number, hexSize = HEX_SIZE): Point2D {
   return {
-    x: HEX_SIZE * (SQRT3 * q + (SQRT3 / 2) * r),
-    y: HEX_SIZE * 1.5 * r,
+    x: hexSize * (SQRT3 * q + (SQRT3 / 2) * r),
+    y: hexSize * 1.5 * r,
   };
 }
 
-export function relToHexRound(x: number, y: number): HexCoord {
-  const qf = ((SQRT3 / 3) * x - (1 / 3) * y) / HEX_SIZE;
-  const rf = ((2 / 3) * y) / HEX_SIZE;
+export function hexToRelInto(q: number, r: number, hexSize: number, out: Point2D): Point2D {
+  out.x = hexSize * (SQRT3 * q + (SQRT3 / 2) * r);
+  out.y = hexSize * 1.5 * r;
+  return out;
+}
+
+export function relToHexRound(x: number, y: number, hexSize = HEX_SIZE): HexCoord {
+  const qf = ((SQRT3 / 3) * x - (1 / 3) * y) / hexSize;
+  const rf = ((2 / 3) * y) / hexSize;
   const sf = -qf - rf;
 
   let rq = Math.round(qf);
@@ -79,10 +89,10 @@ export function hexDist(q1: number, r1: number, q2: number, r2: number): number 
   return (Math.abs(q1 - q2) + Math.abs(q1 + r1 - q2 - r2) + Math.abs(r1 - r2)) / 2;
 }
 
-export function hexVertex(q: number, r: number, i: number): Point2D {
-  const c = hexToRel(q, r);
+export function hexVertex(q: number, r: number, i: number, hexSize = HEX_SIZE): Point2D {
+  const c = hexToRel(q, r, hexSize);
   const ang = (Math.PI / 3) * i - Math.PI / 6;
-  return { x: c.x + Math.cos(ang) * HEX_SIZE, y: c.y + Math.sin(ang) * HEX_SIZE };
+  return { x: c.x + Math.cos(ang) * hexSize, y: c.y + Math.sin(ang) * hexSize };
 }
 
 export function triNeighbors(q: number, r: number, s: number): TriCoord[] {
@@ -111,16 +121,19 @@ export function insertHexDisk(
   }
 }
 
-export function collectRhombuses(openHexes: Map<string, HexCoord>): Rhombus[] {
+export function collectRhombuses(
+  openHexes: Map<string, HexCoord>,
+  hexSize = HEX_SIZE,
+): Rhombus[] {
   const out: Rhombus[] = [];
   for (const hex of openHexes.values()) {
-    const c = hexToRel(hex.q, hex.r);
+    const c = hexToRel(hex.q, hex.r, hexSize);
     for (let sector = 0; sector < 3; sector++) {
       const s = sector * 2;
       const sNext = s + 1;
-      const v0 = hexVertex(hex.q, hex.r, s);
-      const v1 = hexVertex(hex.q, hex.r, sNext);
-      const v2 = hexVertex(hex.q, hex.r, (s + 2) % 6);
+      const v0 = hexVertex(hex.q, hex.r, s, hexSize);
+      const v1 = hexVertex(hex.q, hex.r, sNext, hexSize);
+      const v2 = hexVertex(hex.q, hex.r, (s + 2) % 6, hexSize);
 
       out.push({
         tris: [
@@ -138,18 +151,19 @@ export function collectRhombuses(openHexes: Map<string, HexCoord>): Rhombus[] {
 export function findLocalRhombusVerts(
   relX: number,
   relY: number,
+  hexSize = HEX_SIZE,
 ): [Point2D, Point2D, Point2D, Point2D] | null {
-  const base = relToHexRound(relX, relY);
-  const c = hexToRel(base.q, base.r);
+  const base = relToHexRound(relX, relY, hexSize);
+  const c = hexToRel(base.q, base.r, hexSize);
   let bestVerts: [Point2D, Point2D, Point2D, Point2D] | null = null;
   let bestDist = Infinity;
 
   for (let sector = 0; sector < 3; sector++) {
     const s = sector * 2;
     const sNext = s + 1;
-    const v0 = hexVertex(base.q, base.r, s);
-    const v1 = hexVertex(base.q, base.r, sNext);
-    const v2 = hexVertex(base.q, base.r, (s + 2) % 6);
+    const v0 = hexVertex(base.q, base.r, s, hexSize);
+    const v1 = hexVertex(base.q, base.r, sNext, hexSize);
+    const v2 = hexVertex(base.q, base.r, (s + 2) % 6, hexSize);
     const dIn = Math.hypot((c.x + v1.x) * 0.5 - relX, (c.y + v1.y) * 0.5 - relY);
     if (dIn < bestDist) {
       bestDist = dIn;
@@ -164,13 +178,14 @@ export function coreHexRadius(level: number): number {
   return 2;
 }
 
-export function hqZoneRadius(level: number): number {
-  if (level <= 1) return DEFAULT_BALANCE.world.zone_base_radius;
-  return 145;
+export function hqZoneRadius(level: number, balance: BalanceConfig = DEFAULT_BALANCE): number {
+  if (level <= 1) return balance.world.zone_base_radius;
+  return balance.world.zone_lv2_radius ?? 145;
 }
 
-export function beaconExtRadius(_level: number): number {
-  return getNodeHexRadius(DEFAULT_BALANCE) * HEX_SIZE * SQRT3;
+export function beaconExtRadius(_level: number, balance: BalanceConfig = DEFAULT_BALANCE): number {
+  const hexSize = balance.world.hex_size ?? HEX_SIZE;
+  return getNodeHexRadius(balance) * hexSize * SQRT3;
 }
 
 export function beaconExtensionCenter(

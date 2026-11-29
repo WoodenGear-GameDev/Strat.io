@@ -9,6 +9,7 @@ export class CameraController {
   private camInitialized = false;
   private lastPlayerId: number | null = null;
   private lastOwnZonePos: Point2D | null = null;
+  private ownPosScratch: Point2D = { x: 0, y: 0 };
   private camFlyTarget: Point2D | null = null;
   private camFollowPaused = false;
   private lastTrackedSquad = 0;
@@ -127,7 +128,7 @@ export class CameraController {
     const ownZone = state.zones.get(state.playerId);
     if (!ownZone) return;
 
-    const ownRenderPos = state.getZoneRenderPos(state.playerId, alpha);
+    const ownRenderPos = state.getZoneRenderPos(state.playerId, alpha, this.ownPosScratch);
     const ownX = ownRenderPos ? ownRenderPos.x : ownZone.x;
     const ownY = ownRenderPos ? ownRenderPos.y : ownZone.y;
     const transferring = (ownZone.flags & 4) !== 0;
@@ -168,7 +169,12 @@ export class CameraController {
         this.camY += bdy;
       }
     }
-    this.lastOwnZonePos = { x: ownX, y: ownY };
+    if (this.lastOwnZonePos) {
+      this.lastOwnZonePos.x = ownX;
+      this.lastOwnZonePos.y = ownY;
+    } else {
+      this.lastOwnZonePos = { x: ownX, y: ownY };
+    }
 
     if (transferring && !this.wasTransferring) {
       if (state.cameraAnchor === "hq" || Math.hypot(ownX - this.camX, ownY - this.camY) < 1400) {

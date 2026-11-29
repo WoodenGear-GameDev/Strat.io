@@ -3,6 +3,10 @@ name = "game-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["telemetry-io"]
+telemetry-io = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true

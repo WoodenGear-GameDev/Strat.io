@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::spatial::raycast_first_enemy_building;
 use crate::telemetry::DST_BUILDING_OFFSET;
 use crate::types::PlayerId;
 
 use super::super::World;
-use super::los::raycast_first_enemy_building;
 
 impl World {
     pub(in super::super) fn step_projectiles(&mut self, dt: f32) {
@@ -58,6 +58,7 @@ impl World {
                 let next_x = if p.ttl > 0.0 { prev_x + p.vx * step_dt } else { p.target_x };
                 let next_y = if p.ttl > 0.0 { prev_y + p.vy * step_dt } else { p.target_y };
 
+                let shooter_is_hive = players.get(&p.owner_id).is_some_and(|pl| pl.is_hive);
                 // Strict in-flight physical LoS: projectile always hits the first enemy building on its path
                 if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
                     prev_x,
@@ -68,7 +69,13 @@ impl World {
                     0.0,
                     building_grid,
                     building_snap,
-                    players,
+                    |b_owner| {
+                        shooter_is_hive
+                            || b_owner == 0
+                            || !players
+                                .get(&b_owner)
+                                .is_some_and(|pl| pl.spawn_protection_left > 0.0)
+                    },
                 ) {
                     if !p.target_is_building || hit_id != p.target_id {
                         p.target_id = hit_id;

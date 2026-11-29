@@ -21,6 +21,9 @@ impl World {
 
         let ring1_r = self.config.world.ring1_radius;
         let ring2_r = self.config.world.ring2_radius;
+        let ring3_bonus = self.config.world.ring3_kill_bonus;
+        let unit_refund_ratio = self.config.world.unit_kill_energy_refund_ratio;
+        let overcap_mult = self.config.world.kill_energy_overcap_mult;
         let mut tlog = self.telemetry.take();
         let owner_rings: HashMap<PlayerId, u8> = if tlog.is_some() {
             self.zones
@@ -78,13 +81,11 @@ impl World {
                 }
             });
 
-            for (hx, hy, hw) in heat_events {
-                self.record_combat_heat(hx, hy, hw);
-            }
+            self.tick_events.combat_heats.extend(heat_events);
 
             for (k, ukind, _killer_src, death_ring, victim_is_hive, _ux, _uy) in unit_killers {
                 let unit_cost = self.unit_energy_cost(ukind);
-                let ring_bonus = if death_ring >= 3 { 1.2 } else { 1.0 };
+                let ring_bonus = if death_ring >= 3 { ring3_bonus } else { 1.0 };
 
                 if self.metrics_enabled {
                     let killer_is_hive = self.players.get(&k).is_some_and(|p| p.is_hive);
@@ -101,7 +102,7 @@ impl World {
                     // is strictly an expense, never an energy farm.
                     (0.0_f32, 0_u32)
                 } else {
-                    let base_e = unit_cost * 0.35;
+                    let base_e = unit_cost * unit_refund_ratio;
                     let base_s = unit_cost * self.config.world.drone_kill_score_mult;
                     ((base_e * ring_bonus).round(), (base_s * ring_bonus).round() as u32)
                 };
@@ -120,7 +121,9 @@ impl World {
                     self.metrics.score_by_source[s_idx] += u64::from(gained_s);
                 }
                 if gained_e > 0.0 {
-                    self.grant_energy(k, gained_e, 1.25);
+                    self.tick_events
+                        .energy_grants
+                        .push((k, gained_e, overcap_mult));
                 }
             }
         }
@@ -250,9 +253,7 @@ impl World {
             });
         }
 
-        for (hx, hy, hw) in b_heat_events {
-            self.record_combat_heat(hx, hy, hw);
-        }
+        self.tick_events.combat_heats.extend(b_heat_events);
 
         // Auto-advance base & squad focus targets to next module toward victim HQ when focus target dies
         if !destroyed_non_hq.is_empty() {
@@ -375,7 +376,9 @@ impl World {
                             self.metrics.score_by_source[3] += u64::from(gs);
                         }
                     }
-                    self.grant_energy(pid, ge, 1.25);
+                    self.tick_events
+                        .energy_grants
+                        .push((pid, ge, overcap_mult));
                 }
                 if let Some(k) = killer_opt {
                     let ge = (total_e * 0.25).round();
@@ -387,7 +390,7 @@ impl World {
                             self.metrics.score_by_source[3] += u64::from(gs);
                         }
                     }
-                    self.grant_energy(k, ge, 1.25);
+                    self.tick_events.energy_grants.push((k, ge, overcap_mult));
                 }
             } else if let Some(k) = killer_opt {
                 let ge = total_e.round();
@@ -399,9 +402,23 @@ impl World {
                         self.metrics.score_by_source[3] += u64::from(gs);
                     }
                 }
-                self.grant_energy(k, ge, 1.25);
+                self.tick_events.energy_grants.push((k, ge, overcap_mult));
             }
         }
+
+        let cascade_mult_cfg = self.config.world.cascade_kill_reward_mult;
+        let b_energy_refund = self.config.world.building_kill_energy_refund_ratio;
+        let hq_energy_min = self.config.world.hq_kill_energy_min;
+        let hq_scores = self.config.world.hq_kill_score_by_level;
+        let hq_trophies = self.config.world.hq_kill_trophy_base_by_level;
+        let hq_vault_share = self.config.world.hq_kill_trophy_vault_share;
+        let mod_trophy_e_ratio = self.config.world.module_kill_trophy_energy_ratio;
+        let spec_mod_trophy_ratio = self.config.world.special_module_kill_trophy_ratio;
+        let node_score = self.config.world.node_kill_score;
+        let hive_hq_e = self.config.pve.hive_hq_energy_reward;
+        let hive_hq_t = self.config.pve.hive_hq_trophy_reward;
+        let hive_hq_s = self.config.pve.hive_hq_score_reward;
+        let hive_mod_s = self.config.pve.hive_module_score_reward;
 
         for (
             k,
@@ -418,8 +435,8 @@ impl World {
             wy,
         ) in building_destroyers
         {
-            let ring_bonus = if ring >= 3 { 1.2 } else { 1.0 };
-            let cascade_mult = if is_cascade { 0.5 } else { 1.0 };
+            let ring_bonus = if ring >= 3 { ring3_bonus } else { 1.0 };
+            let cascade_mult = if is_cascade { cascade_mult_cfg } else { 1.0 };
             let is_hq = bkind == 0;
             if self.metrics_enabled && !is_hive_owner && !is_hq {
                 self.metrics.total_modules_destroyed += 1;
@@ -439,48 +456,34 @@ impl World {
 
             let (base_e, base_t, base_s) = if is_hive_owner {
                 if is_hq {
-                    (
-                        self.config.pve.hive_hq_energy_reward,
-                        self.config.pve.hive_hq_trophy_reward,
-                        300.0,
-                    )
+                    (hive_hq_e, hive_hq_t, hive_hq_s)
                 } else {
                     // Non-HQ hive modules grant energy & score, strictly 0 Essence
-                    (invested_cost * 0.60, 0.0, 50.0)
+                    (invested_cost * b_energy_refund, 0.0, hive_mod_s)
                 }
             } else if is_hq {
-                let hq_score = match victim_hq {
-                    0 | 1 => 400.0,
-                    2 => 650.0,
-                    _ => 1000.0,
-                };
-                let hq_base_t = match victim_hq {
-                    0 | 1 => 100.0,
-                    2 => 200.0,
-                    _ => 350.0,
-                };
+                let hq_idx = usize::from(victim_hq.clamp(1, 3) - 1);
                 (
-                    (invested_cost * 0.60).max(140.0),
-                    hq_base_t + victim_t * 0.25,
-                    hq_score,
+                    (invested_cost * b_energy_refund).max(hq_energy_min),
+                    hq_trophies[hq_idx] + victim_t * hq_vault_share,
+                    hq_scores[hq_idx],
                 )
             } else {
-                // Normal modules: 4% of invested energy. Nodes (5) & Engines (6): 4% energy + 20% invested Essence.
                 let essence_bonus = if bkind == 5 || bkind == 6 {
-                    invested_trophies * 0.20
+                    invested_trophies * spec_mod_trophy_ratio
                 } else {
                     0.0
                 };
                 let mod_score = if bkind == 5 {
-                    220.0
+                    node_score
                 } else {
                     (invested_cost * self.config.world.module_kill_score_mult)
                         .round()
                         .max(1.0)
                 };
                 (
-                    invested_cost * 0.60,
-                    invested_cost * 0.04 + essence_bonus,
+                    invested_cost * b_energy_refund,
+                    invested_cost * mod_trophy_e_ratio + essence_bonus,
                     mod_score,
                 )
             };
@@ -510,9 +513,13 @@ impl World {
                 } else {
                     36.0
                 };
-                self.spawn_essence_drops(wx, wy, gained_t, spread);
+                self.tick_events
+                    .essence_drops
+                    .push((wx, wy, gained_t, spread));
             }
-            self.grant_energy(k, gained_e, 1.25);
+            self.tick_events
+                .energy_grants
+                .push((k, gained_e, overcap_mult));
         }
 
         let mut game_overs = Vec::new();

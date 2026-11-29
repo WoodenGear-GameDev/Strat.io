@@ -387,6 +387,8 @@ export function drawBuildings(
   }
 }
 
+const renderPosScratch = { x: 0, y: 0 };
+
 export function drawEssenceOrbs(
   ctx: CanvasRenderingContext2D,
   state: ClientGameState,
@@ -397,7 +399,7 @@ export function drawEssenceOrbs(
   if (state.essence.size === 0) return;
 
   for (const e of state.essence.values()) {
-    const pos = state.getEssenceRenderPos(e.id, alpha);
+    const pos = state.getEssenceRenderPos(e.id, alpha, renderPosScratch);
     const x = pos ? pos.x : e.x;
     const y = pos ? pos.y : e.y;
     if (!isPointInVision(x, y, visionCircles)) continue;
@@ -452,7 +454,7 @@ export function drawUnits(
   for (const u of state.units.values()) {
     if (u.ownerId === 0) continue;
     const prev = state.prevUnits.get(u.id);
-    const pos = state.getUnitRenderPos(u.id, alpha);
+    const pos = state.getUnitRenderPos(u.id, alpha, renderPosScratch);
     const x = pos ? pos.x : u.x;
     const y = pos ? pos.y : u.y;
     const isOwn = u.ownerId === state.playerId;
@@ -569,7 +571,7 @@ export function drawProjectiles(
   visionCircles: VisionCircle[],
 ): void {
   for (const p of state.projectiles.values()) {
-    const pos = state.getProjectileRenderPos(p.id, alpha);
+    const pos = state.getProjectileRenderPos(p.id, alpha, renderPosScratch);
     const x = pos ? pos.x : p.x;
     const y = pos ? pos.y : p.y;
     const isOwn = p.ownerId === state.playerId;
@@ -629,7 +631,7 @@ export function drawHpBars(
 
   for (const u of state.units.values()) {
     if (u.hp >= u.maxHp) continue;
-    const pos = state.getUnitRenderPos(u.id, alpha);
+    const pos = state.getUnitRenderPos(u.id, alpha, renderPosScratch);
     const x = pos ? pos.x : u.x;
     const y = pos ? pos.y : u.y;
     if (u.ownerId !== state.playerId && !isPointInVision(x, y, visionCircles)) continue;

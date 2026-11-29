@@ -125,10 +125,9 @@ impl World {
                             self.metrics.tp_escape_lv3_attempts += 1;
                         }
                     }
-                    if let Some(p) = self.players.get_mut(&pid) {
-                        p.escape_tp_deadline = p.survival_sec + 10.0;
-                        p.escape_tp_was_lv3 = view.hq_lvl >= 3;
-                    }
+                    self.tick_events
+                        .bot_escape_teleports
+                        .push((pid, view.hq_lvl >= 3));
                 }
                 ok
             }
@@ -647,7 +646,8 @@ impl World {
             _ => self.config.world.ring2_radius,
         };
         let min_r = if ring_border > 0.0 {
-            (ring_border + view.own_zone.radius + 60.0).max(self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius))
+            (ring_border + view.own_zone.radius + self.config.world.ring_margin)
+                .max(self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius))
         } else {
             0.0
         };

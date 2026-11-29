@@ -7,7 +7,7 @@ use crate::protocol::ClientMessage;
 use crate::telemetry::SRC_UNKNOWN;
 use crate::types::{ArmyMode, Building, PlayerId, PlayerState, Zone};
 
-use super::super::hex::{hex_to_rel, hq_zone_radius};
+use super::super::hex::hex_to_rel;
 use super::super::World;
 
 impl World {
@@ -193,7 +193,7 @@ impl World {
         let min_r = 260.0_f32;
         let max_r = (ring1_r - 260.0).max(min_r + 60.0);
         let hq_lvl = self.config.pve.hive_hq_level.clamp(1, 3);
-        let zone_r = hq_zone_radius(self.config.world.zone_base_radius, hq_lvl);
+        let zone_r = self.config.hq_zone_radius(hq_lvl);
 
         // Pick the center of the largest angular gap between existing hives for even Ring 1 distribution
         let mut hive_angles: Vec<f32> = self
@@ -378,6 +378,7 @@ impl World {
                 return false;
             }
         }
+        let hex_size = self.config.world.hex_size;
         let _ = self.ensure_base_grid(pid);
         let pos = if kind == 1 {
             let len = self
@@ -407,13 +408,13 @@ impl World {
                         .iter()
                         .copied()
                         .max_by(|a, b| {
-                            let (ax, ay) = hex_to_rel(a.0, a.1);
-                            let (bx, by) = hex_to_rel(b.0, b.1);
+                            let (ax, ay) = hex_to_rel(a.0, a.1, hex_size);
+                            let (bx, by) = hex_to_rel(b.0, b.1, hex_size);
                             (ax * ax + ay * ay)
                                 .partial_cmp(&(bx * bx + by * by))
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .map(|(q, r)| hex_to_rel(q, r))
+                        .map(|(q, r)| hex_to_rel(q, r, hex_size))
                 })
             } else if kind == 2 {
                 // Place Hive turrets on outer perimeter, spread apart from existing turrets
@@ -429,7 +430,7 @@ impl World {
                         .copied()
                         .max_by(|a, b| {
                             let score_of = |(q, r): (i32, i32)| {
-                                let (cx, cy) = hex_to_rel(q, r);
+                                let (cx, cy) = hex_to_rel(q, r, hex_size);
                                 let dist_hq = cx.hypot(cy);
                                 let min_t = existing_turrets
                                     .iter()
@@ -441,13 +442,13 @@ impl World {
                                 .partial_cmp(&score_of(*b))
                                 .unwrap_or(std::cmp::Ordering::Equal)
                         })
-                        .map(|(q, r)| hex_to_rel(q, r))
+                        .map(|(q, r)| hex_to_rel(q, r, hex_size))
                 })
             } else {
                 let idx = self.rng.gen_range(0..len);
                 self.base_grid_cache.get(&pid).map(|c| {
                     let (q, r) = c.free_hexes[idx];
-                    hex_to_rel(q, r)
+                    hex_to_rel(q, r, hex_size)
                 })
             }
         };

@@ -44,10 +44,11 @@ impl World {
         let out_ux = view.own_zone.x / own_r;
         let out_uy = view.own_zone.y / own_r;
 
+        let hex_size = self.config.world.hex_size;
         if is_large_building(build_kind) {
             let mut best: Option<((f32, f32), f32)> = None;
             for &(q, r) in &cache.free_hexes {
-                let (cx, cy) = hex_to_rel(q, r);
+                let (cx, cy) = hex_to_rel(q, r, hex_size);
                 // Ruin filter (ruin_block_sec = 3s): skip hexes occupied by own active ruins
                 if view
                     .own_ruins

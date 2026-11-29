@@ -1,12 +1,12 @@
 import { getBuildingConfigByKind, getBuildingRadius, getNodeHexRadius } from "../balance.ts";
 import {
   HEX_EDGE_DIRS,
-  HEX_SIZE,
   beaconExtRadius,
   beaconExtensionCenter,
   findLocalRhombusVerts,
+  getHexSize,
   hexKey,
-  hexToRel,
+  hexToRelInto,
   insertHexDisk,
   isLargeBuilding,
   relToHexRound,
@@ -19,6 +19,8 @@ import {
   isPointInVision,
   type ZonePosition,
 } from "./primitives.ts";
+
+const overlayPosScratch = { x: 0, y: 0 };
 
 export function drawOverlays(
   ctx: CanvasRenderingContext2D,
@@ -85,7 +87,7 @@ export function drawOverlays(
       const ty = focused ? focused.y : droneOrder.y;
       for (const u of state.units.values()) {
         if (u.ownerId === state.playerId && u.squad > 0) {
-          const pos = state.getUnitRenderPos(u.id, alpha);
+          const pos = state.getUnitRenderPos(u.id, alpha, overlayPosScratch);
           const ux = pos ? pos.x : u.x;
           const uy = pos ? pos.y : u.y;
           sx += ux;
@@ -189,24 +191,29 @@ export function drawOverlays(
         state.balance.world.turret_vision_cap ?? 240,
         turretsCount * (state.balance.world.turret_vision_per_turret ?? 20),
       );
+      const baseVisionExtra = state.balance.world.base_vision_extra ?? 360;
+      const nodeVisionExtra = state.balance.world.node_vision_extra ?? 220;
       ctx.beginPath();
-      ctx.arc(ownZone.x, ownZone.y, ownZone.radius + 360 + turretBonus, 0, Math.PI * 2);
+      ctx.arc(ownZone.x, ownZone.y, ownZone.radius + baseVisionExtra + turretBonus, 0, Math.PI * 2);
       ctx.stroke();
 
       for (const b of state.buildings.values()) {
         if (b.ownerId === state.playerId && b.kind === 5 && b.hp > 0) {
           ctx.beginPath();
-          ctx.arc(ownZone.x + b.relX, ownZone.y + b.relY, beaconExtRadius(b.level) + 220, 0, Math.PI * 2);
+          ctx.arc(ownZone.x + b.relX, ownZone.y + b.relY, beaconExtRadius(b.level, state.balance) + nodeVisionExtra, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
     }
 
     // One combined teleport range circle per active drone squad (avoids per-drone lag)
-    const squadPts = new Map<number, Array<{ x: number; y: number }>>();
+    const squadPts = tpSquadPtsBuf;
+    for (const list of squadPts.values()) {
+      list.length = 0;
+    }
     for (const u of state.units.values()) {
       if (u.ownerId !== state.playerId || u.squad === 0) continue;
-      const pos = state.getUnitRenderPos(u.id, alpha);
+      const pos = state.getUnitRenderPos(u.id, alpha, overlayPosScratch);
       const x = pos ? pos.x : u.x;
       const y = pos ? pos.y : u.y;
       let list = squadPts.get(u.squad);
@@ -217,6 +224,7 @@ export function drawOverlays(
       list.push({ x, y });
     }
     for (const pts of squadPts.values()) {
+      if (pts.length === 0) continue;
       let sx = 0;
       let sy = 0;
       for (const p of pts) {
@@ -230,8 +238,9 @@ export function drawOverlays(
         const d = Math.hypot(p.x - cx, p.y - cy);
         if (d > maxSpread) maxSpread = d;
       }
+      const unitVisionRadius = state.balance.world.unit_vision_radius ?? 290;
       ctx.beginPath();
-      ctx.arc(cx, cy, 290 + Math.min(120, maxSpread * 0.5), 0, Math.PI * 2);
+      ctx.arc(cx, cy, unitVisionRadius + Math.min(120, maxSpread * 0.5), 0, Math.PI * 2);
       ctx.stroke();
     }
 
@@ -331,15 +340,16 @@ export function drawOverlays(
         }
       }
       if (valid) {
+        const nodeClearance = state.balance.world.teleport_node_clearance ?? 50;
         for (const b of state.buildings.values()) {
           if (b.ownerId === state.playerId || b.kind !== 5 || b.hp <= 0) continue;
           const other = zonePositions.get(b.ownerId);
           if (!other) continue;
-          const beaconSubR = beaconExtRadius(b.level);
+          const beaconSubR = beaconExtRadius(b.level, state.balance);
           const ext = beaconExtensionCenter(b.relX, b.relY, beaconSubR);
           if (
             Math.hypot(tx - (other.x + ext.x), ty - (other.y + ext.y)) <
-            zone.radius + beaconSubR + 10
+            zone.radius + beaconSubR + nodeClearance
           ) {
             valid = false;
             break;
@@ -396,13 +406,14 @@ export function drawOverlays(
       drawBeaconNewHexContour(ctx, state, zone, preview.centerRel, preview.valid);
     }
 
+    const hexSize = getHexSize(state.balance);
     // Highlight exact hex (large) or rhombus (2 triangles for small)
     if (preview.isLarge || !preview.rhombusVerts) {
       drawHexPolygon(
         ctx,
         zone.x + preview.centerRel.x,
         zone.y + preview.centerRel.y,
-        HEX_SIZE - 0.8,
+        hexSize - 0.8,
         previewFill,
         previewStroke,
         2.2,
@@ -438,6 +449,10 @@ export function drawOverlays(
   }
 }
 
+const tpSquadPtsBuf = new Map<number, Array<{ x: number; y: number }>>();
+const beaconCandidateHexesBuf = new Map<string, { q: number; r: number }>();
+const beaconNewHexesBuf = new Map<string, { q: number; r: number }>();
+
 function drawBeaconNewHexContour(
   ctx: CanvasRenderingContext2D,
   state: ClientGameState,
@@ -445,13 +460,16 @@ function drawBeaconNewHexContour(
   centerRel: { x: number; y: number },
   valid: boolean,
 ): void {
+  const hexSize = getHexSize(state.balance);
   const openLarge = state.getOpenLargeHexes();
   const nodeHexR = getNodeHexRadius(state.balance);
-  const candidateHexes = new Map<string, { q: number; r: number }>();
-  const base = relToHexRound(centerRel.x, centerRel.y);
+  const candidateHexes = beaconCandidateHexesBuf;
+  candidateHexes.clear();
+  const base = relToHexRound(centerRel.x, centerRel.y, hexSize);
   insertHexDisk(base.q, base.r, nodeHexR, candidateHexes);
 
-  const newHexes = new Map<string, { q: number; r: number }>();
+  const newHexes = beaconNewHexesBuf;
+  newHexes.clear();
   for (const [key, hex] of candidateHexes) {
     if (!openLarge.has(key)) {
       newHexes.set(key, hex);
@@ -463,8 +481,8 @@ function drawBeaconNewHexContour(
   const cellFill = valid ? "rgba(168, 199, 250, 0.08)" : "rgba(242, 139, 130, 0.06)";
   const cellStroke = valid ? "rgba(168, 199, 250, 0.22)" : "rgba(242, 139, 130, 0.18)";
   for (const hex of newHexes.values()) {
-    const p = hexToRel(hex.q, hex.r);
-    drawHexPolygon(ctx, zone.x + p.x, zone.y + p.y, HEX_SIZE, cellFill, cellStroke, 1);
+    const p = hexToRelInto(hex.q, hex.r, hexSize, overlayPosScratch);
+    drawHexPolygon(ctx, zone.x + p.x, zone.y + p.y, hexSize, cellFill, cellStroke, 1);
   }
 
   ctx.save();
@@ -473,7 +491,7 @@ function drawBeaconNewHexContour(
   ctx.setLineDash([6, 4]);
   ctx.beginPath();
   for (const hex of newHexes.values()) {
-    const p = hexToRel(hex.q, hex.r);
+    const p = hexToRelInto(hex.q, hex.r, hexSize, overlayPosScratch);
     const cx = zone.x + p.x;
     const cy = zone.y + p.y;
     for (let i = 0; i < 6; i++) {
@@ -481,8 +499,8 @@ function drawBeaconNewHexContour(
       if (newHexes.has(hexKey(hex.q + dq, hex.r + dr))) continue;
       const a0 = (Math.PI / 3) * i - Math.PI / 6;
       const a1 = (Math.PI / 3) * (i + 1) - Math.PI / 6;
-      ctx.moveTo(cx + Math.cos(a0) * HEX_SIZE, cy + Math.sin(a0) * HEX_SIZE);
-      ctx.lineTo(cx + Math.cos(a1) * HEX_SIZE, cy + Math.sin(a1) * HEX_SIZE);
+      ctx.moveTo(cx + Math.cos(a0) * hexSize, cy + Math.sin(a0) * hexSize);
+      ctx.lineTo(cx + Math.cos(a1) * hexSize, cy + Math.sin(a1) * hexSize);
     }
   }
   ctx.stroke();
@@ -533,6 +551,7 @@ export function drawBuildingHighlights(
   if (state.playerId === null) return;
   const ownZone = zonePositions.get(state.playerId);
   if (!ownZone) return;
+  const hexSize = getHexSize(state.balance);
 
   // HQ upgrade-ready pulsing golden hex rendered above all neighboring buildings
   if (state.canUpgradeHq()) {
@@ -543,7 +562,7 @@ export function drawBuildingHighlights(
         ctx,
         ownZone.x + hq.relX,
         ownZone.y + hq.relY,
-        HEX_SIZE + 1.5 + pulse * 2.5,
+        hexSize + 1.5 + pulse * 2.5,
         undefined,
         `rgba(255, 209, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`,
         2.8,
@@ -559,9 +578,9 @@ export function drawBuildingHighlights(
   ) => {
     const bx = ownZone.x + b.relX;
     const by = ownZone.y + b.relY;
-    const rhVerts = !isLargeBuilding(b.kind) ? findLocalRhombusVerts(b.relX, b.relY) : null;
+    const rhVerts = !isLargeBuilding(b.kind) ? findLocalRhombusVerts(b.relX, b.relY, hexSize) : null;
     if (isLargeBuilding(b.kind) || !rhVerts) {
-      drawHexPolygon(ctx, bx, by, HEX_SIZE - 0.5, fill, stroke, lineWidth);
+      drawHexPolygon(ctx, bx, by, hexSize - 0.5, fill, stroke, lineWidth);
     } else {
       drawRhombusPoly(ctx, ownZone.x, ownZone.y, b.relX, b.relY, rhVerts, 0.96, fill, stroke, lineWidth);
     }

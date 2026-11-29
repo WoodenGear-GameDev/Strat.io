@@ -82,6 +82,12 @@ export interface WorldBalanceConfig {
   intruder_detect_bonus?: number;
   camera_wasd_speed?: number;
   hex_size: number;
+  zone_lv2_radius?: number;
+  ring_margin?: number;
+  base_vision_extra?: number;
+  node_vision_extra?: number;
+  unit_vision_radius?: number;
+  trophy_sell_refund_ratio?: number;
   bot_count: number;
 }
 

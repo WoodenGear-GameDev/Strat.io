@@ -1,8 +1,13 @@
 use crate::types::PlayerId;
-use serde_json::{json, Value};
+use serde_json::Value;
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
+use serde_json::json;
 use std::collections::HashMap;
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 use std::fs::{self, File};
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 use std::io::{BufWriter, Write};
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 use std::path::Path;
 
 pub const SRC_TURRET_1: u8 = 20;
@@ -33,6 +38,7 @@ pub fn tag_name(tag: u8) -> &'static str {
     }
 }
 
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 pub struct TelemetryLogger {
     writer: BufWriter<File>,
     pub snapshot_interval_ticks: u32,
@@ -41,6 +47,7 @@ pub struct TelemetryLogger {
     pub last_rings: HashMap<PlayerId, u8>,
 }
 
+#[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 impl TelemetryLogger {
     pub fn new(path: &Path, tick_rate: u8) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
@@ -221,4 +228,21 @@ impl TelemetryLogger {
         }));
         let _ = self.writer.flush();
     }
+}
+
+#[cfg(not(all(feature = "telemetry-io", not(target_arch = "wasm32"))))]
+pub struct TelemetryLogger {
+    pub last_rings: HashMap<PlayerId, u8>,
+}
+
+#[cfg(not(all(feature = "telemetry-io", not(target_arch = "wasm32"))))]
+impl TelemetryLogger {
+    pub fn log_damage(&mut self, _src_tag: u8, _dst_tag: u8, _src_ring: u8, _dst_ring: u8, _dmg: u16) {}
+    pub fn log_kill(&mut self, _src_tag: u8, _dst_tag: u8, _src_ring: u8, _dst_ring: u8) {}
+    pub fn log_milestone(&mut self, _tick: u32, _sec: f32, _pid: PlayerId, _kind: &str, _data: Value) {}
+    pub fn log_death(&mut self, _tick: u32, _sec: f32, _data: Value) {}
+    pub fn log_income(&mut self, _pid: PlayerId, _src_idx: usize, _amount: f32) {}
+    pub fn log_action(&mut self, _tick: u32, _sec: f32, _pid: PlayerId, _is_bot: bool, _cmd: &str, _ring: u8, _data: Value) {}
+    pub fn flush_combat_window(&mut self, _tick: u32, _sec: f32) {}
+    pub fn log_snapshot(&mut self, _tick: u32, _sec: f32, _players: Vec<Value>) {}
 }

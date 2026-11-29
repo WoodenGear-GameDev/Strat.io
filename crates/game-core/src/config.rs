@@ -14,6 +14,11 @@ pub struct UnitFastStats {
     pub aggro_range: f32,
     pub cost: f32,
     pub supply_cost: u16,
+    pub spawn_interval_mult: f32,
+    pub projectile_speed: f32,
+    pub recoil_unit: f32,
+    pub bounce_building: f32,
+    pub coll_bounce_building: f32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,41 +100,61 @@ impl BalanceConfig {
                 aggro_range: c.aggro_range,
                 cost: c.cost.max(0.0),
                 supply_cost: c.supply_cost.max(1),
+                spawn_interval_mult: c.spawn_interval_mult.max(0.1),
+                projectile_speed: c.projectile_speed,
+                recoil_unit: c.recoil_unit,
+                bounce_building: c.bounce_building,
+                coll_bounce_building: c.coll_bounce_building,
             }
         } else {
             match kind_id {
                 1 => UnitFastStats {
                     radius: 9.5,
-                    hp: 44.0,
-                    damage: 15.0,
-                    attack_cooldown_sec: 0.90,
-                    speed: 158.0,
-                    range: 175.0,
-                    aggro_range: 300.0,
-                    cost: 24.0,
+                    hp: 85.0,
+                    damage: 25.0,
+                    attack_cooldown_sec: 0.73,
+                    speed: 175.0,
+                    range: 265.0,
+                    aggro_range: 330.0,
+                    cost: 18.0,
                     supply_cost: 2,
+                    spawn_interval_mult: 1.25,
+                    projectile_speed: 540.0,
+                    recoil_unit: 0.0,
+                    bounce_building: 0.0,
+                    coll_bounce_building: 240.0,
                 },
                 2 => UnitFastStats {
                     radius: 14.0,
-                    hp: 540.0,
-                    damage: 40.0,
-                    attack_cooldown_sec: 0.95,
-                    speed: 128.0,
+                    hp: 860.0,
+                    damage: 65.0,
+                    attack_cooldown_sec: 0.85,
+                    speed: 150.0,
                     range: 0.0,
                     aggro_range: 290.0,
-                    cost: 65.0,
+                    cost: 85.0,
                     supply_cost: 3,
+                    spawn_interval_mult: 2.4,
+                    projectile_speed: 0.0,
+                    recoil_unit: 110.0,
+                    bounce_building: 175.0,
+                    coll_bounce_building: 155.0,
                 },
                 _ => UnitFastStats {
                     radius: 8.5,
-                    hp: 78.0,
-                    damage: 13.0,
-                    attack_cooldown_sec: 0.55,
-                    speed: 235.0,
+                    hp: 125.0,
+                    damage: 20.0,
+                    attack_cooldown_sec: 0.48,
+                    speed: 255.0,
                     range: 0.0,
                     aggro_range: 290.0,
-                    cost: 14.0,
+                    cost: 12.0,
                     supply_cost: 1,
+                    spawn_interval_mult: 1.0,
+                    projectile_speed: 0.0,
+                    recoil_unit: 195.0,
+                    bounce_building: 290.0,
+                    coll_bounce_building: 240.0,
                 },
             }
         }
@@ -163,6 +188,28 @@ impl BalanceConfig {
             .filter(|&v| v > 0.0)
             .unwrap_or(1.45);
         (base * mult.powi(existing_engines)).round()
+    }
+
+    #[inline]
+    pub fn node_hex_radius(&self) -> i32 {
+        self.building_by_kind(5)
+            .map(|c| c.effects.node_hex_radius)
+            .filter(|&r| r > 0)
+            .unwrap_or(1)
+    }
+
+    #[inline]
+    pub fn beacon_ext_radius(&self) -> f32 {
+        (self.node_hex_radius().max(1) as f32) * self.world.hex_size * 1.7320508
+    }
+
+    #[inline]
+    pub fn hq_zone_radius(&self, level: u8) -> f32 {
+        if level <= 1 {
+            self.world.zone_base_radius
+        } else {
+            self.world.zone_lv2_radius
+        }
     }
 }
 
@@ -235,6 +282,68 @@ pub struct WorldConfig {
     pub camera_wasd_speed: f32,
     #[serde(default = "default_hex_size")]
     pub hex_size: f32,
+    #[serde(default = "default_zone_lv2_radius")]
+    pub zone_lv2_radius: f32,
+    #[serde(default = "default_ring_margin")]
+    pub ring_margin: f32,
+    #[serde(default = "default_base_vision_extra")]
+    pub base_vision_extra: f32,
+    #[serde(default = "default_node_vision_extra")]
+    pub node_vision_extra: f32,
+    #[serde(default = "default_unit_vision_radius")]
+    pub unit_vision_radius: f32,
+    #[serde(default = "default_server_fog_pad")]
+    pub server_fog_pad: f32,
+    #[serde(default = "default_trophy_sell_refund_ratio")]
+    pub trophy_sell_refund_ratio: f32,
+    #[serde(default = "default_unit_kill_energy_refund_ratio")]
+    pub unit_kill_energy_refund_ratio: f32,
+    #[serde(default = "default_kill_energy_overcap_mult")]
+    pub kill_energy_overcap_mult: f32,
+    #[serde(default = "default_ring3_kill_bonus")]
+    pub ring3_kill_bonus: f32,
+    #[serde(default = "default_max_essence_orbs")]
+    pub max_essence_orbs: usize,
+    #[serde(default = "default_orb_ttl_sec")]
+    pub orb_ttl_sec: f32,
+    #[serde(default = "default_orb_pickup_delay_sec")]
+    pub orb_pickup_delay_sec: f32,
+    #[serde(default = "default_orb_drone_magnet_extra")]
+    pub orb_drone_magnet_extra: f32,
+    #[serde(default = "default_orb_drone_pickup_extra")]
+    pub orb_drone_pickup_extra: f32,
+    #[serde(default = "default_orb_base_magnet_extra")]
+    pub orb_base_magnet_extra: f32,
+    #[serde(default = "default_orb_base_pickup_extra")]
+    pub orb_base_pickup_extra: f32,
+    #[serde(default = "default_combat_heat_cluster_radius")]
+    pub combat_heat_cluster_radius: f32,
+    #[serde(default = "default_combat_heat_max_power")]
+    pub combat_heat_max_power: f32,
+    #[serde(default = "default_combat_heat_max_spots")]
+    pub combat_heat_max_spots: usize,
+    #[serde(default = "default_combat_heat_delay_sec")]
+    pub combat_heat_delay_sec: f32,
+    #[serde(default = "default_combat_heat_ttl_sec")]
+    pub combat_heat_ttl_sec: f32,
+    #[serde(default = "default_building_kill_energy_refund_ratio")]
+    pub building_kill_energy_refund_ratio: f32,
+    #[serde(default = "default_hq_kill_energy_min")]
+    pub hq_kill_energy_min: f32,
+    #[serde(default = "default_hq_kill_score_by_level")]
+    pub hq_kill_score_by_level: [f32; 3],
+    #[serde(default = "default_hq_kill_trophy_base_by_level")]
+    pub hq_kill_trophy_base_by_level: [f32; 3],
+    #[serde(default = "default_hq_kill_trophy_vault_share")]
+    pub hq_kill_trophy_vault_share: f32,
+    #[serde(default = "default_module_kill_trophy_energy_ratio")]
+    pub module_kill_trophy_energy_ratio: f32,
+    #[serde(default = "default_special_module_kill_trophy_ratio")]
+    pub special_module_kill_trophy_ratio: f32,
+    #[serde(default = "default_node_kill_score")]
+    pub node_kill_score: f32,
+    #[serde(default = "default_cascade_kill_reward_mult")]
+    pub cascade_kill_reward_mult: f32,
     #[serde(default)]
     pub bot_count: usize,
 }
@@ -329,6 +438,99 @@ fn default_camera_wasd_speed() -> f32 {
 fn default_hex_size() -> f32 {
     34.0
 }
+fn default_zone_lv2_radius() -> f32 {
+    145.0
+}
+fn default_ring_margin() -> f32 {
+    60.0
+}
+fn default_base_vision_extra() -> f32 {
+    360.0
+}
+fn default_node_vision_extra() -> f32 {
+    220.0
+}
+fn default_unit_vision_radius() -> f32 {
+    290.0
+}
+fn default_server_fog_pad() -> f32 {
+    36.0
+}
+fn default_trophy_sell_refund_ratio() -> f32 {
+    0.5
+}
+fn default_unit_kill_energy_refund_ratio() -> f32 {
+    0.35
+}
+fn default_kill_energy_overcap_mult() -> f32 {
+    1.25
+}
+fn default_ring3_kill_bonus() -> f32 {
+    1.2
+}
+fn default_max_essence_orbs() -> usize {
+    1200
+}
+fn default_orb_ttl_sec() -> f32 {
+    90.0
+}
+fn default_orb_pickup_delay_sec() -> f32 {
+    0.40
+}
+fn default_orb_drone_magnet_extra() -> f32 {
+    48.0
+}
+fn default_orb_drone_pickup_extra() -> f32 {
+    14.0
+}
+fn default_orb_base_magnet_extra() -> f32 {
+    76.0
+}
+fn default_orb_base_pickup_extra() -> f32 {
+    18.0
+}
+fn default_combat_heat_cluster_radius() -> f32 {
+    320.0
+}
+fn default_combat_heat_max_power() -> f32 {
+    12.0
+}
+fn default_combat_heat_max_spots() -> usize {
+    16
+}
+fn default_combat_heat_delay_sec() -> f32 {
+    1.2
+}
+fn default_combat_heat_ttl_sec() -> f32 {
+    7.5
+}
+fn default_building_kill_energy_refund_ratio() -> f32 {
+    0.60
+}
+fn default_hq_kill_energy_min() -> f32 {
+    140.0
+}
+fn default_hq_kill_score_by_level() -> [f32; 3] {
+    [400.0, 650.0, 1000.0]
+}
+fn default_hq_kill_trophy_base_by_level() -> [f32; 3] {
+    [100.0, 200.0, 350.0]
+}
+fn default_hq_kill_trophy_vault_share() -> f32 {
+    0.25
+}
+fn default_module_kill_trophy_energy_ratio() -> f32 {
+    0.04
+}
+fn default_special_module_kill_trophy_ratio() -> f32 {
+    0.20
+}
+fn default_node_kill_score() -> f32 {
+    220.0
+}
+fn default_cascade_kill_reward_mult() -> f32 {
+    0.5
+}
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,6 +573,8 @@ pub struct BuildingLevelConfig {
     pub splash_radius: f32,
     #[serde(default)]
     pub thrust: f32,
+    #[serde(default)]
+    pub mass: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -412,10 +616,23 @@ pub struct UnitConfig {
     pub aggro_range: f32,
     #[serde(default = "default_supply_cost")]
     pub supply_cost: u16,
+    #[serde(default = "default_spawn_interval_mult")]
+    pub spawn_interval_mult: f32,
+    #[serde(default)]
+    pub projectile_speed: f32,
+    #[serde(default)]
+    pub recoil_unit: f32,
+    #[serde(default)]
+    pub bounce_building: f32,
+    #[serde(default)]
+    pub coll_bounce_building: f32,
 }
 
 fn default_supply_cost() -> u16 {
     1
+}
+fn default_spawn_interval_mult() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,6 +653,8 @@ pub struct PveConfig {
     pub hive_greedy_lv1_gen_limit: usize,
     pub hive_hq_trophy_reward: f32,
     pub hive_hq_energy_reward: f32,
+    pub hive_hq_score_reward: f32,
+    pub hive_module_score_reward: f32,
     pub attractor_max_active: usize,
     pub attractor_initial_delay_sec: f32,
     pub attractor_spawn_interval_sec: f32,
@@ -468,6 +687,8 @@ impl Default for PveConfig {
             hive_greedy_lv1_gen_limit: 3,
             hive_hq_trophy_reward: 90.0,
             hive_hq_energy_reward: 240.0,
+            hive_hq_score_reward: 300.0,
+            hive_module_score_reward: 50.0,
             attractor_max_active: 2,
             attractor_initial_delay_sec: 18.0,
             attractor_spawn_interval_sec: 45.0,

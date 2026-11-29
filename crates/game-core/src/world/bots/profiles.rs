@@ -412,13 +412,14 @@ impl World {
                 .filter(|b| b.owner_id == pid && b.kind == kind && b.hp > 0)
                 .map(|b| (b.rel_x, b.rel_y))
                 .collect();
+            let hex_size = self.config.world.hex_size;
             self.base_grid_cache.get(&pid).and_then(|c| {
                 c.free_hexes
                     .iter()
                     .copied()
                     .max_by(|a, b| {
                         let score_of = |(q, r): (i32, i32)| {
-                            let (cx, cy) = hex_to_rel(q, r);
+                            let (cx, cy) = hex_to_rel(q, r, hex_size);
                             let dist_hq = cx.hypot(cy);
                             if prefer_outer {
                                 let min_d = existing_same
@@ -432,7 +433,7 @@ impl World {
                         };
                         score_of(*a).total_cmp(&score_of(*b))
                     })
-                    .map(|(q, r)| hex_to_rel(q, r))
+                    .map(|(q, r)| hex_to_rel(q, r, hex_size))
             })
         };
         let Some((rel_x, rel_y)) = pos else {

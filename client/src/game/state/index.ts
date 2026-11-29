@@ -36,7 +36,6 @@ import {
 import { applySnapshotToState, stepStateEffects } from "./snapshot.ts";
 import type {
   BuildPreview,
-  CombatHeat,
   MinimapFlash,
   VisionCircle,
   VisualEffect,
@@ -125,7 +124,6 @@ export class ClientGameState {
   effects: VisualEffect[] = [];
   buildingHitEffects = new Map<number, { startMs: number; untilMs: number }>();
   teleportFlashes: MinimapFlash[] = [];
-  combatHeats: CombatHeat[] = [];
   lastDamagedAtMs = -100_000;
   lastBaseDamagedAtMs = -100_000;
   engineHintShown = false;
@@ -193,48 +191,68 @@ export class ClientGameState {
     return true;
   }
 
-  getZoneRenderPos(playerId: number, alpha: number): Point2D | null {
-    const tracked = this.zoneMotion.sample(playerId, alpha, this.snapExtraSec);
+  getZoneRenderPos(playerId: number, alpha: number, out?: Point2D): Point2D | null {
+    const tracked = this.zoneMotion.sample(playerId, alpha, this.snapExtraSec, out);
     if (tracked) return tracked;
     const z = this.zones.get(playerId);
     if (!z) return null;
     const prev = this.prevZones.get(playerId);
-    return prev
-      ? { x: prev.x + (z.x - prev.x) * alpha, y: prev.y + (z.y - prev.y) * alpha }
-      : { x: z.x, y: z.y };
+    const x = prev ? prev.x + (z.x - prev.x) * alpha : z.x;
+    const y = prev ? prev.y + (z.y - prev.y) * alpha : z.y;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  getUnitRenderPos(unitId: number, alpha: number): Point2D | null {
-    const tracked = this.unitMotion.sample(unitId, alpha, this.snapExtraSec);
+  getUnitRenderPos(unitId: number, alpha: number, out?: Point2D): Point2D | null {
+    const tracked = this.unitMotion.sample(unitId, alpha, this.snapExtraSec, out);
     if (tracked) return tracked;
     const u = this.units.get(unitId);
     if (!u) return null;
     const prev = this.prevUnits.get(unitId);
-    return prev
-      ? { x: prev.x + (u.x - prev.x) * alpha, y: prev.y + (u.y - prev.y) * alpha }
-      : { x: u.x, y: u.y };
+    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
+    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  getProjectileRenderPos(projId: number, alpha: number): Point2D | null {
-    const tracked = this.projectileMotion.sample(projId, alpha, this.snapExtraSec);
+  getProjectileRenderPos(projId: number, alpha: number, out?: Point2D): Point2D | null {
+    const tracked = this.projectileMotion.sample(projId, alpha, this.snapExtraSec, out);
     if (tracked) return tracked;
     const p = this.projectiles.get(projId);
     if (!p) return null;
     const prev = this.prevProjectiles.get(projId);
-    return prev
-      ? { x: prev.x + (p.x - prev.x) * alpha, y: prev.y + (p.y - prev.y) * alpha }
-      : { x: p.x, y: p.y };
+    const x = prev ? prev.x + (p.x - prev.x) * alpha : p.x;
+    const y = prev ? prev.y + (p.y - prev.y) * alpha : p.y;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
-  getEssenceRenderPos(orbId: number, alpha: number): Point2D | null {
-    const tracked = this.essenceMotion.sample(orbId, alpha, this.snapExtraSec);
+  getEssenceRenderPos(orbId: number, alpha: number, out?: Point2D): Point2D | null {
+    const tracked = this.essenceMotion.sample(orbId, alpha, this.snapExtraSec, out);
     if (tracked) return tracked;
     const e = this.essence.get(orbId);
     if (!e) return null;
     const prev = this.prevEssence.get(orbId);
-    return prev
-      ? { x: prev.x + (e.x - prev.x) * alpha, y: prev.y + (e.y - prev.y) * alpha }
-      : { x: e.x, y: e.y };
+    const x = prev ? prev.x + (e.x - prev.x) * alpha : e.x;
+    const y = prev ? prev.y + (e.y - prev.y) * alpha : e.y;
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
   }
 
   resolveBuildPreview(
@@ -381,7 +399,6 @@ export class ClientGameState {
     this.effects = [];
     this.buildingHitEffects.clear();
     this.teleportFlashes = [];
-    this.combatHeats = [];
     this.lastDamagedAtMs = -100_000;
     this.lastBaseDamagedAtMs = -100_000;
   }

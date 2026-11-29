@@ -30,6 +30,7 @@ export class CanvasRenderer {
   private camera = new CameraController();
   private unitAngles = new Map<number, number>();
   private zonePositionsBuf = new Map<number, ZonePosition>();
+  private zonePosScratch = { x: 0, y: 0 };
 
   get camX(): number {
     return this.camera.camX;
@@ -56,7 +57,7 @@ export class CanvasRenderer {
   }
 
   constructor(private canvas: HTMLCanvasElement) {
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: false });
     if (!ctx) {
       throw new Error("Canvas2D context is not available");
     }
@@ -233,14 +234,23 @@ export class CanvasRenderer {
     alpha: number,
   ): Map<number, ZonePosition> {
     const positions = this.zonePositionsBuf;
-    positions.clear();
+    for (const pid of positions.keys()) {
+      if (!state.zones.has(pid)) {
+        positions.delete(pid);
+      }
+    }
     for (const z of state.zones.values()) {
-      const pos = state.getZoneRenderPos(z.playerId, alpha);
-      positions.set(z.playerId, {
-        x: pos ? pos.x : z.x,
-        y: pos ? pos.y : z.y,
-        radius: z.radius,
-      });
+      const pos = state.getZoneRenderPos(z.playerId, alpha, this.zonePosScratch);
+      const x = pos ? pos.x : z.x;
+      const y = pos ? pos.y : z.y;
+      const existing = positions.get(z.playerId);
+      if (existing) {
+        existing.x = x;
+        existing.y = y;
+        existing.radius = z.radius;
+      } else {
+        positions.set(z.playerId, { x, y, radius: z.radius });
+      }
     }
     return positions;
   }

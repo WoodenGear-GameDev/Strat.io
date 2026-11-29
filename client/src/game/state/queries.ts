@@ -75,7 +75,8 @@ export function computeSellTrophyRefundOf(state: ClientGameState, b: SnapshotBui
     trophies += cfg.levels[i]?.trophy_cost ?? 0;
   }
   const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
-  return Math.round(trophies * 0.5 * hpRatio);
+  const refundRatio = state.balance.world.trophy_sell_refund_ratio ?? 0.5;
+  return Math.round(trophies * refundRatio * hpRatio);
 }
 
 export function getEnergyCapOf(state: ClientGameState): number {
@@ -100,10 +101,11 @@ export function minRadiusForHqOf(
 ): number {
   const ring1R = state.balance.world.ring1_radius;
   const ring2R = state.balance.world.ring2_radius;
+  const ringMargin = state.balance.world.ring_margin ?? 60;
   const maxMapR = Math.max(0, state.mapRadius - zoneRadius);
   if (hqLevel <= 1) return 0;
-  if (hqLevel === 2) return Math.min(maxMapR, ring1R + zoneRadius + 60);
-  return Math.min(maxMapR, ring2R + zoneRadius + 60);
+  if (hqLevel === 2) return Math.min(maxMapR, ring1R + zoneRadius + ringMargin);
+  return Math.min(maxMapR, ring2R + zoneRadius + ringMargin);
 }
 
 export function getSquadSummariesOf(
@@ -127,6 +129,24 @@ export function getSquadSummariesOf(
   return list;
 }
 
+const dronePtsPool: Point2D[] = [];
+const dronePtsBuf: Point2D[] = [];
+const focusZonePosScratch: Point2D = { x: 0, y: 0 };
+const unitVisionPosScratch: Point2D = { x: 0, y: 0 };
+
+function pushDronePt(x: number, y: number): void {
+  const idx = dronePtsBuf.length;
+  let pt = dronePtsPool[idx];
+  if (!pt) {
+    pt = { x, y };
+    dronePtsPool.push(pt);
+  } else {
+    pt.x = x;
+    pt.y = y;
+  }
+  dronePtsBuf.push(pt);
+}
+
 export function getDroneFocusTargetOf(
   state: ClientGameState,
   alpha: number,
@@ -141,7 +161,7 @@ export function getDroneFocusTargetOf(
     if (activeOrder.focusBuildingId !== undefined) {
       const fb = state.buildings.get(activeOrder.focusBuildingId);
       if (fb && fb.hp > 0) {
-        const fz = state.getZoneRenderPos(fb.ownerId, alpha) ?? state.zones.get(fb.ownerId);
+        const fz = state.getZoneRenderPos(fb.ownerId, alpha, focusZonePosScratch) ?? state.zones.get(fb.ownerId);
         if (fz) {
           return { x: fz.x + fb.relX, y: fz.y + fb.relY };
         }
@@ -168,11 +188,12 @@ export function getDroneFocusTargetOf(
     targetSquad = 0;
   }
 
-  const pts: Point2D[] = [];
+  const pts = dronePtsBuf;
+  pts.length = 0;
   for (const u of state.units.values()) {
     if (u.ownerId !== state.playerId || u.squad !== targetSquad) continue;
-    const pos = state.getUnitRenderPos(u.id, alpha);
-    pts.push(pos ?? { x: u.x, y: u.y });
+    const pos = state.getUnitRenderPos(u.id, alpha, unitVisionPosScratch);
+    pushDronePt(pos ? pos.x : u.x, pos ? pos.y : u.y);
   }
 
   // If frozen at leader's death spot, hold until a drone of this squad catches up
@@ -275,13 +296,30 @@ export function getDroneFocusTargetOf(
   return null;
 }
 
+const visionCirclesPool: VisionCircle[] = [];
+const visionCirclesOut: VisionCircle[] = [];
+
+function pushVisionCircle(x: number, y: number, r: number): void {
+  const idx = visionCirclesOut.length;
+  let item = visionCirclesPool[idx];
+  if (!item) {
+    item = { x, y, r };
+    visionCirclesPool.push(item);
+  } else {
+    item.x = x;
+    item.y = y;
+    item.r = r;
+  }
+  visionCirclesOut.push(item);
+}
+
 export function getVisionCirclesOf(
   state: ClientGameState,
   alpha = 1,
   zonePositions?: Map<number, { x: number; y: number; radius: number }>,
 ): VisionCircle[] {
-  const circles: VisionCircle[] = [];
-  if (state.playerId === null) return circles;
+  visionCirclesOut.length = 0;
+  if (state.playerId === null) return visionCirclesOut;
 
   const zPos = zonePositions?.get(state.playerId);
   const ownZone = zPos ?? state.zones.get(state.playerId);
@@ -305,27 +343,30 @@ export function getVisionCirclesOf(
       state.balance.world.turret_vision_cap ?? 240,
       turretsCount * (state.balance.world.turret_vision_per_turret ?? 20),
     );
-    circles.push({ x: zx, y: zy, r: ownZone.radius + 360 + turretBonus });
+    const baseVisionExtra = state.balance.world.base_vision_extra ?? 360;
+    const nodeVisionExtra = state.balance.world.node_vision_extra ?? 220;
+    pushVisionCircle(zx, zy, ownZone.radius + baseVisionExtra + turretBonus);
     for (const b of state.buildings.values()) {
       if (b.ownerId === state.playerId && b.kind === 5 && b.hp > 0) {
-        circles.push({
-          x: zx + b.relX,
-          y: zy + b.relY,
-          r: beaconExtRadius(b.level) + 220,
-        });
+        pushVisionCircle(
+          zx + b.relX,
+          zy + b.relY,
+          beaconExtRadius(b.level, state.balance) + nodeVisionExtra,
+        );
       }
     }
   }
 
+  const unitVisionRadius = state.balance.world.unit_vision_radius ?? 290;
   for (const u of state.units.values()) {
     if (u.ownerId !== state.playerId) continue;
-    const pos = state.getUnitRenderPos(u.id, alpha);
+    const pos = state.getUnitRenderPos(u.id, alpha, unitVisionPosScratch);
     const x = pos ? pos.x : u.x;
     const y = pos ? pos.y : u.y;
-    circles.push({ x, y, r: 290 });
+    pushVisionCircle(x, y, unitVisionRadius);
   }
 
-  return circles;
+  return visionCirclesOut;
 }
 
 export function computeTeleportCostOf(state: ClientGameState, tx: number, ty: number): number {

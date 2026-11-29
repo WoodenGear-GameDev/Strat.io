@@ -25,7 +25,7 @@ impl World {
             let is_single_squad_player = self
                 .players
                 .get(&pid)
-                .is_some_and(|p| !p.is_hive && !p.is_bot);
+                .is_some_and(|p| !p.is_hive);
             let Some(mut squad_map) = per_player.remove(&pid) else {
                 if let Some(pl) = self.players.get_mut(&pid) {
                     if is_single_squad_player {
@@ -245,7 +245,7 @@ impl World {
                 let zx = z.x;
                 let zy = z.y;
                 let z_rad = z.radius;
-                let vision_r = z_rad + 360.0;
+                let vision_r = z_rad + self.config.world.base_vision_extra;
                 let vision_r2 = vision_r * vision_r;
                 let z_rad2 = z_rad * z_rad;
                 let mut return_sids: Vec<u8> = Vec::new();

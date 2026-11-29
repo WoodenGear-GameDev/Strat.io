@@ -3,53 +3,29 @@ use std::collections::HashMap;
 use crate::metrics::BotProfileId;
 use crate::types::{PlayerId, Projectile, SquadOrder};
 
-use super::super::hex::beacon_ext_radius;
+use super::super::hex::polar_move_dir;
 use super::super::World;
 use super::{formation_offset, UnitStepCtx};
 
 impl World {
     /// Computes base movement speed from live Engines (kind 6) and total base mass.
-    /// Returns 0.0 when no live Engines exist; capped at `max_base_speed` (125 px/s).
+    /// Returns 0.0 when no live Engines exist; capped at `max_base_speed`.
     pub fn base_speed_of(&self, player_id: PlayerId) -> f32 {
-        let hq_lvl = self.hq_level_of(player_id);
-        let hq_mass = match hq_lvl {
-            0 | 1 => 4.0_f32,
-            2 => 6.5,
-            _ => 8.0,
-        };
-        let mut mass = hq_mass;
+        let mut mass = 0.0_f32;
         let mut thrust = 0.0_f32;
-        let engine_cfg = self.config.building_by_kind(6);
         for b in &self.buildings {
             if b.owner_id != player_id || b.hp == 0 {
                 continue;
             }
-            match b.kind {
-                1 => mass += 0.15,
-                2 => {
-                    mass += match b.level {
-                        1 => 0.6,
-                        2 => 1.0,
-                        _ => 1.4,
-                    };
+            if let Some(lvl) = self
+                .config
+                .building_by_kind(b.kind)
+                .and_then(|c| c.levels.get(usize::from(b.level.saturating_sub(1))))
+            {
+                mass += lvl.mass;
+                if b.kind == 6 {
+                    thrust += lvl.thrust;
                 }
-                3 => {
-                    mass += match b.level {
-                        1 => 0.8,
-                        2 => 1.3,
-                        _ => 1.8,
-                    };
-                }
-                5 => mass += 2.0,
-                6 => {
-                    mass += 0.2;
-                    if let Some(lvl) = engine_cfg
-                        .and_then(|c| c.levels.get((b.level as usize).saturating_sub(1)))
-                    {
-                        thrust += lvl.thrust;
-                    }
-                }
-                _ => {}
             }
         }
         if thrust <= 0.0 {
@@ -249,13 +225,15 @@ impl World {
         let ring2_r = self.config.world.ring2_radius;
         let map_r = self.config.world.map_radius;
 
+        let ext_r = self.beacon_ext_radius();
+        let ring_margin = self.config.world.ring_margin;
         let mut player_nodes: HashMap<PlayerId, Vec<(f32, f32, f32)>> = HashMap::new();
         for b in &self.buildings {
             if b.kind == 5 && b.hp > 0 {
                 player_nodes
                     .entry(b.owner_id)
                     .or_default()
-                    .push((b.rel_x, b.rel_y, beacon_ext_radius(b.level)));
+                    .push((b.rel_x, b.rel_y, ext_r));
             }
         }
 
@@ -278,7 +256,7 @@ impl World {
                 if ring_border <= 0.0 {
                     continue;
                 }
-                let min_r = (ring_border + z.radius + 60.0).min(map_r - z.radius);
+                let min_r = (ring_border + z.radius + ring_margin).min(map_r - z.radius);
                 let d = z.x.hypot(z.y);
                 let mut deficit = (min_r - d).max(0.0);
 
@@ -337,6 +315,7 @@ impl World {
         let zone_clearance = self.config.world.teleport_zone_clearance;
         let node_clearance = self.config.world.teleport_node_clearance;
 
+        let ext_r = self.beacon_ext_radius();
         // Collect live Node disks per player for deterministic Node<->HQ and Node<->Node repulsion
         let mut player_nodes: HashMap<PlayerId, Vec<(f32, f32, f32)>> = HashMap::new();
         for b in &self.buildings {
@@ -344,7 +323,7 @@ impl World {
                 player_nodes
                     .entry(b.owner_id)
                     .or_default()
-                    .push((b.rel_x, b.rel_y, beacon_ext_radius(b.level)));
+                    .push((b.rel_x, b.rel_y, ext_r));
             }
         }
 
@@ -675,32 +654,30 @@ impl World {
                     u.regen_accum = 0.0;
                 }
 
+                let unit_stats = match u.kind {
+                    1 => &archer,
+                    2 => &titan,
+                    _ => &raider,
+                };
                 let (unit_base_speed, unit_base_dmg, unit_cd, attack_range, is_ranged, my_r) =
-                    match u.kind {
-                        1 => (
-                            archer.speed,
-                            archer.damage,
-                            archer.attack_cooldown_sec,
+                    if u.kind == 1 {
+                        (
+                            unit_stats.speed,
+                            unit_stats.damage,
+                            unit_stats.attack_cooldown_sec,
                             archer_range,
                             true,
                             archer_r,
-                        ),
-                        2 => (
-                            titan.speed,
-                            titan.damage,
-                            titan.attack_cooldown_sec,
+                        )
+                    } else {
+                        (
+                            unit_stats.speed,
+                            unit_stats.damage,
+                            unit_stats.attack_cooldown_sec,
                             0.0,
                             false,
-                            titan_r,
-                        ),
-                        _ => (
-                            raider.speed,
-                            raider.damage,
-                            raider.attack_cooldown_sec,
-                            0.0,
-                            false,
-                            raider_r,
-                        ),
+                            if u.kind == 2 { titan_r } else { raider_r },
+                        )
                     };
 
                 let speed = if tier_diff > 0 {
@@ -834,6 +811,9 @@ impl World {
                     is_ranged,
                     my_r,
                     unit_hit_r,
+                    unit_stats.projectile_speed,
+                    unit_stats.recoil_unit,
+                    unit_stats.bounce_building,
                     raider_fort_mult,
                     raider_gen_mult,
                     &mut new_projectiles,
@@ -858,7 +838,7 @@ impl World {
                         if d2 > 18.0 * 18.0 {
                             let dist = d2.sqrt();
                             let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
-                            let (dir_x, dir_y) = Self::polar_move_dir(
+                            let (dir_x, dir_y) = polar_move_dir(
                                 u.x,
                                 u.y,
                                 order.target_x,
@@ -875,7 +855,7 @@ impl World {
                         if d2 > 18.0 * 18.0 {
                             let dist = d2.sqrt();
                             let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
-                            let (dir_x, dir_y) = Self::polar_move_dir(
+                            let (dir_x, dir_y) = polar_move_dir(
                                 u.x,
                                 u.y,
                                 order.target_x,
@@ -899,12 +879,12 @@ impl World {
                                         .copied()
                                         .unwrap_or((z.x, z.y, z.radius));
                                     let (dir_x, dir_y) =
-                                        Self::polar_move_dir(u.x, u.y, pcx, pcy, min_safe_r);
+                                        polar_move_dir(u.x, u.y, pcx, pcy, min_safe_r);
                                     vx = dir_x * speed;
                                     vy = dir_y * speed;
                                 } else if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
                                     let (dir_x, dir_y) =
-                                        Self::polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
+                                        polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
                                     vx = dir_x * speed;
                                     vy = dir_y * speed;
                                 } else {
@@ -1035,6 +1015,7 @@ impl World {
                     my_r,
                     max_sep_query,
                     max_b_coll_r,
+                    unit_stats.coll_bounce_building,
                     strict_manual,
                 );
 

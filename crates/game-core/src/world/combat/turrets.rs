@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
+use crate::spatial::raycast_first_enemy_building;
 use crate::telemetry::{SRC_TURRET_1, SRC_TURRET_2, SRC_TURRET_3};
 use crate::types::{EntityId, PlayerId, Projectile};
 
 use super::super::World;
-use super::los::raycast_first_enemy_building;
 
 impl World {
     pub(in super::super) fn step_turrets(&mut self, dt: f32) {
@@ -91,6 +91,12 @@ impl World {
                                 .get(&f_owner)
                                 .is_some_and(|p| p.spawn_protection_left > 0.0);
                         if !f_protected {
+                            let can_hit = |b_owner: PlayerId| {
+                                b_owner == 0
+                                    || !players
+                                        .get(&b_owner)
+                                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                            };
                             let own_ray = raycast_first_enemy_building(
                                 bx,
                                 by,
@@ -100,7 +106,7 @@ impl World {
                                 0.0,
                                 building_grid,
                                 building_snap,
-                                players,
+                                can_hit,
                             );
                             // Step 1: clean direct LoS to focus target
                             if let Some((hit_id, hit_idx, hx, hy, h_br, _)) = own_ray {
@@ -136,7 +142,7 @@ impl World {
                                         0.0,
                                         building_grid,
                                         building_snap,
-                                        players,
+                                        can_hit,
                                     )
                                 {
                                     if pb_id != fb_id {
@@ -152,7 +158,7 @@ impl World {
                                                 0.0,
                                                 building_grid,
                                                 building_snap,
-                                                players,
+                                                can_hit,
                                             );
                                             if pb_los.is_none_or(|(id, _, _, _, _, _)| id == pb_id)
                                             {
@@ -306,7 +312,12 @@ impl World {
                         0.0,
                         building_grid,
                         building_snap,
-                        players,
+                        |b_owner| {
+                            b_owner == 0
+                                || !players
+                                    .get(&b_owner)
+                                    .is_some_and(|p| p.spawn_protection_left > 0.0)
+                        },
                     ) {
                         if !target_is_building || hit_id != target_id {
                             target_id = hit_id;

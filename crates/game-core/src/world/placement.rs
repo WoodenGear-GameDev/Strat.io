@@ -66,7 +66,10 @@ fn min_enclosing_circle(pts: &[(f32, f32)]) -> (f32, f32, f32) {
     c
 }
 
-fn compute_open_hexes_geometry(open_hexes: &HashSet<(i32, i32)>) -> ((f32, f32), f32, f32) {
+fn compute_open_hexes_geometry(
+    open_hexes: &HashSet<(i32, i32)>,
+    hex_size: f32,
+) -> ((f32, f32), f32, f32) {
     let mut seen: HashSet<(i32, i32)> = HashSet::with_capacity(open_hexes.len() * 3);
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(open_hexes.len() * 3);
     for &(q, r) in open_hexes {
@@ -77,7 +80,7 @@ fn compute_open_hexes_geometry(open_hexes: &HashSet<(i32, i32)>) -> ((f32, f32),
             let c0 = edge_idx as u8;
             let c1 = ((edge_idx + 1) % 6) as u8;
             for corner in [c0, c1] {
-                let (vx, vy) = hex_vertex(q, r, corner);
+                let (vx, vy) = hex_vertex(q, r, corner, hex_size);
                 let key = ((vx * 2.0).round() as i32, (vy * 2.0).round() as i32);
                 if seen.insert(key) {
                     pts.push((vx, vy));
@@ -107,9 +110,10 @@ impl World {
         let is_hive = self.players.get(&player_id).is_some_and(|p| p.is_hive);
         if hq_lvl >= 3 || is_hive {
             let node_r = self.node_hex_radius();
+            let hex_size = self.config.world.hex_size;
             for b in &self.buildings {
                 if b.owner_id == player_id && b.kind == 5 && b.hp > 0 {
-                    let (cq, cr) = rel_to_hex_round(b.rel_x, b.rel_y);
+                    let (cq, cr) = rel_to_hex_round(b.rel_x, b.rel_y, hex_size);
                     insert_hex_disk(cq, cr, node_r, &mut open);
                 }
             }
@@ -119,11 +123,12 @@ impl World {
 
     pub(super) fn collect_player_occupied_tris(&self, player_id: PlayerId) -> HashSet<TriCoord> {
         let mut occupied = HashSet::new();
+        let hex_size = self.config.world.hex_size;
         for b in &self.buildings {
             if b.owner_id != player_id || b.hp == 0 {
                 continue;
             }
-            let (_, _, tris) = building_triangles(b.kind, b.rel_x, b.rel_y);
+            let (_, _, tris) = building_triangles(b.kind, b.rel_x, b.rel_y, hex_size);
             for t in tris {
                 occupied.insert(t);
             }
@@ -133,11 +138,12 @@ impl World {
 
     pub(super) fn collect_player_blocked_tris(&self, player_id: PlayerId) -> HashSet<TriCoord> {
         let mut blocked = HashSet::new();
+        let hex_size = self.config.world.hex_size;
         for b in &self.buildings {
             if b.owner_id != player_id || (b.hp == 0 && b.ruin_left <= 0.0) {
                 continue;
             }
-            let (_, _, tris) = building_triangles(b.kind, b.rel_x, b.rel_y);
+            let (_, _, tris) = building_triangles(b.kind, b.rel_x, b.rel_y, hex_size);
             for t in tris {
                 blocked.insert(t);
             }
@@ -147,8 +153,9 @@ impl World {
 
     pub(super) fn ensure_base_grid(&mut self, player_id: PlayerId) -> &BaseGridCache {
         if !self.base_grid_cache.contains_key(&player_id) {
+            let hex_size = self.config.world.hex_size;
             let open_hexes = self.collect_player_open_large_hexes(player_id);
-            let rhombuses = collect_rhombuses(&open_hexes);
+            let rhombuses = collect_rhombuses(&open_hexes, hex_size);
             let occupied_tris = self.collect_player_occupied_tris(player_id);
             let blocked_tris = self.collect_player_blocked_tris(player_id);
             let mut free_hexes: Vec<(i32, i32)> = open_hexes
@@ -179,7 +186,7 @@ impl World {
                 .collect();
             free_rhombuses.sort_unstable_by_key(|&(tris, _)| tris);
             let (base_center_rel, base_radius, base_avg_radius_from_hq) =
-                compute_open_hexes_geometry(&open_hexes);
+                compute_open_hexes_geometry(&open_hexes, hex_size);
             self.base_grid_cache.insert(
                 player_id,
                 BaseGridCache {
@@ -234,6 +241,7 @@ impl World {
         if building_kind == 0 {
             return None;
         }
+        let hex_size = self.config.world.hex_size;
         let cache = self.ensure_base_grid(player_id);
 
         let mut best: Option<(f32, f32)> = None;
@@ -241,7 +249,7 @@ impl World {
 
         if is_large_building(building_kind) {
             for &(q, r) in &cache.free_hexes {
-                let (cx, cy) = hex_to_rel(q, r);
+                let (cx, cy) = hex_to_rel(q, r, hex_size);
                 let dx = cx - rel_x;
                 let dy = cy - rel_y;
                 let d2 = dx * dx + dy * dy;
@@ -286,13 +294,14 @@ impl World {
             tris: Vec<TriCoord>,
         }
 
+        let hex_size = self.config.world.hex_size;
         let mut nodes: Vec<NodeInfo> = Vec::new();
         let mut hq_local_idx: Option<usize> = None;
         for b in &self.buildings {
             if b.owner_id != player_id || b.hp == 0 {
                 continue;
             }
-            let (q, r, tris) = building_triangles(b.kind, b.rel_x, b.rel_y);
+            let (q, r, tris) = building_triangles(b.kind, b.rel_x, b.rel_y, hex_size);
             let local_idx = nodes.len();
             if b.kind == 0 {
                 hq_local_idx = Some(local_idx);

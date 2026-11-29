@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-game-core = { path = "../game-core" }
+game-core = { path = "../game-core", default-features = false }

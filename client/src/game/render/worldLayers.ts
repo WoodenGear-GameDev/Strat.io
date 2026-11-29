@@ -1,8 +1,8 @@
 import {
   HEX_EDGE_DIRS,
-  HEX_SIZE,
+  getHexSize,
   hexKey,
-  hexToRel,
+  hexToRelInto,
   hexVertex,
   isLargeBuilding,
   triKey,
@@ -96,6 +96,10 @@ export function drawCoreAndRings(ctx: CanvasRenderingContext2D, state: ClientGam
   ctx.fillText("Кольцо 3 · Эндгейм (Ядро 3+ / Узлы)", 0, -(state.mapRadius - 36));
 }
 
+const ownersWithVisibleBuildingsBuf = new Set<number>();
+const hexPosScratch = { x: 0, y: 0 };
+const worldUnitPosScratch = { x: 0, y: 0 };
+
 export function drawZones(
   ctx: CanvasRenderingContext2D,
   state: ClientGameState,
@@ -104,7 +108,8 @@ export function drawZones(
   now: number,
 ): void {
   // Precompute which owners currently have at least one visible building
-  const ownersWithVisibleBuildings = new Set<number>();
+  const ownersWithVisibleBuildings = ownersWithVisibleBuildingsBuf;
+  ownersWithVisibleBuildings.clear();
   for (const b of state.buildings.values()) {
     if (b.hp <= 0) continue;
     const zPos = positions.get(b.ownerId);
@@ -126,6 +131,7 @@ export function drawZones(
     }
     const openLarge = state.getOpenLargeHexes(z.playerId);
 
+    const hexSize = getHexSize(state.balance);
     // Fill polygonal territory from open large hexes (no circular zone!)
     ctx.fillStyle = isOwn
       ? "rgba(168, 199, 250, 0.08)"
@@ -133,8 +139,8 @@ export function drawZones(
         ? "rgba(74, 222, 128, 0.10)"
         : "rgba(242, 139, 130, 0.08)";
     for (const hex of openLarge.values()) {
-      const p = hexToRel(hex.q, hex.r);
-      drawHexPolygon(ctx, x + p.x, y + p.y, HEX_SIZE, ctx.fillStyle, undefined, 0);
+      const p = hexToRelInto(hex.q, hex.r, hexSize, hexPosScratch);
+      drawHexPolygon(ctx, x + p.x, y + p.y, hexSize, ctx.fillStyle, undefined, 0);
     }
 
     // Draw outer hexagonal perimeter (boundary edges only)
@@ -147,17 +153,17 @@ export function drawZones(
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     for (const hex of openLarge.values()) {
-      const p = hexToRel(hex.q, hex.r);
+      const p = hexToRelInto(hex.q, hex.r, hexSize, hexPosScratch);
       const cx = x + p.x;
       const cy = y + p.y;
-      minTopY = Math.min(minTopY, cy - HEX_SIZE);
+      minTopY = Math.min(minTopY, cy - hexSize);
       for (let i = 0; i < 6; i++) {
         const [dq, dr] = HEX_EDGE_DIRS[i];
         if (openLarge.has(hexKey(hex.q + dq, hex.r + dr))) continue;
         const a0 = (Math.PI / 3) * i - Math.PI / 6;
         const a1 = (Math.PI / 3) * (i + 1) - Math.PI / 6;
-        ctx.moveTo(cx + Math.cos(a0) * HEX_SIZE, cy + Math.sin(a0) * HEX_SIZE);
-        ctx.lineTo(cx + Math.cos(a1) * HEX_SIZE, cy + Math.sin(a1) * HEX_SIZE);
+        ctx.moveTo(cx + Math.cos(a0) * hexSize, cy + Math.sin(a0) * hexSize);
+        ctx.lineTo(cx + Math.cos(a1) * hexSize, cy + Math.sin(a1) * hexSize);
       }
     }
     ctx.stroke();
@@ -205,7 +211,7 @@ export function drawZones(
       if (!isHive) {
         for (const u of state.units.values()) {
           if (!state.isHivePlayer(u.ownerId)) continue;
-          const up = state.getUnitRenderPos(u.id, 1);
+          const up = state.getUnitRenderPos(u.id, 1, worldUnitPosScratch);
           const ux = up ? up.x : u.x;
           const uy = up ? up.y : u.y;
           const d = Math.hypot(ux - x, uy - y);
@@ -295,18 +301,19 @@ export function drawOwnHexGrid(
   const zone = zonePositions.get(state.playerId);
   if (!zone) return;
 
+  const hexSize = getHexSize(state.balance);
   const openLarge = state.getOpenLargeHexes();
   const occupiedTris = state.getOccupiedTris(state.playerId);
   const buildKind = state.buildKind;
 
   if (buildKind === null) {
     for (const hex of openLarge.values()) {
-      const pos = hexToRel(hex.q, hex.r);
+      const pos = hexToRelInto(hex.q, hex.r, hexSize, hexPosScratch);
       drawHexPolygon(
         ctx,
         zone.x + pos.x,
         zone.y + pos.y,
-        HEX_SIZE,
+        hexSize,
         undefined,
         "rgba(168, 199, 250, 0.11)",
         1,
@@ -317,7 +324,7 @@ export function drawOwnHexGrid(
 
   if (isLargeBuilding(buildKind)) {
     for (const hex of openLarge.values()) {
-      const pos = hexToRel(hex.q, hex.r);
+      const pos = hexToRelInto(hex.q, hex.r, hexSize, hexPosScratch);
       const cx = zone.x + pos.x;
       const cy = zone.y + pos.y;
       const anyOccupied = [0, 1, 2, 3, 4, 5].some((s) =>
@@ -328,7 +335,7 @@ export function drawOwnHexGrid(
           ctx,
           cx,
           cy,
-          HEX_SIZE - 1,
+          hexSize - 1,
           "rgba(168, 199, 250, 0.08)",
           "rgba(168, 199, 250, 0.44)",
           1.3,
@@ -342,7 +349,7 @@ export function drawOwnHexGrid(
           ctx,
           cx,
           cy,
-          HEX_SIZE,
+          hexSize,
           "rgba(13, 14, 17, 0.24)",
           "rgba(168, 199, 250, 0.12)",
           1,
@@ -352,7 +359,7 @@ export function drawOwnHexGrid(
   } else {
     // Draw the 3 non-overlapping rhombus sectors (0..2) inside each open hex
     for (const hex of openLarge.values()) {
-      const c = hexToRel(hex.q, hex.r);
+      const c = hexToRelInto(hex.q, hex.r, hexSize, hexPosScratch);
       const cx = zone.x + c.x;
       const cy = zone.y + c.y;
       for (let sector = 0; sector < 3; sector++) {

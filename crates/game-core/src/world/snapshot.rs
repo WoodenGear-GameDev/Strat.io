@@ -9,10 +9,7 @@ use crate::protocol::{
 };
 use crate::types::PlayerId;
 
-use super::hex::beacon_ext_radius;
 use super::World;
-
-const SERVER_FOG_PAD: f32 = 36.0;
 
 pub struct SnapshotSharedMeta {
     pub unit_counts: HashMap<PlayerId, u16>,
@@ -83,25 +80,24 @@ impl World {
 
     fn collect_vision_circles(&self, for_player: PlayerId) -> Vec<(f32, f32, f32)> {
         let mut circles = Vec::with_capacity(24);
+        let fog_pad = self.config.world.server_fog_pad;
+        let node_vr = self.beacon_ext_radius() + self.config.world.node_vision_extra + fog_pad;
+        let unit_vr = self.config.world.unit_vision_radius + fog_pad;
         if let Some(z) = self.zones.get(&for_player) {
             circles.push((
                 z.x,
                 z.y,
-                self.base_vision_radius(for_player, z.radius) + SERVER_FOG_PAD,
+                self.base_vision_radius(for_player, z.radius) + fog_pad,
             ));
             for b in &self.buildings {
                 if b.owner_id == for_player && b.kind == 5 && b.hp > 0 {
-                    circles.push((
-                        z.x + b.rel_x,
-                        z.y + b.rel_y,
-                        beacon_ext_radius(b.level) + 220.0 + SERVER_FOG_PAD,
-                    ));
+                    circles.push((z.x + b.rel_x, z.y + b.rel_y, node_vr));
                 }
             }
         }
         for u in &self.units {
             if u.owner_id == for_player && u.hp > 0 {
-                circles.push((u.x, u.y, 290.0 + SERVER_FOG_PAD));
+                circles.push((u.x, u.y, unit_vr));
             }
         }
         circles
@@ -160,9 +156,17 @@ impl World {
         for z in self.zones.values() {
             let is_own = z.player_id == for_player;
             let is_top = meta.top3_leaders.contains(&z.player_id);
-            if !is_own && !is_top && !point_in_vision(z.x, z.y, z.radius, &vision) {
+            let in_vision = is_own || point_in_vision(z.x, z.y, z.radius, &vision);
+            if !in_vision && !is_top {
                 continue;
             }
+            let raw_flags = self.zone_flags(z.player_id, meta.leader_id);
+            let (flags, shield_u8) = if in_vision {
+                (raw_flags, self.zone_shield_u8(z.player_id))
+            } else {
+                // Out-of-vision Top-3 minimap marker: never leak shield/upgrade-shield state across Fog of War
+                (raw_flags & !(1 | 4), 0)
+            };
             zones.push(SnapshotZone {
                 player_id: z.player_id,
                 x: z.x,
@@ -170,8 +174,8 @@ impl World {
                 radius: z.radius,
                 team_id: z.team_id,
                 skin_id: z.skin_id,
-                flags: self.zone_flags(z.player_id, meta.leader_id),
-                shield_u8: self.zone_shield_u8(z.player_id),
+                flags,
+                shield_u8,
             });
         }
 

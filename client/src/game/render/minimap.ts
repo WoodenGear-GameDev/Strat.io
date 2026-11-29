@@ -11,6 +11,8 @@ export function getMinimapGeometry(
   return { cx, cy, r };
 }
 
+const topRanksBuf = new Map<number, number>();
+
 export function hitTestMinimap(
   sx: number,
   sy: number,
@@ -138,7 +140,8 @@ export function drawMinimap(
   }
 
   // Strategic minimap bases: own base, bases inside vision, and top-3 leaders only
-  const topRanks = new Map<number, number>();
+  const topRanks = topRanksBuf;
+  topRanks.clear();
   for (let i = 0; i < Math.min(3, state.leaderboard.length); i++) {
     if (state.leaderboard[i].score > 0) {
       topRanks.set(state.leaderboard[i].playerId, i + 1);

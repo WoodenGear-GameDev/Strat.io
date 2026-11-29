@@ -2,7 +2,6 @@ use serde_json::json;
 
 use crate::types::{ArmyMode, PendingTeleport, PlayerId, SquadOrder};
 
-use super::super::hex::beacon_ext_radius;
 use super::super::World;
 
 impl World {
@@ -29,8 +28,8 @@ impl World {
         }
         if mode == 2 {
             if let Some(player) = self.players.get_mut(&player_id) {
-                if !player.is_hive && !player.is_bot {
-                    // Single-squad mode for players: toggle auto-reinforce for squad 1 on/off
+                if !player.is_hive {
+                    // Single-squad mode for all non-Hive players & bots: toggle auto-reinforce for squad 1 on/off
                     player.reinforce_squad = if squad == 0 || player.reinforce_squad.is_some() {
                         None
                     } else {
@@ -48,7 +47,7 @@ impl World {
             let is_single_squad_player = self
                 .players
                 .get(&player_id)
-                .is_some_and(|p| !p.is_hive && !p.is_bot);
+                .is_some_and(|p| !p.is_hive);
             let (near_base, outside_zone, in_base_vision, zone_ring) = self
                 .zones
                 .get(&player_id)
@@ -57,7 +56,7 @@ impl World {
                     (
                         d <= z.radius + 120.0,
                         d > z.radius,
-                        d <= z.radius + 360.0,
+                        d <= z.radius + self.config.world.base_vision_extra,
                         self.ring_for_radius(z.x.hypot(z.y)),
                     )
                 })
@@ -70,6 +69,7 @@ impl World {
                 // Single-squad player control: either patrol around base (squad 0) or single combat squad (squad 1).
                 if m == ArmyMode::Defend || near_base {
                     if let Some(player) = self.players.get_mut(&player_id) {
+                        is_bot = player.is_bot;
                         if !player.squads.is_empty() || player.base_rally.is_some() || player.army_mode != ArmyMode::Defend {
                             changed = true;
                         }
@@ -98,6 +98,7 @@ impl World {
                         // squad == 1 when squad 1 already exists -> retarget ONLY squad 1 (keep base garrison when reinforce is OFF).
                         let pull_base_garrison = squad == 0 || !has_squad_1;
                         if let Some(player) = self.players.get_mut(&player_id) {
+                            is_bot = player.is_bot;
                             changed = true;
                             player.army_mode = ArmyMode::Rally;
                             player.rally_x = target_x;
@@ -364,7 +365,7 @@ impl World {
         let is_single_squad_player = self
             .players
             .get(&player_id)
-            .is_some_and(|p| !p.is_hive && !p.is_bot);
+            .is_some_and(|p| !p.is_hive);
         if is_single_squad_player {
             let near_base = resolved_focus == 0
                 && self
@@ -505,10 +506,11 @@ impl World {
             } else {
                 self.config.world.ring2_radius
             };
+            let ext_r = self.beacon_ext_radius();
             for b in &self.buildings {
                 if b.owner_id == player_id && b.kind == 5 && b.hp > 0 {
                     let node_r = (target_x + b.rel_x).hypot(target_y + b.rel_y);
-                    if node_r < ring_border + beacon_ext_radius(b.level) + 20.0 {
+                    if node_r < ring_border + ext_r + 20.0 {
                         return Some(12);
                     }
                 }
@@ -530,10 +532,10 @@ impl World {
             }
         }
         let node_clearance = self.config.world.teleport_node_clearance;
+        let ext_r = self.beacon_ext_radius();
         for b in &self.buildings {
             if b.owner_id != player_id && b.kind == 5 && b.hp > 0 {
                 if let Some(other) = self.zones.get(&b.owner_id) {
-                    let ext_r = beacon_ext_radius(b.level);
                     if (target_x - (other.x + b.rel_x)).hypot(target_y - (other.y + b.rel_y))
                         < zone.radius + ext_r + node_clearance
                     {

@@ -7,7 +7,6 @@ use serde_json::json;
 use crate::telemetry::SRC_UNKNOWN;
 use crate::types::{ArmyMode, Building, PlayerId, PlayerState, Zone};
 
-use super::hex::hq_zone_radius;
 use super::World;
 
 impl World {
@@ -46,7 +45,7 @@ impl World {
             3 => (ring2_r + 220.0, (map_r - 260.0).max(ring2_r + 260.0)),
             _ => (180.0_f32, lv1_max_r),
         };
-        let new_r = hq_zone_radius(self.config.world.zone_base_radius, 1);
+        let new_r = self.config.hq_zone_radius(1);
         let (mut spawn_x, mut spawn_y) = (min_r, 0.0_f32);
         let mut best_clearance = f32::NEG_INFINITY;
         for _ in 0..16 {
@@ -131,7 +130,7 @@ impl World {
             squads: HashMap::new(),
             next_squad_id: 1,
             base_rally: None,
-            reinforce_squad: if bot_tier == 0 { Some(1) } else { None },
+            reinforce_squad: Some(1),
             hq_drone_dmg_taken: 0,
             hq_turret_dmg_taken: 0,
             repair_save_deadline: 0.0,
@@ -145,7 +144,7 @@ impl World {
             player_id,
             x: spawn_x,
             y: spawn_y,
-            radius: hq_zone_radius(self.config.world.zone_base_radius, start_hq_lvl),
+            radius: self.config.hq_zone_radius(start_hq_lvl),
             team_id: 0,
             skin_id,
         };

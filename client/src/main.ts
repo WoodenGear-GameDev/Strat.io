@@ -42,13 +42,29 @@ const state = new ClientGameState();
 const renderer = new CanvasRenderer(canvas);
 const transport = new WsTransport();
 const account = new AccountController();
-const hud = new HudController(state, transport, renderer);
+const hud = new HudController(state, transport);
 
 const input = new InputController(canvas, state, renderer, transport, {
   onUiChange: () => hud.updateToolbarUi(),
   onToast: (text, durationMs) => hud.showToast(text, durationMs),
 });
-hud.bindControls(input);
+hud.bindControls({
+  selectSquad: (id) => input.selectSquad(id),
+  toggleBuild: (kind) => input.toggleBuild(kind),
+  toggleActionMode: (mode) => input.toggleActionMode(mode),
+  toggleTeleportMode: () => input.toggleTeleportMode(),
+  confirmPendingAction: () => input.confirmPendingAction(),
+  toggleReinforce: (id) => input.toggleReinforce(id),
+  recallSquadHome: (id) => input.recallSquadHome(id),
+  selectBuilding: (id) => {
+    state.selectedBuildingId = id;
+    hud.updateToolbarUi();
+  },
+  clearPendingTeleport: () => {
+    state.pendingTeleport = null;
+    hud.updateToolbarUi();
+  },
+});
 
 let tpsStartTick = 0;
 let tpsStartTime = 0;

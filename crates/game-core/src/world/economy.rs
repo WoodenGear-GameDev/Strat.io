@@ -43,11 +43,7 @@ impl World {
         if cfg_cap > 0.0 {
             cfg_cap
         } else {
-            match hq_lvl {
-                0 | 1 => 400.0,
-                2 => 950.0,
-                _ => 2000.0,
-            }
+            self.config.world.starting_energy
         }
     }
 
@@ -70,25 +66,11 @@ impl World {
     }
 
     pub(super) fn unit_supply_cost(&self, ukind: u8) -> u16 {
-        self.config
-            .unit_by_kind(ukind)
-            .map(|c| c.supply_cost.max(1))
-            .unwrap_or_else(|| match ukind {
-                1 => 2,
-                2 => 3,
-                _ => 1,
-            })
+        self.config.unit_fast_stats(ukind).supply_cost
     }
 
     pub(super) fn unit_energy_cost(&self, ukind: u8) -> f32 {
-        self.config
-            .unit_by_kind(ukind)
-            .map(|c| c.cost.max(0.0))
-            .unwrap_or_else(|| match ukind {
-                1 => 24.0,
-                2 => 65.0,
-                _ => 14.0,
-            })
+        self.config.unit_fast_stats(ukind).cost
     }
 
     pub(super) fn grant_energy(&mut self, pid: PlayerId, amount: f32, cap_mult: f32) {
@@ -127,8 +109,8 @@ impl World {
         if self.metrics_enabled {
             self.metrics.essence_orbs_spawned_amount += f64::from(total_amount);
         }
-        const MAX_ESSENCE_ORBS: usize = 1200;
-        const ORB_TTL_SEC: f32 = 90.0;
+        let max_essence_orbs = self.config.world.max_essence_orbs;
+        let orb_ttl_sec = self.config.world.orb_ttl_sec;
 
         let raw_count: usize = if total_amount <= 5.0 {
             (total_amount.round() as usize).clamp(1, 2)
@@ -144,8 +126,8 @@ impl World {
         let count = raw_count.min(total_amount.floor().max(1.0) as usize).max(1);
 
         // Keep global orb count bounded without evicting high-value orbs
-        if self.essence_orbs.len() + count > MAX_ESSENCE_ORBS {
-            let need_drop = (self.essence_orbs.len() + count) - MAX_ESSENCE_ORBS;
+        if self.essence_orbs.len() + count > max_essence_orbs {
+            let need_drop = (self.essence_orbs.len() + count) - max_essence_orbs;
             for _ in 0..need_drop {
                 if self.essence_orbs.is_empty() {
                     break;
@@ -153,7 +135,7 @@ impl World {
                 let mut worst_idx = 0;
                 let mut worst_score = f32::INFINITY;
                 for (idx, o) in self.essence_orbs.iter().enumerate() {
-                    let score = o.amount * (o.ttl / ORB_TTL_SEC).max(0.05);
+                    let score = o.amount * (o.ttl / orb_ttl_sec).max(0.05);
                     if score < worst_score {
                         worst_score = score;
                         worst_idx = idx;
@@ -221,7 +203,7 @@ impl World {
                 vy: ang.sin() * spd,
                 amount: amt,
                 age: 0.0,
-                ttl: ORB_TTL_SEC,
+                ttl: orb_ttl_sec,
             });
         }
     }
@@ -231,18 +213,18 @@ impl World {
         if self.essence_orbs.is_empty() {
             return;
         }
-        const PICKUP_DELAY_SEC: f32 = 0.40;
-        const DRONE_MAGNET_EXTRA: f32 = 48.0;
-        const DRONE_PICKUP_EXTRA: f32 = 14.0;
-        const BASE_MAGNET_EXTRA: f32 = 76.0;
-        const BASE_PICKUP_EXTRA: f32 = 18.0;
+        let pickup_delay_sec = self.config.world.orb_pickup_delay_sec;
+        let drone_magnet_extra = self.config.world.orb_drone_magnet_extra;
+        let drone_pickup_extra = self.config.world.orb_drone_pickup_extra;
+        let base_magnet_extra = self.config.world.orb_base_magnet_extra;
+        let base_pickup_extra = self.config.world.orb_base_pickup_extra;
 
         let map_lim = (self.config.world.map_radius - 24.0).max(100.0);
         let damp = (-4.4 * dt).exp();
         let raider_r = self.config.unit_fast_stats(0).radius;
         let archer_r = self.config.unit_fast_stats(1).radius;
         let titan_r = self.config.unit_fast_stats(2).radius;
-        let max_drone_query = titan_r + DRONE_MAGNET_EXTRA + 18.0;
+        let max_drone_query = titan_r + drone_magnet_extra + 18.0;
 
         // Collect non-Hive base & expanded-module pickup zones
         let mut base_collectors: Vec<(PlayerId, f32, f32, f32, f32)> =
@@ -253,8 +235,8 @@ impl World {
                     pid,
                     z.x,
                     z.y,
-                    z.radius + BASE_PICKUP_EXTRA,
-                    z.radius + BASE_MAGNET_EXTRA,
+                    z.radius + base_pickup_extra,
+                    z.radius + base_magnet_extra,
                 ));
             }
         }
@@ -281,8 +263,8 @@ impl World {
                 b.owner_id,
                 z.x + b.rel_x,
                 z.y + b.rel_y,
-                br + BASE_PICKUP_EXTRA,
-                br + BASE_MAGNET_EXTRA,
+                br + base_pickup_extra,
+                br + base_magnet_extra,
             ));
         }
 
@@ -312,7 +294,7 @@ impl World {
                 orb.vy *= -0.3;
             }
 
-            if orb.age < PICKUP_DELAY_SEC {
+            if orb.age < pickup_delay_sec {
                 return true;
             }
 
@@ -351,8 +333,8 @@ impl World {
                     2 => titan_r,
                     _ => raider_r,
                 };
-                let pickup_r = ur + DRONE_PICKUP_EXTRA;
-                let magnet_r = ur + DRONE_MAGNET_EXTRA;
+                let pickup_r = ur + drone_pickup_extra;
+                let magnet_r = ur + drone_magnet_extra;
                 let dx = u.x - orb.x;
                 let dy = u.y - orb.y;
                 let d2 = dx * dx + dy * dy;
@@ -466,11 +448,7 @@ impl World {
                         let base_cap = if cfg_cap > 0.0 {
                             cfg_cap
                         } else {
-                            match hq_lvl {
-                                0 | 1 => 400.0,
-                                2 => 950.0,
-                                _ => 2000.0,
-                            }
+                            config.world.starting_energy
                         };
                         base_cap + gen_cap_bonus.get(&b.owner_id).copied().unwrap_or(0.0)
                     };
@@ -544,9 +522,27 @@ impl World {
 
                 let requested_type = (b.meta >> 2) & 0x07;
                 let (ukind, raw_hp, u_cost, u_sup, cd_mult) = match requested_type {
-                    1 if b.level >= 2 => (1_u8, archer.hp, archer.cost, archer.supply_cost, 1.25_f32),
-                    2 if b.level >= 3 => (2_u8, titan.hp, titan.cost, titan.supply_cost, 2.4_f32),
-                    _ => (0_u8, raider.hp, raider.cost, raider.supply_cost, 1.0_f32),
+                    1 if b.level >= 2 => (
+                        1_u8,
+                        archer.hp,
+                        archer.cost,
+                        archer.supply_cost,
+                        archer.spawn_interval_mult,
+                    ),
+                    2 if b.level >= 3 => (
+                        2_u8,
+                        titan.hp,
+                        titan.cost,
+                        titan.supply_cost,
+                        titan.spawn_interval_mult,
+                    ),
+                    _ => (
+                        0_u8,
+                        raider.hp,
+                        raider.cost,
+                        raider.supply_cost,
+                        raider.spawn_interval_mult,
+                    ),
                 };
 
                 let cur_global = player_supply.get(&b.owner_id).copied().unwrap_or(0);

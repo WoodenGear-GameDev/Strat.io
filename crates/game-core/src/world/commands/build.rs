@@ -3,7 +3,6 @@ use serde_json::json;
 use crate::telemetry::SRC_UNKNOWN;
 use crate::types::{Building, EntityId, PlayerId};
 
-use super::super::hex::hq_zone_radius;
 use super::super::World;
 
 impl World {
@@ -190,8 +189,7 @@ impl World {
         let new_level = b.level;
 
         if kind == 0 {
-            let base_r = self.config.world.zone_base_radius;
-            let new_zone_r = hq_zone_radius(base_r, new_level);
+            let new_zone_r = self.config.hq_zone_radius(new_level);
             if let Some(z) = self.zones.get_mut(&player_id) {
                 z.radius = new_zone_r;
             }
@@ -257,9 +255,16 @@ impl World {
             * self.config.world.sell_refund_ratio
             * hp_ratio)
             .round();
-        let trophy_refund = (self.buildings[idx].invested_trophies * 0.5 * hp_ratio).round();
+        let trophy_refund = (self.buildings[idx].invested_trophies
+            * self.config.world.trophy_sell_refund_ratio
+            * hp_ratio)
+            .round();
         self.buildings.swap_remove(idx);
-        self.grant_energy(player_id, energy_refund, 1.25);
+        self.grant_energy(
+            player_id,
+            energy_refund,
+            self.config.world.kill_energy_overcap_mult,
+        );
         self.grant_trophies(player_id, trophy_refund);
         let _ = self.prune_orphaned_buildings(player_id, false);
         None

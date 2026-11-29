@@ -1,30 +1,6 @@
+import { beaconExtRadius } from "../hex.ts";
 import type { ServerMessage } from "../protocol.ts";
 import type { ClientGameState } from "./index.ts";
-
-export function recordCombatHeat(
-  state: ClientGameState,
-  x: number,
-  y: number,
-  weight: number,
-  now: number,
-): void {
-  for (const h of state.combatHeats) {
-    if (Math.hypot(h.x - x, h.y - y) <= 320) {
-      h.x = h.x * 0.7 + x * 0.3;
-      h.y = h.y * 0.7 + y * 0.3;
-      h.power = Math.min(12, h.power + weight);
-      h.untilMs = Math.max(h.untilMs, now + 7500);
-      return;
-    }
-  }
-  state.combatHeats.push({
-    x,
-    y,
-    power: weight,
-    showAtMs: now + 1200,
-    untilMs: now + 7500,
-  });
-}
 
 export function applySnapshotToState(
   state: ClientGameState,
@@ -81,7 +57,6 @@ export function applySnapshotToState(
           activeSquadUnitDied = true;
         }
       }
-      recordCombatHeat(state, oldU.x, oldU.y, 1.0, now);
       state.effects.push({
         x: oldU.x,
         y: oldU.y,
@@ -126,7 +101,6 @@ export function applySnapshotToState(
           state.lastDamagedAtMs = now;
           state.lastBaseDamagedAtMs = now;
         }
-        recordCombatHeat(state, z.x + b.relX, z.y + b.relY, 2.5, now);
         state.effects.push({
           x: z.x + b.relX,
           y: z.y + b.relY,
@@ -146,7 +120,6 @@ export function applySnapshotToState(
       if (z) {
         const bx = z.x + b.relX;
         const by = z.y + b.relY;
-        recordCombatHeat(state, bx, by, 0.7, now);
         for (let k = 0; k < 2; k++) {
           const ang = Math.random() * Math.PI * 2;
           const off = 8 + Math.random() * 14;
@@ -180,13 +153,16 @@ export function applySnapshotToState(
   const isInsideCurrentVision = (wx: number, wy: number, margin: number): boolean => {
     if (state.playerId === null) return false;
     const ownZ = nextZones.get(state.playerId);
+    const baseVisionExtra = state.balance.world.base_vision_extra ?? 360;
+    const nodeVisionExtra = state.balance.world.node_vision_extra ?? 220;
+    const unitVisionRadius = state.balance.world.unit_vision_radius ?? 290;
     if (ownZ) {
       let turretCount = 0;
       for (const b of nextBuildings.values()) {
         if (b.ownerId !== state.playerId || b.hp <= 0) continue;
         if (b.kind === 2) turretCount++;
         if (b.kind === 5) {
-          const extR = (b.level === 1 ? 105 : b.level === 2 ? 140 : 175) + 220 - margin;
+          const extR = beaconExtRadius(b.level, state.balance) + nodeVisionExtra - margin;
           if (extR > 0 && Math.hypot(wx - (ownZ.x + b.relX), wy - (ownZ.y + b.relY)) <= extR) {
             return true;
           }
@@ -194,12 +170,12 @@ export function applySnapshotToState(
       }
       const perTurret = state.balance.world.turret_vision_per_turret ?? 20;
       const turretCap = state.balance.world.turret_vision_cap ?? 240;
-      const baseR = ownZ.radius + 360 + Math.min(turretCap, turretCount * perTurret) - margin;
+      const baseR = ownZ.radius + baseVisionExtra + Math.min(turretCap, turretCount * perTurret) - margin;
       if (baseR > 0 && Math.hypot(wx - ownZ.x, wy - ownZ.y) <= baseR) {
         return true;
       }
     }
-    const unitR = 290 - margin;
+    const unitR = unitVisionRadius - margin;
     if (unitR > 0) {
       for (const u of nextUnits.values()) {
         if (u.ownerId === state.playerId && Math.hypot(wx - u.x, wy - u.y) <= unitR) {
@@ -230,7 +206,6 @@ export function applySnapshotToState(
               !wasTeleporting &&
               (isOwnHq || (wasDamaged && isInsideCurrentVision(bx, by, 42)));
             if (destroyedInView) {
-              recordCombatHeat(state, bx, by, 5.0, now);
               const isHiveHq = state.isHivePlayer(oldB.ownerId);
               const mainColor = isOwnHq ? "#a8c7fa" : isHiveHq ? "#4ade80" : "#ff6b6b";
               const accentColor = isOwnHq ? "#ffd166" : isHiveHq ? "#bbf7d0" : "#ffb454";
@@ -308,7 +283,6 @@ export function applySnapshotToState(
     if (oldA.hp <= 0) continue;
     const stillAlive = msg.attractors.some((a) => a.id === oldA.id && a.hp > 0);
     if (!stillAlive) {
-      recordCombatHeat(state, oldA.x, oldA.y, 5.0, now);
       const r = oldA.radius;
       // Core flash burst
       state.effects.push({
@@ -606,8 +580,14 @@ export function stepStateEffects(state: ClientGameState, dt: number): void {
       state.buildingHitEffects.delete(id);
     }
   }
-  state.teleportFlashes = state.teleportFlashes.filter((f) => now < f.untilMs);
-  state.combatHeats = state.combatHeats.filter((h) => now < h.untilMs);
+  let tfWrite = 0;
+  for (let i = 0; i < state.teleportFlashes.length; i++) {
+    const f = state.teleportFlashes[i];
+    if (now < f.untilMs) {
+      state.teleportFlashes[tfWrite++] = f;
+    }
+  }
+  state.teleportFlashes.length = tfWrite;
   for (let i = state.effects.length - 1; i >= 0; i--) {
     const e = state.effects[i];
     e.radius += (e.maxRadius - e.radius) * Math.min(1, dt * (e.speed ?? 10));

@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use crate::types::{BotKnownTarget, EntityId, PlayerId, SquadOrder, Zone};
 
-use super::super::hex::beacon_ext_radius;
 use super::super::World;
 
 const MEMORY_TTL_SEC: f32 = 40.0;
@@ -162,6 +161,8 @@ impl World {
         let mut vision_circles = Vec::with_capacity(24);
 
         let turret_cfg = self.config.building_by_kind(2);
+        let node_vr = self.beacon_ext_radius() + self.config.world.node_vision_extra;
+        let unit_vr = self.config.world.unit_vision_radius;
 
         for b in &self.buildings {
             if b.owner_id != pid {
@@ -213,8 +214,7 @@ impl World {
                 5 => {
                     nodes += 1;
                     combat_level_sum += u32::from(b.level);
-                    let vr = beacon_ext_radius(b.level) + 220.0;
-                    vision_circles.push((own_zone.x + b.rel_x, own_zone.y + b.rel_y, vr));
+                    vision_circles.push((own_zone.x + b.rel_x, own_zone.y + b.rel_y, node_vr));
                 }
                 6 => {
                     engines += 1;
@@ -269,7 +269,7 @@ impl World {
                 vdx * vdx + vdy * vdy <= 95.0 * 95.0
             });
             if !dup {
-                vision_circles.push((u.x, u.y, 290.0));
+                vision_circles.push((u.x, u.y, unit_vr));
             }
             if u.squad == 0 {
                 garrison_count += 1;
