@@ -110,6 +110,7 @@ impl World {
     fn zone_flags(&self, pid: PlayerId, leader_id: Option<PlayerId>) -> u8 {
         let p = self.players.get(&pid);
         let protected = p.is_some_and(|pl| pl.spawn_protection_left > 0.0);
+        let transferring = p.is_some_and(|pl| pl.hq_upgrade_shield);
         let is_hive = p.is_some_and(|pl| pl.is_hive);
         let is_leader = leader_id == Some(pid);
         let mut flags = 0u8;
@@ -118,6 +119,9 @@ impl World {
         }
         if is_leader {
             flags |= 2;
+        }
+        if transferring {
+            flags |= 4;
         }
         if is_hive {
             flags |= 16;

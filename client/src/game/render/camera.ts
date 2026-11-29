@@ -12,6 +12,11 @@ export class CameraController {
   private camFlyTarget: Point2D | null = null;
   private camFollowPaused = false;
   private lastTrackedSquad = 0;
+  private wasTransferring = false;
+  private transferFollowActive = false;
+  private transferElapsed = 0;
+  private transferVelX = 0;
+  private transferVelY = 0;
 
   reset(): void {
     this.lastFrameMs = null;
@@ -23,6 +28,11 @@ export class CameraController {
     this.camFlyTarget = null;
     this.camFollowPaused = false;
     this.lastTrackedSquad = 0;
+    this.wasTransferring = false;
+    this.transferFollowActive = false;
+    this.transferElapsed = 0;
+    this.transferVelX = 0;
+    this.transferVelY = 0;
   }
 
   zoomAt(factor: number): void {
@@ -35,11 +45,15 @@ export class CameraController {
     this.camFlyTarget = null;
     this.camFollowPaused = false;
     this.camInitialized = true;
+    this.transferFollowActive = false;
+    this.transferVelX = 0;
+    this.transferVelY = 0;
   }
 
   flyTo(wx: number, wy: number): void {
     this.camFlyTarget = { x: wx, y: wy };
     this.camFollowPaused = false;
+    this.transferFollowActive = false;
   }
 
   resumeFollow(): void {
@@ -49,6 +63,9 @@ export class CameraController {
   panBy(screenDx: number, screenDy: number): void {
     this.camFlyTarget = null;
     this.camFollowPaused = true;
+    this.transferFollowActive = false;
+    this.transferVelX = 0;
+    this.transferVelY = 0;
     this.camX -= screenDx / this.zoom;
     this.camY -= screenDy / this.zoom;
   }
@@ -75,6 +92,11 @@ export class CameraController {
       this.camInitialized = false;
       this.lastOwnZonePos = null;
       this.camFlyTarget = null;
+      this.wasTransferring = false;
+      this.transferFollowActive = false;
+      this.transferElapsed = 0;
+      this.transferVelX = 0;
+      this.transferVelY = 0;
     }
 
     if (state.playerId === null) return;
@@ -84,12 +106,14 @@ export class CameraController {
     const prev = state.prevZones.get(state.playerId);
     const ownX = prev ? prev.x + (ownZone.x - prev.x) * alpha : ownZone.x;
     const ownY = prev ? prev.y + (ownZone.y - prev.y) * alpha : ownZone.y;
+    const transferring = (ownZone.flags & 4) !== 0;
 
     if (!this.camInitialized) {
       this.camX = ownX;
       this.camY = ownY;
       this.camInitialized = true;
     } else if (
+      !transferring &&
       this.lastOwnZonePos &&
       Math.hypot(ownX - this.lastOwnZonePos.x, ownY - this.lastOwnZonePos.y) > 420
     ) {
@@ -97,8 +121,23 @@ export class CameraController {
       this.camX = ownX;
       this.camY = ownY;
       this.camFlyTarget = null;
+      this.transferFollowActive = false;
+      this.transferVelX = 0;
+      this.transferVelY = 0;
     }
     this.lastOwnZonePos = { x: ownX, y: ownY };
+
+    if (transferring && !this.wasTransferring) {
+      if (state.cameraAnchor === "hq" || Math.hypot(ownX - this.camX, ownY - this.camY) < 1400) {
+        this.transferFollowActive = true;
+        this.transferElapsed = 0;
+        this.transferVelX = 0;
+        this.transferVelY = 0;
+        this.camFollowPaused = false;
+        this.camFlyTarget = null;
+      }
+    }
+    this.wasTransferring = transferring;
 
     this.minZoom = 0.55;
     if (this.zoom < this.minZoom) {
@@ -110,10 +149,41 @@ export class CameraController {
       if (state.activeSquad > 0) {
         this.camFollowPaused = false;
         this.camFlyTarget = null;
+        this.transferFollowActive = false;
       }
     }
 
-    if (!this.camFollowPaused && state.cameraAnchor === "drones" && state.activeSquad > 0) {
+    if (this.transferFollowActive) {
+      if (transferring) {
+        this.transferElapsed += dt;
+      }
+      // Smooth ease-in-out spring: base visibly surges ahead at start, then camera accelerates and catches up smoothly
+      const u = Math.min(1, this.transferElapsed / 1.1);
+      const ease = u * u * (3 - 2 * u);
+      const omega = transferring ? 3.2 + 4.3 * ease : 8.5;
+      const x = omega * dt;
+      const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+      const changeX = this.camX - ownX;
+      const changeY = this.camY - ownY;
+      const tempX = (this.transferVelX + omega * changeX) * dt;
+      const tempY = (this.transferVelY + omega * changeY) * dt;
+      this.transferVelX = (this.transferVelX - omega * tempX) * exp;
+      this.transferVelY = (this.transferVelY - omega * tempY) * exp;
+      this.camX = ownX + (changeX + tempX) * exp;
+      this.camY = ownY + (changeY + tempY) * exp;
+
+      if (
+        !transferring &&
+        Math.hypot(ownX - this.camX, ownY - this.camY) < 3 &&
+        Math.hypot(this.transferVelX, this.transferVelY) < 15
+      ) {
+        this.camX = ownX;
+        this.camY = ownY;
+        this.transferVelX = 0;
+        this.transferVelY = 0;
+        this.transferFollowActive = false;
+      }
+    } else if (!this.camFollowPaused && state.cameraAnchor === "drones" && state.activeSquad > 0) {
       const droneFocus = state.getDroneFocusTarget(alpha);
       if (droneFocus) {
         const dx = droneFocus.x - this.camX;

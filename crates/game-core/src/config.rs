@@ -228,7 +228,7 @@ fn default_gravity_pull() -> f32 {
     900.0
 }
 fn default_hq_upgrade_shield_sec() -> f32 {
-    12.0
+    15.0
 }
 fn default_repair_energy_per_hp() -> f32 {
     0.35

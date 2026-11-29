@@ -282,7 +282,6 @@ impl World {
         for pid in reached_ring {
             if let Some(p) = self.players.get_mut(&pid) {
                 p.hq_upgrade_shield = false;
-                p.spawn_protection_left = 0.0;
             }
         }
     }

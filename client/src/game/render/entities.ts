@@ -303,7 +303,7 @@ export function drawUnits(
       if (isOwn) {
         const ownHq = state.getHqLevel();
         const ownZone = state.zones.get(state.playerId ?? -1);
-        const transferring = ownZone !== undefined && (ownZone.flags & 1) !== 0;
+        const transferring = ownZone !== undefined && (ownZone.flags & 4) !== 0;
         if (ownHq >= 2 && !transferring) {
           const r = Math.hypot(x, y);
           const droneRing =
