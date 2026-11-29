@@ -174,6 +174,12 @@ export class AccountController {
     }
   }
 
+  closeAllModals(): void {
+    this.authModal.classList.add("hidden");
+    this.profileModal.classList.add("hidden");
+    this.lbModal.classList.add("hidden");
+  }
+
   private async openProfile(username: string): Promise<void> {
     this.profileTitle.textContent = `Профиль: ${username}`;
     this.profileContent.textContent = "Загрузка...";

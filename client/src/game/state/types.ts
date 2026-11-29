@@ -27,14 +27,6 @@ export interface MinimapFlash {
   untilMs: number;
 }
 
-export interface CombatHeat {
-  x: number;
-  y: number;
-  power: number;
-  showAtMs: number;
-  untilMs: number;
-}
-
 export interface BuildPreview {
   isLarge: boolean;
   centerRel: Point2D;

@@ -1,5 +1,5 @@
 import { encodeArmyCommand, encodeTeleportZone } from "../protocol.ts";
-import { beaconExtRadius, type ClientGameState } from "../state.ts";
+import { beaconExtRadius, type ClientGameState, type GestureState } from "../state.ts";
 import type { Transport } from "../../transport/transport.ts";
 import {
   handlePrimaryAction as runPrimaryAction,
@@ -15,8 +15,6 @@ import { bindTouchEvents } from "./touch.ts";
 export interface CameraViewport {
   panBy(screenDx: number, screenDy: number): void;
   zoomAt(factor: number, screenX: number, screenY: number): void;
-  flyTo(wx: number, wy: number): void;
-  resumeFollow(): void;
   screenToWorld(sx: number, sy: number): { x: number; y: number };
   hitTestMinimap(sx: number, sy: number, mapRadius: number): { x: number; y: number } | null;
   getZonePosition(playerId: number): { x: number; y: number; radius: number } | undefined;
@@ -28,11 +26,39 @@ export interface InputCallbacks {
 }
 
 export class InputController {
-  dragPainting = false;
-  touchPainting = false;
-  lastPaintedSlotKey: string | null = null;
-  lastActedBuildingId: number | null = null;
+  gesture: GestureState = { kind: "idle" };
   pressedMoveKeys = new Set<string>();
+  private resetHooks: Array<() => void> = [];
+
+  registerResetHook(fn: () => void): void {
+    this.resetHooks.push(fn);
+  }
+
+  getLastPaintedSlotKey(): string | null {
+    if (this.gesture.kind === "mouse_paint" || this.gesture.kind === "touch_paint") {
+      return this.gesture.lastSlotKey || null;
+    }
+    return null;
+  }
+
+  setLastPaintedSlotKey(slotKey: string): void {
+    if (this.gesture.kind === "mouse_paint" || this.gesture.kind === "touch_paint") {
+      this.gesture.lastSlotKey = slotKey;
+    }
+  }
+
+  getLastActedBuildingId(): number | null {
+    if (this.gesture.kind === "mouse_paint" || this.gesture.kind === "touch_paint") {
+      return this.gesture.lastBuildingId >= 0 ? this.gesture.lastBuildingId : null;
+    }
+    return null;
+  }
+
+  setLastActedBuildingId(id: number): void {
+    if (this.gesture.kind === "mouse_paint" || this.gesture.kind === "touch_paint") {
+      this.gesture.lastBuildingId = id;
+    }
+  }
 
   constructor(
     public readonly canvas: HTMLCanvasElement,
@@ -46,6 +72,15 @@ export class InputController {
     bindTouchEvents(this);
   }
 
+  panCamera(screenDx: number, screenDy: number): void {
+    this.state.camera = { kind: "free_pan" };
+    this.renderer.panBy(screenDx, screenDy);
+  }
+
+  flyCameraTo(wx: number, wy: number, next: "follow_hq" | "follow_drones" | "free_pan"): void {
+    this.state.camera = { kind: "fly_to", targetX: wx, targetY: wy, next };
+  }
+
   step(dt: number): void {
     if (this.state.playerId === null || this.pressedMoveKeys.size === 0) return;
     const mx =
@@ -57,7 +92,7 @@ export class InputController {
     if (mx === 0 && my === 0) return;
     const len = Math.hypot(mx, my);
     const speed = this.state.balance.world.camera_wasd_speed ?? 650;
-    this.renderer.panBy((-mx / len) * speed * dt, (-my / len) * speed * dt);
+    this.panCamera((-mx / len) * speed * dt, (-my / len) * speed * dt);
   }
 
   isPointInBaseBuildArea(wx: number, wy: number): boolean {
@@ -84,105 +119,147 @@ export class InputController {
       this.callbacks.onToast("Узел доступен с Ядра Ур. 3");
       return;
     }
-    this.state.actionMode = null;
-    this.state.rallySelectMode = false;
-    this.state.teleportSelectMode = false;
-    this.state.pendingTeleport = null;
-    this.state.selectedBuildingId = null;
-    this.lastPaintedSlotKey = null;
-    this.lastActedBuildingId = null;
-    this.state.buildKind = this.state.buildKind === kind ? null : kind;
+    const prevTouchTarget = this.state.touchCommandTarget;
+    this.resetStrokeTracking();
+    if (this.state.interaction.kind === "build" && this.state.interaction.buildKind === kind) {
+      this.state.interaction = { kind: "command", touchTarget: prevTouchTarget };
+    } else {
+      this.state.interaction = { kind: "build", buildKind: kind, prevTouchTarget };
+    }
     this.callbacks.onUiChange();
   }
 
   toggleActionMode(mode: "upgrade" | "repair" | "sell"): void {
-    this.state.buildKind = null;
-    this.state.rallySelectMode = false;
-    this.state.teleportSelectMode = false;
-    this.state.pendingTeleport = null;
-    this.state.selectedBuildingId = null;
-    this.lastPaintedSlotKey = null;
-    this.lastActedBuildingId = null;
-    this.state.actionMode = this.state.actionMode === mode ? null : mode;
-    this.callbacks.onUiChange();
-  }
-
-  toggleRallyMode(): void {
-    this.state.buildKind = null;
-    this.state.actionMode = null;
-    this.state.teleportSelectMode = false;
-    this.state.pendingTeleport = null;
-    this.state.selectedBuildingId = null;
-    this.state.rallySelectMode = !this.state.rallySelectMode;
+    const prevTouchTarget = this.state.touchCommandTarget;
+    this.resetStrokeTracking();
+    if (this.state.interaction.kind === "action" && this.state.interaction.action === mode) {
+      this.state.interaction = { kind: "command", touchTarget: prevTouchTarget };
+    } else {
+      this.state.interaction = { kind: "action", action: mode, prevTouchTarget };
+    }
     this.callbacks.onUiChange();
   }
 
   toggleTeleportMode(): void {
-    this.state.buildKind = null;
-    this.state.actionMode = null;
-    this.state.rallySelectMode = false;
-    this.state.pendingTeleport = null;
-    this.state.selectedBuildingId = null;
-    this.state.teleportSelectMode = !this.state.teleportSelectMode;
-    if (this.state.teleportSelectMode) {
-      if (this.state.getDroneFocusTarget(1, false) !== null) {
-        this.state.cameraAnchor = "drones";
-      } else {
-        this.callbacks.onToast("Нет дронов — отправьте дронов для выбора дальнего места");
+    if (this.state.interaction.kind === "teleport") {
+      this.state.interaction = {
+        kind: "command",
+        touchTarget: this.state.interaction.prevTouchTarget,
+      };
+      this.callbacks.onUiChange();
+      return;
+    }
+    if (this.state.playerId !== null) {
+      const ownTp = this.state.teleports.find((t) => t.ownerId === this.state.playerId);
+      if (ownTp) {
+        this.callbacks.onToast("Гиперпрыжок уже заряжается");
+        return;
+      }
+      if (this.state.teleportCdSec > 0) {
+        this.callbacks.onToast(
+          `Гиперпрыжок на перезарядке (${Math.ceil(this.state.teleportCdSec)}с)`,
+        );
+        return;
       }
     }
+    const prevTouchTarget = this.state.touchCommandTarget;
+    this.resetStrokeTracking();
+    this.state.interaction = { kind: "teleport", pendingTarget: null, prevTouchTarget };
+    const focus = this.state.getDroneFocusTarget(1, false);
+    if (focus !== null) {
+      if (this.state.camera.kind !== "free_pan") {
+        this.flyCameraTo(focus.x, focus.y, "follow_drones");
+      }
+    } else {
+      this.callbacks.onToast("Нет дронов — отправьте дронов для выбора дальнего места");
+    }
+    this.callbacks.onUiChange();
+  }
+
+  cancelTeleportMode(): void {
+    if (this.state.interaction.kind === "teleport") {
+      this.state.interaction = {
+        kind: "command",
+        touchTarget: this.state.interaction.prevTouchTarget,
+      };
+      this.callbacks.onUiChange();
+    }
+  }
+
+  selectBuilding(id: number | null): void {
+    const prevTouchTarget = this.state.touchCommandTarget;
+    if (id === null) {
+      if (this.state.interaction.kind === "building_card") {
+        this.state.interaction = { kind: "command", touchTarget: prevTouchTarget };
+        this.callbacks.onUiChange();
+      }
+      return;
+    }
+    this.resetStrokeTracking();
+    this.state.interaction = { kind: "building_card", buildingId: id, prevTouchTarget };
     this.callbacks.onUiChange();
   }
 
   confirmPendingAction(): void {
     if (this.state.playerId === null) return;
-    if (this.state.pendingTeleport && this.state.teleportSelectMode) {
-      const { x, y } = this.state.pendingTeleport;
-      if (!this.state.hasVisionAt(x, y)) {
-        this.state.pendingTeleport = null;
-        this.callbacks.onToast("Гиперпрыжок возможен только в зоне взора дронов или базы");
+    if (this.state.interaction.kind !== "teleport" || !this.state.interaction.pendingTarget) return;
+    const { x, y } = this.state.interaction.pendingTarget;
+    if (!this.state.hasVisionAt(x, y)) {
+      this.state.interaction = { ...this.state.interaction, pendingTarget: null };
+      this.callbacks.onToast("Гиперпрыжок возможен только в зоне взора дронов или базы");
+      this.callbacks.onUiChange();
+      return;
+    }
+    const ownZone = this.state.zones.get(this.state.playerId);
+    if (ownZone) {
+      const minR = this.state.minRadiusForHq(this.state.getHqLevel(), ownZone.radius);
+      if (Math.hypot(x, y) < minR) {
+        this.state.interaction = { ...this.state.interaction, pendingTarget: null };
+        this.callbacks.onToast("Гиперпрыжок внутрь младшего кольца запрещён");
         this.callbacks.onUiChange();
         return;
       }
-      this.transport.send(encodeTeleportZone(x, y));
-      this.state.pendingTeleport = null;
-      this.state.teleportSelectMode = false;
-      this.state.cameraAnchor = "hq";
-      this.callbacks.onUiChange();
     }
+    this.transport.send(encodeTeleportZone(x, y));
+    this.state.interaction = { kind: "command", touchTarget: "base" };
+    this.state.activeSquad = 0;
+    this.state.droneFreezeHold = null;
+    this.state.baseMoveTarget = null;
+    this.state.baseFocusBuildingId = null;
+    this.state.camera = { kind: "follow_hq" };
+    this.callbacks.onUiChange();
   }
 
   selectSquad(squadId: number): void {
     if (this.state.playerId === null) return;
     this.state.droneFreezeHold = null;
-    this.state.buildKind = null;
-    this.state.actionMode = null;
-    this.state.teleportSelectMode = false;
-    this.state.pendingTeleport = null;
+    this.resetStrokeTracking();
     const ownZone =
       this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     if (squadId === 0) {
       this.state.activeSquad = 0;
       this.state.lastSquadCentroid = null;
       this.state.lastSquadCentroidSquad = 0;
-      this.state.cameraAnchor = "hq";
-      this.state.rallySelectMode = false;
-      this.renderer.resumeFollow();
-      if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
+      this.state.interaction = { kind: "command", touchTarget: "base" };
+      if (ownZone) {
+        this.flyCameraTo(ownZone.x, ownZone.y, "follow_hq");
+      } else {
+        this.state.camera = { kind: "follow_hq" };
+      }
     } else {
       if (this.state.activeSquad !== 1) {
         this.state.lastSquadCentroid = null;
         this.state.lastSquadCentroidSquad = 0;
       }
       this.state.activeSquad = 1;
-      this.state.cameraAnchor = "drones";
-      this.state.rallySelectMode = true;
-      this.renderer.resumeFollow();
+      this.state.interaction = { kind: "command", touchTarget: "drones" };
       const focus = this.state.getDroneFocusTarget(1, false);
       if (focus) {
-        this.renderer.flyTo(focus.x, focus.y);
+        this.flyCameraTo(focus.x, focus.y, "follow_drones");
       } else if (ownZone) {
-        this.renderer.flyTo(ownZone.x, ownZone.y);
+        this.flyCameraTo(ownZone.x, ownZone.y, "follow_drones");
+      } else {
+        this.state.camera = { kind: "follow_drones" };
       }
     }
     this.callbacks.onUiChange();
@@ -195,17 +272,20 @@ export class InputController {
 
   centerOnActiveFocus(): void {
     if (this.state.playerId === null) return;
-    this.renderer.resumeFollow();
-    if (this.state.cameraAnchor === "drones") {
+    if (this.state.cameraAnchor === "drones" || this.state.touchCommandTarget === "drones") {
       const focus = this.state.getDroneFocusTarget(1, false);
       if (focus) {
-        this.renderer.flyTo(focus.x, focus.y);
+        this.flyCameraTo(focus.x, focus.y, "follow_drones");
         return;
       }
     }
     const ownZone =
       this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
-    if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
+    if (ownZone) {
+      this.flyCameraTo(ownZone.x, ownZone.y, "follow_hq");
+    } else {
+      this.state.camera = { kind: "follow_hq" };
+    }
   }
 
   centerOnBase(): void {
@@ -220,17 +300,17 @@ export class InputController {
     const baseY = ownZone?.y ?? 0;
     this.transport.send(encodeArmyCommand(1, 0, baseX, baseY));
     this.state.squadOrders.clear();
-    this.state.pendingNewSquadTarget = null;
-    this.state.pendingNewSquadPrevIds = null;
     this.state.armyMode = 0;
     this.state.droneFreezeHold = null;
     this.state.activeSquad = 0;
     this.state.lastSquadCentroid = null;
     this.state.lastSquadCentroidSquad = 0;
-    this.state.cameraAnchor = "hq";
-    this.state.rallySelectMode = false;
-    this.renderer.resumeFollow();
-    if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
+    this.state.interaction = { kind: "command", touchTarget: "base" };
+    if (ownZone) {
+      this.flyCameraTo(ownZone.x, ownZone.y, "follow_hq");
+    } else {
+      this.state.camera = { kind: "follow_hq" };
+    }
     this.callbacks.onToast("Дроны возвращаются на базу в режим патруля");
     this.callbacks.onUiChange();
   }
@@ -247,17 +327,22 @@ export class InputController {
   }
 
   cancelModes(): void {
-    this.state.buildKind = null;
-    this.state.actionMode = null;
-    this.state.rallySelectMode = false;
-    this.state.teleportSelectMode = false;
-    this.state.pendingTeleport = null;
-    this.state.selectedBuildingId = null;
-    this.dragPainting = false;
-    this.touchPainting = false;
-    this.lastPaintedSlotKey = null;
-    this.lastActedBuildingId = null;
+    this.state.interaction = { kind: "command", touchTarget: this.state.touchCommandTarget };
+    this.resetStrokeTracking();
     this.callbacks.onUiChange();
+  }
+
+  resetStrokeTracking(): void {
+    if (this.gesture.kind === "mouse_paint" || this.gesture.kind === "touch_paint") {
+      this.gesture = { kind: "idle" };
+    }
+  }
+
+  resetGestures(): void {
+    this.gesture = { kind: "idle" };
+    this.state.hasPointerHover = false;
+    this.pressedMoveKeys.clear();
+    for (const fn of this.resetHooks) fn();
   }
 
   tryDragActionAtWorld(wx: number, wy: number, isTouch: boolean): void {

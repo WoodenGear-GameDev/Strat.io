@@ -424,6 +424,36 @@ export function applySnapshotToState(
     // and clear stale targets once drones return to patrol.
     const combatInfo = liveSquads.get(1);
     const hasCombatDrones = combatInfo !== undefined && combatInfo.cnt > 0;
+    let hasActiveFactory = false;
+    let ownEngines = 0;
+    let ownGens = 0;
+    for (const b of state.buildings.values()) {
+      if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+      if (b.kind === 3 && (b.meta & 0x01) === 0) {
+        hasActiveFactory = true;
+      } else if (b.kind === 6) {
+        ownEngines++;
+      } else if (b.kind === 1) {
+        ownGens++;
+      }
+    }
+    if (!state.engineHintShown && ownEngines > 0) {
+      state.engineHintShown = true;
+      state.pendingToasts.push({
+        text: "Движок установлен! ПКМ — движение и фокус базы, ЛКМ — таргет дронов",
+        durationMs: 5500,
+      });
+    }
+    if (!state.hiveHintShown && state.getHqLevel() === 1) {
+      const genLimit = state.balance.pve?.hive_greedy_lv1_gen_limit ?? 3;
+      if (genLimit > 0 && ownGens > genLimit) {
+        state.hiveHintShown = true;
+        state.pendingToasts.push({
+          text: "Построен 4-й генератор на Lv1 — Улей атакует (дроны Улья проходят сквозь щит!)",
+          durationMs: 5500,
+        });
+      }
+    }
     const droneOrd = state.squadOrders.get(1);
     if (droneOrd) {
       if (droneOrd.focusBuildingId) {
@@ -435,7 +465,7 @@ export function applySnapshotToState(
           droneOrd.focusBuildingId = undefined;
         }
       }
-      if (!hasCombatDrones && state.reinforceSquad === 0) {
+      if (!hasCombatDrones && (state.reinforceSquad === 0 || !hasActiveFactory)) {
         state.squadOrders.delete(1);
       }
     }
@@ -455,7 +485,7 @@ export function applySnapshotToState(
       }
     }
 
-    if (state.cameraAnchor === "drones") {
+    if (state.camera.kind === "follow_drones") {
       if (hasCombatDrones) {
         if (state.droneFreezeHold && state.droneFreezeHold.squad === 1) {
           let caughtUp = false;
@@ -484,17 +514,19 @@ export function applySnapshotToState(
         }
       } else {
         state.droneFreezeHold = null;
-        // Auto-return camera from Drones to Base ONLY when squad is completely destroyed AND AutoReinforce is OFF
-        if (state.reinforceSquad === 0) {
-          state.cameraAnchor = "hq";
+        // Auto-return camera from Drones to Base when squad is wiped AND (AutoReinforce is OFF or no active Barracks exist)
+        if (state.reinforceSquad === 0 || !hasActiveFactory) {
+          state.camera = { kind: "follow_hq" };
           state.activeSquad = 0;
-          state.rallySelectMode = false;
+          if (state.interaction.kind === "command") {
+            state.interaction = { kind: "command", touchTarget: "base" };
+          }
           state.dronesWereNearBase = true;
         }
       }
-    } else {
+    } else if (state.camera.kind === "follow_hq") {
       state.droneFreezeHold = null;
-      // Auto-switch camera from Base to Drones ONLY when combat drones travel too far from the base
+      // Auto-switch camera from Base to Drones ONLY when in follow_hq + command mode and combat drones travel far
       const ownZ = state.zones.get(state.playerId);
       if (hasCombatDrones && combatInfo && ownZ) {
         const cx = combatInfo.sx / combatInfo.cnt;
@@ -503,14 +535,20 @@ export function applySnapshotToState(
         const farThreshold = ownZ.radius + 460;
         if (distFromBase <= ownZ.radius + 260) {
           state.dronesWereNearBase = true;
-        } else if (distFromBase > farThreshold && state.dronesWereNearBase) {
+        } else if (
+          distFromBase > farThreshold &&
+          state.dronesWereNearBase &&
+          state.interaction.kind === "command"
+        ) {
           state.dronesWereNearBase = false;
-          state.cameraAnchor = "drones";
+          state.camera = { kind: "follow_drones" };
           state.activeSquad = 1;
         }
       } else {
         state.dronesWereNearBase = true;
       }
+    } else {
+      state.droneFreezeHold = null;
     }
   }
 
@@ -562,9 +600,11 @@ export function applySnapshotToState(
     }
   }
 
-  const selB = state.selectedBuildingId !== null ? state.buildings.get(state.selectedBuildingId) : undefined;
-  if (state.selectedBuildingId !== null && (!selB || selB.hp <= 0)) {
-    state.selectedBuildingId = null;
+  if (state.interaction.kind === "building_card") {
+    const selB = state.buildings.get(state.interaction.buildingId);
+    if (!selB || selB.hp <= 0) {
+      state.interaction = { kind: "command", touchTarget: state.interaction.prevTouchTarget };
+    }
   }
 }
 

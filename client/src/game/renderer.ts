@@ -90,18 +90,6 @@ export class CanvasRenderer {
     this.camera.zoomAt(factor);
   }
 
-  centerOn(wx: number, wy: number): void {
-    this.camera.centerOn(wx, wy);
-  }
-
-  flyTo(wx: number, wy: number): void {
-    this.camera.flyTo(wx, wy);
-  }
-
-  resumeFollow(): void {
-    this.camera.resumeFollow();
-  }
-
   panBy(screenDx: number, screenDy: number): void {
     this.camera.panBy(screenDx, screenDy);
   }

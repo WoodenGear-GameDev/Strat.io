@@ -56,6 +56,6 @@ export function bindKeyboardEvents(ctrl: InputController): void {
   });
 
   window.addEventListener("blur", () => {
-    ctrl.pressedMoveKeys.clear();
+    ctrl.resetGestures();
   });
 }

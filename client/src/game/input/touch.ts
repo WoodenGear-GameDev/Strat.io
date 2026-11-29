@@ -2,18 +2,7 @@ import type { InputController } from "./controller.ts";
 
 export function bindTouchEvents(ctrl: InputController): void {
   const touchPoints = new Map<number, { x: number; y: number }>();
-  let touchStartX = 0;
-  let touchStartY = 0;
-  let touchMoved = false;
-  let lastPinchDist: number | null = null;
-  let lastPinchMid: { x: number; y: number } | null = null;
-  let wasPinching = false;
-
-  const getPinchDistance = (): number => {
-    const pts = Array.from(touchPoints.values());
-    if (pts.length < 2) return 0;
-    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
-  };
+  ctrl.registerResetHook(() => touchPoints.clear());
 
   ctrl.canvas.addEventListener(
     "touchstart",
@@ -25,26 +14,52 @@ export function bindTouchEvents(ctrl: InputController): void {
       }
 
       if (touchPoints.size === 1) {
-        const only = Array.from(touchPoints.values())[0];
-        touchStartX = only.x;
-        touchStartY = only.y;
-        touchMoved = false;
-        wasPinching = false;
-        lastPinchDist = null;
+        const [[pointerId, only]] = Array.from(touchPoints.entries());
+        if (
+          ctrl.state.playerId !== null &&
+          ctrl.renderer.hitTestMinimap(only.x, only.y, ctrl.state.mapRadius)
+        ) {
+          ctrl.gesture = { kind: "minimap_scrub", pointerId };
+          return;
+        }
         const w = ctrl.renderer.screenToWorld(only.x, only.y);
-        ctrl.touchPainting =
+        if (
           ctrl.state.playerId !== null &&
           (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null) &&
-          ctrl.isPointInBaseBuildArea(w.x, w.y);
+          ctrl.isPointInBaseBuildArea(w.x, w.y)
+        ) {
+          ctrl.gesture = {
+            kind: "touch_paint",
+            pointerId,
+            mode: ctrl.state.buildKind !== null ? "build" : "action",
+            startX: only.x,
+            startY: only.y,
+            moved: false,
+            lastSlotKey: "",
+            lastBuildingId: -1,
+          };
+        } else {
+          ctrl.gesture = {
+            kind: "touch_pan",
+            pointerId,
+            startX: only.x,
+            startY: only.y,
+            lastX: only.x,
+            lastY: only.y,
+            moved: false,
+          };
+        }
       } else if (touchPoints.size === 2) {
-        wasPinching = true;
-        ctrl.touchPainting = false;
-        lastPinchDist = getPinchDistance();
-        const pts = Array.from(touchPoints.values());
-        lastPinchMid = {
-          x: (pts[0].x + pts[1].x) / 2,
-          y: (pts[0].y + pts[1].y) / 2,
+        const [[id0, p0], [id1, p1]] = Array.from(touchPoints.entries());
+        ctrl.gesture = {
+          kind: "touch_pinch",
+          ids: [id0, id1],
+          prevDist: Math.hypot(p0.x - p1.x, p0.y - p1.y),
+          prevMidX: (p0.x + p1.x) / 2,
+          prevMidY: (p0.y + p1.y) / 2,
         };
+      } else {
+        ctrl.gesture = { kind: "touch_locked" };
       }
     },
     { passive: false },
@@ -54,50 +69,66 @@ export function bindTouchEvents(ctrl: InputController): void {
     "touchmove",
     (e) => {
       e.preventDefault();
-      if (touchPoints.size === 1 && !wasPinching) {
-        const t = e.changedTouches[0];
-        const prev = touchPoints.get(t.identifier);
-        if (prev) {
-          if (Math.hypot(t.clientX - touchStartX, t.clientY - touchStartY) > 10) {
-            touchMoved = true;
-          }
-          if (touchMoved) {
-            if (
-              ctrl.touchPainting &&
-              ctrl.state.playerId !== null &&
-              (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)
-            ) {
-              const w = ctrl.renderer.screenToWorld(t.clientX, t.clientY);
-              ctrl.state.hoverWorldX = w.x;
-              ctrl.state.hoverWorldY = w.y;
-              ctrl.state.hasPointerHover = true;
-              ctrl.tryDragActionAtWorld(w.x, w.y, true);
-            } else {
-              ctrl.renderer.panBy(t.clientX - prev.x, t.clientY - prev.y);
-            }
-          }
-          touchPoints.set(t.identifier, { x: t.clientX, y: t.clientY });
+      const g = ctrl.gesture;
+      if (g.kind === "touch_pan") {
+        const t = Array.from(e.changedTouches).find((c) => c.identifier === g.pointerId);
+        if (!t) return;
+        touchPoints.set(t.identifier, { x: t.clientX, y: t.clientY });
+        if (!g.moved && Math.hypot(t.clientX - g.startX, t.clientY - g.startY) > 10) {
+          g.moved = true;
         }
-      } else if (touchPoints.size === 2) {
+        if (g.moved) {
+          ctrl.panCamera(t.clientX - g.lastX, t.clientY - g.lastY);
+        }
+        g.lastX = t.clientX;
+        g.lastY = t.clientY;
+      } else if (g.kind === "touch_paint") {
+        const t = Array.from(e.changedTouches).find((c) => c.identifier === g.pointerId);
+        if (!t) return;
+        touchPoints.set(t.identifier, { x: t.clientX, y: t.clientY });
+        if (!g.moved && Math.hypot(t.clientX - g.startX, t.clientY - g.startY) > 10) {
+          g.moved = true;
+        }
+        if (g.moved) {
+          if (
+            ctrl.state.playerId !== null &&
+            (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)
+          ) {
+            const w = ctrl.renderer.screenToWorld(t.clientX, t.clientY);
+            if (!ctrl.isPointInBaseBuildArea(w.x, w.y)) {
+              ctrl.state.hasPointerHover = false;
+              ctrl.gesture = { kind: "touch_locked" };
+              return;
+            }
+            ctrl.state.hoverWorldX = w.x;
+            ctrl.state.hoverWorldY = w.y;
+            ctrl.state.hasPointerHover = true;
+            ctrl.tryDragActionAtWorld(w.x, w.y, true);
+          } else {
+            ctrl.state.hasPointerHover = false;
+            ctrl.gesture = { kind: "touch_locked" };
+          }
+        }
+      } else if (g.kind === "touch_pinch") {
         ctrl.state.hasPointerHover = false;
         for (const t of Array.from(e.changedTouches)) {
           if (touchPoints.has(t.identifier)) {
             touchPoints.set(t.identifier, { x: t.clientX, y: t.clientY });
           }
         }
-        const dist = getPinchDistance();
-        const pts = Array.from(touchPoints.values());
-        const midX = (pts[0].x + pts[1].x) / 2;
-        const midY = (pts[0].y + pts[1].y) / 2;
-        if (lastPinchMid) {
-          ctrl.renderer.panBy(midX - lastPinchMid.x, midY - lastPinchMid.y);
+        const p0 = touchPoints.get(g.ids[0]);
+        const p1 = touchPoints.get(g.ids[1]);
+        if (!p0 || !p1) return;
+        const midX = (p0.x + p1.x) / 2;
+        const midY = (p0.y + p1.y) / 2;
+        const dist = Math.hypot(p0.x - p1.x, p0.y - p1.y);
+        ctrl.panCamera(midX - g.prevMidX, midY - g.prevMidY);
+        if (g.prevDist > 0 && dist > 0) {
+          ctrl.renderer.zoomAt(dist / g.prevDist, midX, midY);
         }
-        if (lastPinchDist !== null && dist > 0) {
-          const factor = dist / lastPinchDist;
-          ctrl.renderer.zoomAt(factor, midX, midY);
-        }
-        lastPinchDist = dist;
-        lastPinchMid = { x: midX, y: midY };
+        g.prevDist = dist;
+        g.prevMidX = midX;
+        g.prevMidY = midY;
       }
     },
     { passive: false },
@@ -107,37 +138,36 @@ export function bindTouchEvents(ctrl: InputController): void {
     "touchend",
     (e) => {
       e.preventDefault();
-      const wasSingleTap = touchPoints.size === 1 && !touchMoved && !wasPinching;
-      const endedTouch = e.changedTouches[0];
+      const g = ctrl.gesture;
+      let tapPoint: { x: number; y: number } | null = null;
+      if (touchPoints.size === 1) {
+        if ((g.kind === "touch_pan" || g.kind === "touch_paint") && !g.moved) {
+          const t = Array.from(e.changedTouches).find((c) => c.identifier === g.pointerId);
+          if (t) tapPoint = { x: t.clientX, y: t.clientY };
+        } else if (g.kind === "minimap_scrub" && g.pointerId !== null) {
+          const t = Array.from(e.changedTouches).find((c) => c.identifier === g.pointerId);
+          if (t) tapPoint = { x: t.clientX, y: t.clientY };
+        }
+      }
 
       for (const t of Array.from(e.changedTouches)) {
         touchPoints.delete(t.identifier);
       }
-      if (touchPoints.size === 0) {
-        ctrl.touchPainting = false;
-        ctrl.lastPaintedSlotKey = null;
-        ctrl.lastActedBuildingId = null;
-        ctrl.state.hasPointerHover = false;
-      }
-      if (touchPoints.size < 2) {
-        lastPinchDist = null;
-        lastPinchMid = null;
-      }
 
-      if (wasSingleTap && endedTouch && ctrl.state.playerId !== null) {
-        ctrl.handlePrimaryAction(endedTouch.clientX, endedTouch.clientY, true);
+      if (touchPoints.size === 0) {
+        ctrl.gesture = { kind: "idle" };
+        ctrl.state.hasPointerHover = false;
+        if (tapPoint && ctrl.state.playerId !== null) {
+          ctrl.handlePrimaryAction(tapPoint.x, tapPoint.y, true);
+        }
+      } else {
+        ctrl.gesture = { kind: "touch_locked" };
       }
     },
     { passive: false },
   );
 
   ctrl.canvas.addEventListener("touchcancel", () => {
-    touchPoints.clear();
-    lastPinchDist = null;
-    lastPinchMid = null;
-    ctrl.touchPainting = false;
-    ctrl.lastPaintedSlotKey = null;
-    ctrl.lastActedBuildingId = null;
-    ctrl.state.hasPointerHover = false;
+    ctrl.resetGestures();
   });
 }

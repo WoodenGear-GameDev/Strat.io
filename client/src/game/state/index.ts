@@ -34,6 +34,7 @@ import {
   minRadiusForHqOf,
 } from "./queries.ts";
 import { applySnapshotToState, stepStateEffects } from "./snapshot.ts";
+import type { AppScreenState, CameraMode, CommandTarget, InteractionMode } from "./fsm.ts";
 import type {
   BuildPreview,
   MinimapFlash,
@@ -42,10 +43,12 @@ import type {
 } from "./types.ts";
 
 export * from "../hex.ts";
+export * from "./fsm.ts";
 export * from "./types.ts";
 
 export class ClientGameState {
   balance: BalanceConfig = DEFAULT_BALANCE;
+  screen: AppScreenState = { kind: "lobby", reason: "initial", conn: "idle" };
   playerId: number | null = null;
   mapRadius = DEFAULT_BALANCE.world.map_radius;
   tickRate = DEFAULT_BALANCE.world.tick_rate;
@@ -68,18 +71,53 @@ export class ClientGameState {
   lastSquadCentroid: Point2D | null = null;
   lastSquadCentroidSquad = 0;
   droneFreezeHold: { squad: number; x: number; y: number } | null = null;
-  pendingNewSquadTarget: { x: number; y: number; focusBuildingId?: number } | null = null;
-  pendingNewSquadPrevIds: Set<number> | null = null;
   baseMoveTarget: Point2D | null = null;
   baseFocusBuildingId: number | null = null;
 
-  buildKind: number | null = null;
-  actionMode: "upgrade" | "repair" | "sell" | null = null;
-  rallySelectMode = false;
-  teleportSelectMode = false;
-  pendingTeleport: Point2D | null = null;
-  selectedBuildingId: number | null = null;
-  cameraAnchor: "hq" | "drones" = "hq";
+  interaction: InteractionMode = { kind: "command", touchTarget: "base" };
+  camera: CameraMode = { kind: "follow_hq" };
+
+  get cameraAnchor(): "hq" | "drones" {
+    if (this.camera.kind === "follow_drones") return "drones";
+    if (this.camera.kind === "fly_to" && this.camera.next === "follow_drones") return "drones";
+    return "hq";
+  }
+
+  get buildKind(): number | null {
+    return this.interaction.kind === "build" ? this.interaction.buildKind : null;
+  }
+
+  get actionMode(): "upgrade" | "repair" | "sell" | null {
+    return this.interaction.kind === "action" ? this.interaction.action : null;
+  }
+
+  get rallySelectMode(): boolean {
+    return this.interaction.kind === "command" && this.interaction.touchTarget === "drones";
+  }
+
+  get teleportSelectMode(): boolean {
+    return this.interaction.kind === "teleport";
+  }
+
+  get pendingTeleport(): Point2D | null {
+    return this.interaction.kind === "teleport" ? this.interaction.pendingTarget : null;
+  }
+
+  get selectedBuildingId(): number | null {
+    return this.interaction.kind === "building_card" ? this.interaction.buildingId : null;
+  }
+
+  get touchCommandTarget(): CommandTarget {
+    switch (this.interaction.kind) {
+      case "command":
+        return this.interaction.touchTarget;
+      case "build":
+      case "action":
+      case "teleport":
+      case "building_card":
+        return this.interaction.prevTouchTarget;
+    }
+  }
 
   hoverWorldX = 0;
   hoverWorldY = 0;
@@ -129,6 +167,7 @@ export class ClientGameState {
   engineHintShown = false;
   hiveHintShown = false;
   dronesWereNearBase = true;
+  pendingToasts: Array<{ text: string; durationMs?: number }> = [];
 
   applySnapshot(msg: Extract<ServerMessage, { type: "Snapshot" }>): void {
     applySnapshotToState(this, msg);
@@ -357,17 +396,10 @@ export class ClientGameState {
     this.lastSquadCentroid = null;
     this.lastSquadCentroidSquad = 0;
     this.droneFreezeHold = null;
-    this.pendingNewSquadTarget = null;
-    this.pendingNewSquadPrevIds = null;
     this.baseMoveTarget = null;
     this.baseFocusBuildingId = null;
-    this.buildKind = null;
-    this.actionMode = null;
-    this.rallySelectMode = false;
-    this.teleportSelectMode = false;
-    this.pendingTeleport = null;
-    this.selectedBuildingId = null;
-    this.cameraAnchor = "hq";
+    this.interaction = { kind: "command", touchTarget: "base" };
+    this.camera = { kind: "follow_hq" };
     this.lastSnapArrivalMs = 0;
     this.tickIntervalMs = 1000 / Math.max(1, this.tickRate);
     this.snapExtraSec = 0;
@@ -399,6 +431,11 @@ export class ClientGameState {
     this.effects = [];
     this.buildingHitEffects.clear();
     this.teleportFlashes = [];
+    this.hasPointerHover = false;
+    this.engineHintShown = false;
+    this.hiveHintShown = false;
+    this.dronesWereNearBase = true;
+    this.pendingToasts.length = 0;
     this.lastDamagedAtMs = -100_000;
     this.lastBaseDamagedAtMs = -100_000;
   }

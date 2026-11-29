@@ -2,7 +2,7 @@ import { loadBalanceConfig } from "./game/balance.ts";
 import { InputController } from "./game/input.ts";
 import { decodeServerMessage, encodeJoin, encodePing } from "./game/protocol.ts";
 import { CanvasRenderer } from "./game/renderer.ts";
-import { ClientGameState } from "./game/state.ts";
+import { type AppScreenState, ClientGameState } from "./game/state.ts";
 import { WsTransport } from "./transport/wsTransport.ts";
 import { AccountController } from "./ui/account.ts";
 import { HudController } from "./ui/hud.ts";
@@ -56,14 +56,8 @@ hud.bindControls({
   confirmPendingAction: () => input.confirmPendingAction(),
   toggleReinforce: (id) => input.toggleReinforce(id),
   recallSquadHome: (id) => input.recallSquadHome(id),
-  selectBuilding: (id) => {
-    state.selectedBuildingId = id;
-    hud.updateToolbarUi();
-  },
-  clearPendingTeleport: () => {
-    state.pendingTeleport = null;
-    hud.updateToolbarUi();
-  },
+  selectBuilding: (id) => input.selectBuilding(id),
+  cancelTeleportMode: () => input.cancelTeleportMode(),
 });
 
 let tpsStartTick = 0;
@@ -79,9 +73,32 @@ function getWsUrl(): string {
   return `${proto}//${location.host}/ws`;
 }
 
+function setAppScreen(next: AppScreenState): void {
+  state.screen = next;
+  lobbyOverlay.classList.toggle("hidden", next.kind !== "lobby");
+  hudOverlay.classList.toggle("hidden", next.kind !== "playing");
+  gameOverOverlay.classList.toggle("hidden", next.kind !== "gameover");
+  const connecting = next.kind === "lobby" && next.conn === "connecting";
+  playBtn.disabled = connecting;
+  replayBtn.disabled = connecting;
+  if (next.kind === "lobby") {
+    if (next.conn === "connecting") {
+      lobbyStatus.textContent = "Подключение...";
+    } else if (next.reason === "disconnected") {
+      lobbyStatus.textContent = "Соединение закрыто";
+    } else {
+      lobbyStatus.textContent = "";
+    }
+  } else {
+    lobbyStatus.textContent = "";
+  }
+}
+
 function connectMatch(): void {
-  lobbyStatus.textContent = "Подключение...";
-  gameOverOverlay.classList.add("hidden");
+  if (state.screen.kind === "lobby" && state.screen.conn === "connecting") return;
+  account.closeAllModals();
+  const reason = state.screen.kind === "lobby" ? state.screen.reason : "gameover";
+  setAppScreen({ kind: "lobby", reason, conn: "connecting" });
   transport.connect(getWsUrl());
 }
 
@@ -97,16 +114,14 @@ transport.onMessage((bytes) => {
 
   switch (msg.type) {
     case "Welcome":
+      input.resetGestures();
       state.playerId = msg.playerId;
       state.mapRadius = msg.mapRadius;
       state.tickRate = msg.tickRate;
       renderer.resetCamera();
-      lobbyOverlay.classList.add("hidden");
-      gameOverOverlay.classList.add("hidden");
-      hudOverlay.classList.remove("hidden");
-      lobbyStatus.textContent = "";
-      hud.updateHqStatusUi();
-      hud.updateToolbarUi();
+      hud.resetUiState();
+      setAppScreen({ kind: "playing" });
+      hud.sync();
       break;
 
     case "PlayerMeta":
@@ -141,6 +156,12 @@ transport.onMessage((bytes) => {
         }
       }
       state.applySnapshot(msg);
+      if (state.pendingToasts.length > 0) {
+        for (const t of state.pendingToasts) {
+          hud.showToast(t.text, t.durationMs);
+        }
+        state.pendingToasts.length = 0;
+      }
       hud.updateSnapshotStats();
       break;
     }
@@ -155,52 +176,57 @@ transport.onMessage((bytes) => {
       break;
 
     case "GameOver":
+      input.resetGestures();
       state.reset();
       tpsStartTime = 0;
       lastSnapTime = 0;
       hud.setTps(0);
-      hudOverlay.classList.add("hidden");
+      hud.resetUiState();
       hud.setGameOverStats(msg.score, msg.survivalSec, msg.kills, msg.buildingsDestroyed);
-      gameOverOverlay.classList.remove("hidden");
+      setAppScreen({ kind: "gameover" });
       break;
   }
 });
 
 transport.onClose(() => {
-  if (gameOverOverlay.classList.contains("hidden")) {
+  if (state.screen.kind !== "gameover") {
+    input.resetGestures();
     state.reset();
     tpsStartTime = 0;
     lastSnapTime = 0;
     hud.setTps(0);
-    hudOverlay.classList.add("hidden");
-    lobbyOverlay.classList.remove("hidden");
-    lobbyStatus.textContent = "Соединение закрыто";
+    hud.resetUiState();
+    setAppScreen({
+      kind: "lobby",
+      reason: "disconnected",
+      conn: "idle",
+    });
   }
 });
 
 playBtn.addEventListener("click", connectMatch);
 nameInput.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") connectMatch();
+  if (e.key === "Enter" && state.screen.kind === "lobby") connectMatch();
 });
 replayBtn.addEventListener("click", connectMatch);
 goLobbyBtn.addEventListener("click", () => {
-  gameOverOverlay.classList.add("hidden");
-  lobbyOverlay.classList.remove("hidden");
+  hud.resetUiState();
+  setAppScreen({ kind: "lobby", reason: "gameover", conn: "idle" });
 });
 
-hud.updateHqStatusUi();
-hud.updateToolbarUi();
+setAppScreen({ kind: "lobby", reason: "initial", conn: "idle" });
+
+hud.sync();
 
 loadBalanceConfig().then((cfg) => {
   state.balance = cfg;
-  hud.updateHqStatusUi();
-  hud.updateToolbarUi();
+  hud.sync();
 });
 
 account.restoreSession();
 
 window.setInterval(() => {
-  if (state.playerId !== null) {
+  if (state.screen.kind === "playing" && state.playerId !== null) {
     transport.send(encodePing(performance.now()));
   }
 }, 2000);
@@ -218,7 +244,7 @@ function loop(now: number): void {
     hud.setFps(frames);
     frames = 0;
     lastFpsTime = now;
-    if (state.playerId !== null && lastSnapTime > 0 && now - lastSnapTime > 1500) {
+    if (state.screen.kind === "playing" && state.playerId !== null && lastSnapTime > 0 && now - lastSnapTime > 1500) {
       hud.setTps(0);
     }
   }

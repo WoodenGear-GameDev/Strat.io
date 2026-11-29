@@ -2,13 +2,6 @@
    Responsive Tablet & Compact
    =========================== */
 
-/* Narrower tablets / split screen where top-left & top-right are closer */
-@media (max-width: 1020px) {
-  .doctrine-bar {
-    top: calc(var(--safe-top) + 112px);
-  }
-}
-
 @media (max-width: 760px) {
   .hud-top-left {
     min-width: 196px;
@@ -37,15 +30,6 @@
 
   .lb-name {
     max-width: 82px;
-  }
-
-  .doctrine-cards {
-    grid-template-columns: 1fr;
-  }
-
-  .doctrine-btn {
-    min-height: 54px;
-    padding: 9px 12px;
   }
 
   .tool-btn {

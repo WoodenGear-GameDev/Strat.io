@@ -1,14 +1,6 @@
 import type { InputController } from "./controller.ts";
 
 export function bindPointerEvents(ctrl: InputController): void {
-  let mousePanActive = false;
-  let mousePanMoved = false;
-  let mouseDownX = 0;
-  let mouseDownY = 0;
-  let lastMouseX = 0;
-  let lastMouseY = 0;
-  let mouseDownButton = -1;
-
   ctrl.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
   ctrl.canvas.addEventListener("mousemove", (e) => {
@@ -16,21 +8,24 @@ export function bindPointerEvents(ctrl: InputController): void {
     ctrl.state.hoverWorldX = w.x;
     ctrl.state.hoverWorldY = w.y;
     ctrl.state.hasPointerHover = true;
-    if (mousePanActive) {
-      const dx = e.clientX - lastMouseX;
-      const dy = e.clientY - lastMouseY;
-      if (!mousePanMoved && Math.hypot(e.clientX - mouseDownX, e.clientY - mouseDownY) > 6) {
-        mousePanMoved = true;
+
+    const g = ctrl.gesture;
+    if (g.kind === "mouse_pan") {
+      const dx = e.clientX - g.lastX;
+      const dy = e.clientY - g.lastY;
+      if (!g.moved && Math.hypot(e.clientX - g.startX, e.clientY - g.startY) > 6) {
+        g.moved = true;
       }
-      if (mousePanMoved) {
-        ctrl.renderer.panBy(dx, dy);
+      if (g.moved) {
+        ctrl.panCamera(dx, dy);
       }
-      lastMouseX = e.clientX;
-      lastMouseY = e.clientY;
+      g.lastX = e.clientX;
+      g.lastY = e.clientY;
       return;
     }
+
     if (
-      ctrl.dragPainting &&
+      g.kind === "mouse_paint" &&
       ctrl.state.playerId !== null &&
       (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)
     ) {
@@ -40,42 +35,64 @@ export function bindPointerEvents(ctrl: InputController): void {
 
   ctrl.canvas.addEventListener("mouseleave", () => {
     ctrl.state.hasPointerHover = false;
-    ctrl.dragPainting = false;
-    mousePanActive = false;
-    mousePanMoved = false;
-    ctrl.lastPaintedSlotKey = null;
-    ctrl.lastActedBuildingId = null;
+    const kind = ctrl.gesture.kind;
+    if (
+      kind === "mouse_pan" ||
+      kind === "mouse_paint" ||
+      (kind === "minimap_scrub" && ctrl.gesture.pointerId === null)
+    ) {
+      ctrl.gesture = { kind: "idle" };
+    }
   });
 
   ctrl.canvas.addEventListener("mousedown", (e) => {
     if (ctrl.state.playerId === null) return;
     if (e.button === 1) {
       e.preventDefault();
-      mousePanActive = true;
-      mousePanMoved = true;
-      mouseDownButton = 1;
-      mouseDownX = e.clientX;
-      mouseDownY = e.clientY;
-      lastMouseX = e.clientX;
-      lastMouseY = e.clientY;
-    } else if (e.button === 0) {
+      ctrl.gesture = {
+        kind: "mouse_pan",
+        button: 1,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: true,
+      };
+      return;
+    }
+
+    const minimapHit = ctrl.renderer.hitTestMinimap(e.clientX, e.clientY, ctrl.state.mapRadius);
+    if (e.button === 0) {
+      if (minimapHit) {
+        ctrl.gesture = { kind: "minimap_scrub", pointerId: null };
+        return;
+      }
       const w = ctrl.renderer.screenToWorld(e.clientX, e.clientY);
       const inBuildArea = ctrl.isPointInBaseBuildArea(w.x, w.y);
       if (inBuildArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)) {
+        ctrl.gesture = {
+          kind: "mouse_paint",
+          mode: ctrl.state.buildKind !== null ? "build" : "action",
+          lastSlotKey: "",
+          lastBuildingId: -1,
+        };
         const startedDrag = ctrl.handlePrimaryAction(e.clientX, e.clientY, false);
-        if (startedDrag) {
-          ctrl.dragPainting = true;
+        if (!startedDrag && ctrl.gesture.kind === "mouse_paint") {
+          ctrl.gesture = { kind: "idle" };
         }
       } else {
-        mousePanActive = true;
-        mousePanMoved = false;
-        mouseDownButton = 0;
-        mouseDownX = e.clientX;
-        mouseDownY = e.clientY;
-        lastMouseX = e.clientX;
-        lastMouseY = e.clientY;
+        ctrl.gesture = {
+          kind: "mouse_pan",
+          button: 0,
+          startX: e.clientX,
+          startY: e.clientY,
+          lastX: e.clientX,
+          lastY: e.clientY,
+          moved: false,
+        };
       }
     } else if (e.button === 2) {
+      if (minimapHit) return;
       const w = ctrl.renderer.screenToWorld(e.clientX, e.clientY);
       const inBuildArea = ctrl.isPointInBaseBuildArea(w.x, w.y);
       if (
@@ -87,10 +104,7 @@ export function bindPointerEvents(ctrl: InputController): void {
         // Any RMB outside base (or inside base in normal mode) ALWAYS controls base movement & turret focus,
         // and clears any active build/action mode when clicking outside the base.
         if (!inBuildArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)) {
-          ctrl.state.buildKind = null;
-          ctrl.state.actionMode = null;
-          ctrl.lastPaintedSlotKey = null;
-          ctrl.lastActedBuildingId = null;
+          ctrl.cancelModes();
         }
         ctrl.issueBaseOrder(e.clientX, e.clientY);
       }
@@ -98,23 +112,24 @@ export function bindPointerEvents(ctrl: InputController): void {
   });
 
   window.addEventListener("mouseup", (e) => {
+    const g = ctrl.gesture;
     if (e.button === 0) {
-      if (mousePanActive && mouseDownButton === 0) {
-        const wasClick = !mousePanMoved;
-        mousePanActive = false;
-        mousePanMoved = false;
-        mouseDownButton = -1;
+      if (g.kind === "minimap_scrub" && g.pointerId === null) {
+        ctrl.gesture = { kind: "idle" };
+        if (ctrl.state.playerId !== null) {
+          ctrl.handlePrimaryAction(e.clientX, e.clientY, false);
+        }
+      } else if (g.kind === "mouse_pan" && g.button === 0) {
+        const wasClick = !g.moved;
+        ctrl.gesture = { kind: "idle" };
         if (wasClick && ctrl.state.playerId !== null) {
           ctrl.handlePrimaryAction(e.clientX, e.clientY, false);
         }
+      } else if (g.kind === "mouse_paint") {
+        ctrl.gesture = { kind: "idle" };
       }
-      ctrl.dragPainting = false;
-      ctrl.lastPaintedSlotKey = null;
-      ctrl.lastActedBuildingId = null;
-    } else if (e.button === 1 && mouseDownButton === 1) {
-      mousePanActive = false;
-      mousePanMoved = false;
-      mouseDownButton = -1;
+    } else if (e.button === 1 && g.kind === "mouse_pan" && g.button === 1) {
+      ctrl.gesture = { kind: "idle" };
     }
   });
 

@@ -18,7 +18,7 @@ export interface HudControlCallbacks {
   toggleReinforce(squadId: number): void;
   recallSquadHome(squadId: number): void;
   selectBuilding(id: number | null): void;
-  clearPendingTeleport(): void;
+  cancelTeleportMode(): void;
 }
 
 const ENERGY_ICO_SVG =
@@ -99,6 +99,11 @@ export class HudController {
   private titleCache = new WeakMap<HTMLElement, string>();
   private widthCache = new WeakMap<HTMLElement, string>();
   private controls: HudControlCallbacks | null = null;
+  private squadButtonsInit = false;
+  private squadBaseBtn!: HTMLButtonElement;
+  private squadDronesBtn!: HTMLButtonElement;
+  private squadRfBtn!: HTMLButtonElement;
+  private squadHomeBtn!: HTMLButtonElement;
 
   private setHtml(el: HTMLElement, html: string): void {
     if (this.htmlCache.get(el) === html) return;
@@ -195,7 +200,9 @@ export class HudController {
 
     this.bcardSell.addEventListener("click", () => {
       if (this.state.selectedBuildingId !== null) {
-        this.transport.send(encodeSellBuilding(this.state.selectedBuildingId));
+        const bid = this.state.selectedBuildingId;
+        this.state.markBuildingPendingSold(bid);
+        this.transport.send(encodeSellBuilding(bid));
         controls.selectBuilding(null);
       }
     });
@@ -206,7 +213,7 @@ export class HudController {
 
     this.confirmOkBtn.addEventListener("click", () => controls.confirmPendingAction());
     this.confirmCancelBtn.addEventListener("click", () => {
-      controls.clearPendingTeleport();
+      controls.cancelTeleportMode();
     });
   }
 
@@ -284,11 +291,17 @@ export class HudController {
       this.state.playerId !== null
         ? this.state.teleports.find((t) => t.ownerId === this.state.playerId)
         : undefined;
+    const cdSec = Math.max(0, Math.ceil(this.state.teleportCdSec));
+    const onCooldown = !ownTp && cdSec > 0;
     this.btnTeleport.classList.toggle("active", this.state.teleportSelectMode || Boolean(ownTp));
-    this.btnTeleport.disabled = Boolean(ownTp);
+    this.btnTeleport.disabled = Boolean(ownTp) || onCooldown;
     this.setText(
       this.teleportLabel,
-      ownTp ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%` : "Гиперпрыжок",
+      ownTp
+        ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%`
+        : onCooldown
+          ? `КД ${cdSec}с`
+          : "Гиперпрыжок",
     );
 
     this.renderSquadBar();
@@ -434,14 +447,62 @@ export class HudController {
     }
   }
 
+  private ensureSquadButtons(): void {
+    if (this.squadButtonsInit) return;
+    this.squadButtonsInit = true;
+    const makeBtn = (
+      className: string,
+      text: string,
+      title: string,
+      onClick: () => void,
+    ): HTMLButtonElement => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = className;
+      btn.textContent = text;
+      btn.title = title;
+      btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        btn.blur();
+        onClick();
+      });
+      this.squadBar.appendChild(btn);
+      return btn;
+    };
+
+    this.squadBaseBtn = makeBtn("squad-pill", "База", "Переключиться на Базу [~ / Q / Tab]", () =>
+      this.controls?.selectSquad(0),
+    );
+    this.squadDronesBtn = makeBtn(
+      "squad-pill combat",
+      "Дроны · 0",
+      "Переключиться на Дронов [E / Tab]",
+      () => this.controls?.selectSquad(1),
+    );
+    this.squadRfBtn = makeBtn(
+      "squad-pill combat",
+      "↻ Подкреп",
+      "Новые дроны из казарм автоматически летят в отряд",
+      () => this.controls?.toggleReinforce(1),
+    );
+    this.squadHomeBtn = makeBtn(
+      "squad-pill",
+      "⌂ Домой",
+      "Вернуть дронов на базу в режим патруля",
+      () => this.controls?.recallSquadHome(1),
+    );
+  }
+
   renderSquadBar(): void {
     if (this.state.playerId === null) {
       if (this.lastSquadBarKey !== "none") {
         this.lastSquadBarKey = "none";
-        this.squadBar.innerHTML = "";
+        this.squadBar.classList.add("hidden");
       }
       return;
     }
+    this.ensureSquadButtons();
     let totalDrones = 0;
     for (const u of this.state.units.values()) {
       if (u.ownerId === this.state.playerId) totalDrones++;
@@ -452,61 +513,19 @@ export class HudController {
     if (key === this.lastSquadBarKey) return;
     this.lastSquadBarKey = key;
 
-    this.squadBar.innerHTML = "";
+    this.squadBar.classList.remove("hidden");
+    this.squadBaseBtn.classList.toggle("active", !isDrones);
+    this.squadDronesBtn.classList.toggle("active", isDrones);
+    this.setText(this.squadDronesBtn, `Дроны · ${totalDrones}`);
+    this.squadRfBtn.classList.toggle("hidden", !isDrones);
+    this.squadRfBtn.classList.toggle("active", isDrones && rfOn);
+    this.setText(this.squadRfBtn, rfOn ? "↻ Подкреп: ВКЛ" : "↻ Подкреп");
+    this.squadHomeBtn.classList.toggle("hidden", !isDrones);
+  }
 
-    const baseBtn = document.createElement("button");
-    baseBtn.type = "button";
-    baseBtn.className = `squad-pill${!isDrones ? " active" : ""}`;
-    baseBtn.textContent = "База";
-    baseBtn.title = "Переключиться на Базу [~ / Q / Tab]";
-    baseBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-    baseBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      baseBtn.blur();
-      this.controls?.selectSquad(0);
-    });
-    this.squadBar.appendChild(baseBtn);
-
-    const dronesBtn = document.createElement("button");
-    dronesBtn.type = "button";
-    dronesBtn.className = `squad-pill combat${isDrones ? " active" : ""}`;
-    dronesBtn.textContent = `Дроны · ${totalDrones}`;
-    dronesBtn.title = "Переключиться на Дронов [E / Tab]";
-    dronesBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-    dronesBtn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      dronesBtn.blur();
-      this.controls?.selectSquad(1);
-    });
-    this.squadBar.appendChild(dronesBtn);
-
-    if (isDrones) {
-      const rfBtn = document.createElement("button");
-      rfBtn.type = "button";
-      rfBtn.className = `squad-pill combat${rfOn ? " active" : ""}`;
-      rfBtn.textContent = rfOn ? "↻ Подкреп: ВКЛ" : "↻ Подкреп";
-      rfBtn.title = "Новые дроны из казарм автоматически летят в отряд";
-      rfBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-      rfBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        rfBtn.blur();
-        this.controls?.toggleReinforce(1);
-      });
-      this.squadBar.appendChild(rfBtn);
-
-      const homeBtn = document.createElement("button");
-      homeBtn.type = "button";
-      homeBtn.className = "squad-pill";
-      homeBtn.textContent = "⌂ Домой";
-      homeBtn.title = "Вернуть дронов на базу в режим патруля";
-      homeBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
-      homeBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        homeBtn.blur();
-        this.controls?.recallSquadHome(1);
-      });
-      this.squadBar.appendChild(homeBtn);
-    }
+  sync(): void {
+    this.updateHqStatusUi();
+    this.updateToolbarUi();
   }
 
   updateMatchLeaderboard(entries: LeaderboardEntry[]): void {
@@ -603,6 +622,27 @@ export class HudController {
 
   setPing(pingMs: number): void {
     this.setText(this.hudPing, pingMs.toString());
+  }
+
+  resetUiState(): void {
+    if (this.toastTimer !== undefined) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = undefined;
+    }
+    this.toastEl.classList.add("hidden");
+    this.debugPanel.classList.add("hidden");
+    this.debugToggleBtn.classList.remove("active");
+    this.debugToggleBtn.setAttribute("aria-pressed", "false");
+    this.buildingCard.classList.add("hidden");
+    this.confirmBar.classList.add("hidden");
+    this.squadBar.classList.add("hidden");
+    this.btnTeleport.disabled = false;
+    this.lastSquadBarKey = "";
+    this.lastLeaderboardKey = "";
+    this.lastIntegrityKey = "";
+    this.lastHqLevelText = "";
+    this.lastHqReady = null;
+    this.setHtml(this.hudLeaderboard, "");
   }
 
   setGameOverStats(score: number, survivalSec: number, kills: number, buildingsDestroyed: number): void {

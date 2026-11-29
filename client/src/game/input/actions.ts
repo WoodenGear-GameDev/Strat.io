@@ -67,7 +67,7 @@ export function tryActionOnBuildingAtWorld(
   if (!mode) return;
   const hitId = findOwnBuildingAt(ctrl, wx, wy, isTouch);
   if (hitId === null) return;
-  if (!isDirectClick && hitId === ctrl.lastActedBuildingId) return;
+  if (!isDirectClick && hitId === ctrl.getLastActedBuildingId()) return;
 
   const b = ctrl.state.buildings.get(hitId);
   if (!b) return;
@@ -78,7 +78,7 @@ export function tryActionOnBuildingAtWorld(
       return;
     }
     if (ctrl.state.isBuildingPendingSold(hitId)) return;
-    ctrl.lastActedBuildingId = hitId;
+    ctrl.setLastActedBuildingId(hitId);
     ctrl.state.markBuildingPendingSold(hitId);
     ctrl.transport.send(encodeSellBuilding(hitId));
     return;
@@ -98,7 +98,7 @@ export function tryActionOnBuildingAtWorld(
       if (isDirectClick) ctrl.callbacks.onToast("Недостаточно Энергии");
       return;
     }
-    ctrl.lastActedBuildingId = hitId;
+    ctrl.setLastActedBuildingId(hitId);
     ctrl.transport.send(encodeRepairBuilding(hitId));
     return;
   }
@@ -116,7 +116,7 @@ export function tryActionOnBuildingAtWorld(
   if (!isDirectClick && (!nextLvl || blockedByHq || !affordable)) {
     return;
   }
-  ctrl.lastActedBuildingId = hitId;
+  ctrl.setLastActedBuildingId(hitId);
   ctrl.transport.send(encodeUpgradeBuilding(hitId));
 }
 
@@ -148,7 +148,7 @@ export function tryPaintBuildAtWorld(
   const relX = preview.centerRel.x;
   const relY = preview.centerRel.y;
   const slotKey = `${ctrl.state.buildKind}:${relX.toFixed(1)},${relY.toFixed(1)}`;
-  if (slotKey === ctrl.lastPaintedSlotKey || ctrl.state.isBuildSlotPending(slotKey)) return;
+  if (slotKey === ctrl.getLastPaintedSlotKey() || ctrl.state.isBuildSlotPending(slotKey)) return;
 
   if (!preview.affordable) {
     if (showFeedbackToast) {
@@ -160,41 +160,8 @@ export function tryPaintBuildAtWorld(
     return;
   }
 
-  ctrl.lastPaintedSlotKey = slotKey;
+  ctrl.setLastPaintedSlotKey(slotKey);
   ctrl.state.markBuildSlotPending(slotKey);
-  if (ctrl.state.buildKind === 6 && !ctrl.state.engineHintShown) {
-    const hasEngine = Array.from(ctrl.state.buildings.values()).some(
-      (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
-    );
-    if (!hasEngine) {
-      ctrl.state.engineHintShown = true;
-      ctrl.callbacks.onToast(
-        "Движок установлен! ПКМ — движение и фокус базы, ЛКМ — таргет дронов",
-        5500,
-      );
-    }
-  } else if (
-    ctrl.state.buildKind === 1 &&
-    ctrl.state.getHqLevel() === 1 &&
-    !ctrl.state.hiveHintShown
-  ) {
-    const genLimit = ctrl.state.balance.pve?.hive_greedy_lv1_gen_limit ?? 3;
-    if (genLimit > 0) {
-      let ownGens = 0;
-      for (const b of ctrl.state.buildings.values()) {
-        if (b.ownerId === ctrl.state.playerId && b.kind === 1 && b.hp > 0) {
-          ownGens += 1;
-        }
-      }
-      if (ownGens >= genLimit) {
-        ctrl.state.hiveHintShown = true;
-        ctrl.callbacks.onToast(
-          "Построен 4-й генератор на Lv1 — Улей атакует (дроны Улья проходят сквозь щит!)",
-          5500,
-        );
-      }
-    }
-  }
   ctrl.transport.send(encodeBuild(ctrl.state.buildKind, relX, relY));
 }
 
@@ -209,7 +176,9 @@ export function issueBaseOrderAtWorld(
   if (enemyBid !== null) {
     ctrl.state.baseFocusBuildingId = enemyBid;
     ctrl.state.baseMoveTarget = null;
-    if (ctrl.state.cameraAnchor === "hq") ctrl.renderer.resumeFollow();
+    if (ctrl.state.camera.kind === "free_pan" && ctrl.state.cameraAnchor === "hq") {
+      ctrl.state.camera = { kind: "follow_hq" };
+    }
     ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, enemyBid));
     return;
   }
@@ -220,7 +189,9 @@ export function issueBaseOrderAtWorld(
   );
   if (hasEngine) {
     ctrl.state.baseMoveTarget = { x: wx, y: wy };
-    if (ctrl.state.cameraAnchor === "hq") ctrl.renderer.resumeFollow();
+    if (ctrl.state.camera.kind === "free_pan" && ctrl.state.cameraAnchor === "hq") {
+      ctrl.state.camera = { kind: "follow_hq" };
+    }
     ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0));
   } else if (hadFocus) {
     ctrl.state.baseMoveTarget = null;
@@ -259,8 +230,6 @@ export function issueSquadOrder(
   if (nearBase && ownZone) {
     // Dropping drones near the base immediately returns them to patrol and clears target
     ctrl.state.squadOrders.clear();
-    ctrl.state.pendingNewSquadTarget = null;
-    ctrl.state.pendingNewSquadPrevIds = null;
     ctrl.state.armyMode = 0;
     ctrl.state.droneFreezeHold = null;
     ctrl.state.activeSquad = 0;
@@ -268,29 +237,22 @@ export function issueSquadOrder(
     ctrl.state.lastSquadCentroidSquad = 0;
     ctrl.state.dronesWereNearBase = true;
     if (ctrl.state.cameraAnchor === "drones") {
-      ctrl.state.cameraAnchor = "hq";
-      ctrl.renderer.resumeFollow();
-      ctrl.renderer.flyTo(ownZone.x, ownZone.y);
+      ctrl.flyCameraTo(ownZone.x, ownZone.y, "follow_hq");
     }
-    ctrl.state.rallySelectMode = false;
+    ctrl.state.interaction = { kind: "command", touchTarget: "base" };
     ctrl.transport.send(encodeArmyCommand(1, 0, ownZone.x, ownZone.y));
     return;
   }
 
-  // Keep cameraAnchor unchanged on click; camera auto-switches to Drones only when drones travel far from Base
+  // Keep camera mode unchanged on click; camera auto-switches to Drones only when drones travel far from Base
   ctrl.state.activeSquad = 1;
   ctrl.state.armyMode = 1;
   ctrl.state.rallyPoint = { x: wx, y: wy };
-  ctrl.state.pendingNewSquadTarget = null;
-  ctrl.state.pendingNewSquadPrevIds = null;
   ctrl.state.squadOrders.set(1, {
     x: wx,
     y: wy,
     focusBuildingId: focusId !== 0 ? focusId : undefined,
   });
-  if (ctrl.state.cameraAnchor === "drones") {
-    ctrl.renderer.resumeFollow();
-  }
   // squad=0 pulls all garrison drones into squad 1 when no combat squad is out; squad=1 retargets active squad 1
   ctrl.transport.send(encodeSetSquadTarget(hasCombatSquad ? 1 : 0, wx, wy, focusId));
 }
@@ -305,15 +267,18 @@ export function handlePrimaryAction(
 
   const minimapHit = ctrl.renderer.hitTestMinimap(screenX, screenY, ctrl.state.mapRadius);
   if (minimapHit) {
-    if (ctrl.state.teleportSelectMode) {
+    if (ctrl.state.interaction.kind === "teleport") {
       issueSquadOrder(ctrl, minimapHit.x, minimapHit.y, true);
-      if (ctrl.state.getDroneFocusTarget(1, false) !== null) {
-        ctrl.state.cameraAnchor = "drones";
+      const focus = ctrl.state.getDroneFocusTarget(1, false);
+      if (focus !== null) {
+        if (ctrl.state.camera.kind !== "free_pan") {
+          ctrl.flyCameraTo(focus.x, focus.y, "follow_drones");
+        }
         ctrl.callbacks.onToast("Дроны летят в точку — выберите место в их взоре");
       } else {
         ctrl.callbacks.onToast("Выпустите дронов — они полетят на разведку");
       }
-      ctrl.state.pendingTeleport = null;
+      ctrl.state.interaction = { ...ctrl.state.interaction, pendingTarget: null };
       ctrl.callbacks.onUiChange();
       return false;
     }
@@ -328,8 +293,7 @@ export function handlePrimaryAction(
 
   const w = ctrl.renderer.screenToWorld(screenX, screenY);
 
-  if (ctrl.state.teleportSelectMode) {
-    ctrl.state.selectedBuildingId = null;
+  if (ctrl.state.interaction.kind === "teleport") {
     if (!ctrl.state.hasVisionAt(w.x, w.y)) {
       ctrl.callbacks.onToast("Гиперпрыжок возможен только в зоне взора (у дронов)");
       ctrl.callbacks.onUiChange();
@@ -345,17 +309,20 @@ export function handlePrimaryAction(
       }
     }
     if (isTouch) {
-      ctrl.state.pendingTeleport = { x: w.x, y: w.y };
+      ctrl.state.interaction = {
+        ...ctrl.state.interaction,
+        pendingTarget: { x: w.x, y: w.y },
+      };
       ctrl.callbacks.onUiChange();
       return false;
     }
     ctrl.transport.send(encodeTeleportZone(w.x, w.y));
-    ctrl.state.teleportSelectMode = false;
+    ctrl.state.interaction = { kind: "command", touchTarget: "base" };
     ctrl.state.activeSquad = 0;
     ctrl.state.droneFreezeHold = null;
     ctrl.state.baseMoveTarget = null;
     ctrl.state.baseFocusBuildingId = null;
-    ctrl.state.cameraAnchor = "hq";
+    ctrl.state.camera = { kind: "follow_hq" };
     ctrl.callbacks.onUiChange();
     return false;
   }
@@ -364,33 +331,34 @@ export function handlePrimaryAction(
   //    or selects the building and opens its menu.
   const hitBuildingId = findOwnBuildingAt(ctrl, w.x, w.y, isTouch);
   if (hitBuildingId !== null) {
-    if (ctrl.state.actionMode !== null) {
-      ctrl.state.selectedBuildingId = null;
-      ctrl.state.pendingTeleport = null;
+    if (ctrl.state.interaction.kind === "action") {
       tryActionOnBuildingAtWorld(ctrl, w.x, w.y, isTouch, true);
       ctrl.callbacks.onUiChange();
       return true;
     }
-    ctrl.state.selectedBuildingId = hitBuildingId;
-    ctrl.state.pendingTeleport = null;
-    ctrl.callbacks.onUiChange();
+    ctrl.selectBuilding(hitBuildingId);
     return false;
   }
 
-  const hadSelection = ctrl.state.selectedBuildingId !== null;
-  ctrl.state.selectedBuildingId = null;
+  const hadSelection = ctrl.state.interaction.kind === "building_card";
+  if (hadSelection) {
+    ctrl.state.interaction = {
+      kind: "command",
+      touchTarget: ctrl.state.touchCommandTarget,
+    };
+  }
 
   // 2. Empty ground INSIDE the base build area:
   //    - If a build kind is selected -> place building
   //    - If an action mode (upgrade/repair/sell) is selected -> keep mode active without misfiring
   const inBaseArea = ctrl.isPointInBaseBuildArea(w.x, w.y);
   if (inBaseArea) {
-    if (ctrl.state.buildKind !== null) {
+    if (ctrl.state.interaction.kind === "build") {
       tryPaintBuildAtWorld(ctrl, w.x, w.y, !hadSelection);
       if (hadSelection) ctrl.callbacks.onUiChange();
       return true;
     }
-    if (ctrl.state.actionMode !== null) {
+    if (ctrl.state.interaction.kind === "action") {
       ctrl.callbacks.onUiChange();
       return true;
     }
@@ -399,11 +367,14 @@ export function handlePrimaryAction(
   // 3. Any click/tap OUTSIDE the base (or empty ground inside base in normal mode) ALWAYS controls
   //    drones (PC LMB / touch rally mode) or base (PC RMB / touch base mode), regardless of panel selection.
   //    Clicking outside the base also clears any active build/upgrade/repair/sell mode.
-  if (!inBaseArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)) {
-    ctrl.state.buildKind = null;
-    ctrl.state.actionMode = null;
-    ctrl.lastPaintedSlotKey = null;
-    ctrl.lastActedBuildingId = null;
+  if (
+    !inBaseArea &&
+    (ctrl.state.interaction.kind === "build" || ctrl.state.interaction.kind === "action")
+  ) {
+    ctrl.state.interaction = {
+      kind: "command",
+      touchTarget: ctrl.state.interaction.prevTouchTarget,
+    };
   }
   if (!isTouch || ctrl.state.rallySelectMode) {
     ctrl.sendRally(screenX, screenY);
