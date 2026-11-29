@@ -332,6 +332,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            last_fire_target_owner: 0,
+            last_fire_elapsed: -100.0,
         };
 
         self.players.insert(player_id, player);
@@ -488,6 +490,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            last_fire_target_owner: 0,
+            last_fire_elapsed: -100.0,
         });
         self.invalidate_base_grid(pid);
         self.recompute_unit_cap(pid);

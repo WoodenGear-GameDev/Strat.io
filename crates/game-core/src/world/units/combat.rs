@@ -4,7 +4,7 @@ use crate::telemetry::DST_BUILDING_OFFSET;
 use crate::types::{PlayerId, Projectile, Unit};
 
 use super::super::World;
-use super::{UnitStepCtx, UnitTarget};
+use super::{UnitSnap, UnitStepCtx, UnitTarget};
 
 impl World {
     #[allow(clippy::too_many_arguments)]
@@ -23,6 +23,8 @@ impl World {
         unit_bounce_b: f32,
         raider_fort_mult: f32,
         raider_gen_mult: f32,
+        elapsed_sec: f32,
+        unit_snapshot: &[UnitSnap],
         new_projectiles: &mut Vec<Projectile>,
         unit_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
         building_damage_events: &mut Vec<(usize, u16, PlayerId, u8)>,
@@ -67,6 +69,10 @@ impl World {
                             u.knockback_vx = -(dx / dist) * recoil;
                             u.knockback_vy = -(dy / dist) * recoil;
                         }
+                    }
+                    if let Some(&(_, t_owner, _, _, _, _, _)) = unit_snapshot.get(ti) {
+                        u.last_attack_target_owner = t_owner;
+                        u.last_attack_elapsed = elapsed_sec;
                     }
                     u.attack_cooldown_left = unit_cd;
                 }
@@ -132,6 +138,8 @@ impl World {
                             u.knockback_vy = -(dy / dist) * bounce;
                         }
                     }
+                    u.last_attack_target_owner = b_owner;
+                    u.last_attack_elapsed = elapsed_sec;
                     u.attack_cooldown_left = unit_cd;
                 }
             } else if !target.hold_course && d2 > 0.000001 {

@@ -216,7 +216,7 @@ export function computeTeleportCostOf(state: ClientGameState, tx: number, ty: nu
   } = state.balance.world;
   const raw =
     teleport_base_cost +
-    combatLevelSum * (teleport_module_cost ?? 25) +
+    combatLevelSum * (teleport_module_cost ?? 8) +
     dist * teleport_dist_factor +
     Math.abs(targetR - state.rEq) * teleport_ring_penalty;
   return Math.round(raw);

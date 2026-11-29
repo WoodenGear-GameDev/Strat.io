@@ -2,7 +2,7 @@ use crate::spatial::raycast_first_enemy_building;
 use crate::types::{EntityId, SquadOrder, Unit};
 
 use super::super::World;
-use super::{UnitStepCtx, UnitTarget};
+use super::{PatrolZone, UnitStepCtx, UnitTarget};
 
 impl World {
     #[allow(clippy::too_many_arguments)]
@@ -30,7 +30,12 @@ impl World {
         {
             ctx.base_patrol_circles
                 .get(&u.owner_id)
-                .map(|&(bcx, bcy, br)| (bcx, bcy, br + 45.0))
+                .map(|&(bcx, bcy, br)| PatrolZone {
+                    cx: bcx,
+                    cy: bcy,
+                    inner_r: br + 45.0,
+                    def_r: br + 385.0,
+                })
         } else {
             None
         };
@@ -183,10 +188,10 @@ impl World {
         // until the target dies, raises a shield, or the player issues a new command (which clears u.target_id = 0).
         let chase_r = (ctx.aggro_r * 1.85).max(380.0);
         if u.target_id != 0 {
-            if patrol_zone.is_some_and(|(bcx, bcy, pr)| {
-                let d2 = (u.x - bcx) * (u.x - bcx) + (u.y - bcy) * (u.y - bcy);
-                let lim = pr + 15.0;
-                u.target_is_building || d2 > lim * lim
+            if patrol_zone.is_some_and(|pz| {
+                let d2 = (u.x - pz.cx) * (u.x - pz.cx) + (u.y - pz.cy) * (u.y - pz.cy);
+                let lim = pz.def_r + 25.0;
+                d2 > lim * lim
             }) {
                 u.target_id = 0;
             }
@@ -196,11 +201,8 @@ impl World {
                 if let Some(&(other_id, other_owner, ox, oy, other_hp, _, _other_r)) =
                     ctx.unit_snapshot.get(u.target_idx)
                 {
-                    let within_patrol = patrol_zone.is_none_or(|(bcx, bcy, pr)| {
-                        let px = ox - bcx;
-                        let py = oy - bcy;
-                        px * px + py * py <= pr * pr
-                    });
+                    let within_patrol = patrol_zone
+                        .is_none_or(|pz| ctx.is_patrol_unit_threat(u.target_idx, u.owner_id, ox, oy, pz));
                     if within_patrol
                         && other_id == u.target_id
                         && other_hp > 0
@@ -232,7 +234,19 @@ impl World {
                 if let Some(Some((bid, b_owner, bx, by, br, bhp, bkind))) =
                     ctx.building_snapshot.get(u.target_idx).copied()
                 {
-                    if bid == u.target_id
+                    let patrol_ok = patrol_zone.is_none_or(|pz| {
+                        ctx.is_patrol_cached_building_valid(
+                            u.target_idx,
+                            u.owner_id,
+                            b_owner,
+                            bx,
+                            by,
+                            br,
+                            pz,
+                        )
+                    });
+                    if patrol_ok
+                        && bid == u.target_id
                         && bhp > 0
                         && b_owner != u.owner_id
                         && !ctx.is_protected_for(u.owner_id, b_owner)
@@ -259,19 +273,31 @@ impl World {
                                 {
                                     let h_owner =
                                         ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
-                                    u.target_id = h_bid;
-                                    u.target_idx = h_bi;
-                                    u.target_is_building = true;
+                                    if patrol_zone.is_none_or(|pz| {
+                                        ctx.is_patrol_cached_building_valid(
+                                            h_bi, u.owner_id, h_owner, h_bx, h_by, h_br, pz,
+                                        )
+                                    }) {
+                                        u.target_id = h_bid;
+                                        u.target_idx = h_bi;
+                                        u.target_is_building = true;
+                                        return UnitTarget {
+                                            unit: None,
+                                            building: Some((
+                                                h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind,
+                                            )),
+                                            hold_course: if at_manual_target {
+                                                false
+                                            } else {
+                                                hold_course
+                                            },
+                                        };
+                                    }
+                                    u.target_id = 0;
                                     return UnitTarget {
                                         unit: None,
-                                        building: Some((
-                                            h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind,
-                                        )),
-                                        hold_course: if at_manual_target {
-                                            false
-                                        } else {
-                                            hold_course
-                                        },
+                                        building: None,
+                                        hold_course,
                                     };
                                 }
                                 return UnitTarget {
@@ -341,7 +367,7 @@ impl World {
         ctx: &UnitStepCtx<'_>,
         _raw_order: Option<SquadOrder>,
         squad_order: Option<SquadOrder>,
-        patrol_zone: Option<(f32, f32, f32)>,
+        patrol_zone: Option<PatrolZone>,
         strict_manual: bool,
         at_manual_target: bool,
         mut hold_course: bool,
@@ -505,10 +531,8 @@ impl World {
                                 }
                             }
                         }
-                        if let Some((bcx, bcy, pr)) = patrol_zone {
-                            let px = ox - bcx;
-                            let py = oy - bcy;
-                            if px * px + py * py > pr * pr {
+                        if let Some(pz) = patrol_zone {
+                            if !ctx.is_patrol_unit_threat(other_i, u.owner_id, ox, oy, pz) {
                                 return;
                             }
                         }
@@ -526,11 +550,10 @@ impl World {
                 }
             }
 
-            if patrol_zone.is_none()
-                && !titan_building_prio
+            if !titan_building_prio
                 && u.owner_id != 0
                 && target_unit.is_none()
-                && (strict_manual || !hold_course)
+                && (patrol_zone.is_some() || strict_manual || !hold_course)
             {
                 let b_search_r = if strict_manual {
                     (if is_ranged { attack_range } else { my_r + 6.0 }) + 32.0
@@ -545,6 +568,11 @@ impl World {
                         };
                         if b_owner == u.owner_id || bhp == 0 {
                             return;
+                        }
+                        if let Some(pz) = patrol_zone {
+                            if !ctx.is_patrol_turret_threat(bi, u.owner_id, bx, by, br, pz) {
+                                return;
+                            }
                         }
                         let max_d = best_edge_dist + br + 0.01;
                         if d2 > max_d * max_d {

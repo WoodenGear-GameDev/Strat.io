@@ -370,16 +370,16 @@ fn default_repair_full_duration_sec() -> f32 {
     10.0
 }
 fn default_tp_base() -> f32 {
-    80.0
+    27.0
 }
 fn default_tp_module() -> f32 {
-    25.0
+    8.0
 }
 fn default_tp_dist() -> f32 {
-    0.15
+    0.05
 }
 fn default_tp_ring() -> f32 {
-    0.25
+    0.08
 }
 fn default_tp_charge_sec() -> f32 {
     1.05

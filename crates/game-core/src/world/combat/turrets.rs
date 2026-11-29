@@ -28,6 +28,7 @@ impl World {
         }
 
         {
+            let elapsed_sec = self.elapsed_sec;
             let config = &self.config;
             let zones = &self.zones;
             let players = &self.players;
@@ -361,6 +362,16 @@ impl World {
                     let rad = dy.atan2(dx).rem_euclid(TAU);
                     b.angle = ((rad / TAU) * 255.0).round() as u8;
                     b.cooldown_left = 1.0 / fire_rate;
+                    let target_owner = if target_is_building {
+                        building_snap
+                            .get(target_idx)
+                            .and_then(|s| s.map(|bs| bs.1))
+                            .unwrap_or(0)
+                    } else {
+                        units.get(target_idx).map(|tu| tu.owner_id).unwrap_or(0)
+                    };
+                    b.last_fire_target_owner = target_owner;
+                    b.last_fire_elapsed = elapsed_sec;
 
                     let dmg_u16 = base_dmg.round() as u16;
                     if !target_is_building && target_id != 0 {

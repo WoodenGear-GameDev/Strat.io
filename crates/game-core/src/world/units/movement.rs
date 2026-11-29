@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::metrics::BotProfileId;
 use crate::types::{PlayerId, Projectile, SquadOrder};
@@ -6,6 +6,10 @@ use crate::types::{PlayerId, Projectile, SquadOrder};
 use super::super::hex::polar_move_dir;
 use super::super::World;
 use super::{formation_offset, UnitStepCtx};
+
+const PATROL_CLOSE_MARGIN: f32 = 45.0;
+const PATROL_DEFENSE_MARGIN: f32 = 385.0;
+const ACTIVE_ATTACK_WINDOW_SEC: f32 = 2.2;
 
 impl World {
     /// Computes base movement speed from live Engines (kind 6) and total base mass.
@@ -507,6 +511,145 @@ impl World {
             }
         }
 
+        let unit_hostile_to: Vec<PlayerId> = self
+            .units
+            .iter()
+            .map(|u| {
+                if u.hp == 0 || u.owner_id == 0 {
+                    return 0;
+                }
+                let live_target_owner = if u.target_id != 0 {
+                    if u.target_is_building {
+                        self.building_world_snap
+                            .get(u.target_idx)
+                            .and_then(|s| *s)
+                            .filter(|b| b.0 == u.target_id && b.5 > 0)
+                            .map(|b| b.1)
+                            .unwrap_or(0)
+                    } else {
+                        self.unit_world_snap
+                            .get(u.target_idx)
+                            .filter(|s| s.0 == u.target_id && s.4 > 0)
+                            .map(|s| s.1)
+                            .unwrap_or(0)
+                    }
+                } else {
+                    0
+                };
+                if live_target_owner != 0 && live_target_owner != u.owner_id {
+                    return live_target_owner;
+                }
+                if u.last_attack_target_owner != 0
+                    && u.last_attack_target_owner != u.owner_id
+                    && (elapsed_sec - u.last_attack_elapsed) <= ACTIVE_ATTACK_WINDOW_SEC
+                {
+                    return u.last_attack_target_owner;
+                }
+                0
+            })
+            .collect();
+
+        let building_shooting_owner: Vec<PlayerId> = self
+            .buildings
+            .iter()
+            .map(|b| {
+                if b.hp > 0
+                    && b.kind == 2
+                    && b.last_fire_target_owner != 0
+                    && b.last_fire_target_owner != b.owner_id
+                    && (elapsed_sec - b.last_fire_elapsed) <= ACTIVE_ATTACK_WINDOW_SEC
+                {
+                    b.last_fire_target_owner
+                } else {
+                    0
+                }
+            })
+            .collect();
+
+        let mut garrison_alert: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
+        let mut hostile_turret_senders: HashSet<(PlayerId, PlayerId)> = HashSet::new();
+        for (&def_pid, &(pcx, pcy, p_base_r)) in &base_patrol_circles {
+            if self.players.get(&def_pid).is_some_and(|p| p.is_hive) {
+                continue;
+            }
+            let inner_r2 = (p_base_r + PATROL_CLOSE_MARGIN).powi(2);
+            let def_r = p_base_r + PATROL_DEFENSE_MARGIN;
+            let def_r2 = def_r * def_r;
+
+            self.unit_grid.for_each_in_radius(pcx, pcy, def_r, |other_i, ox, oy, _| {
+                let Some(&(_, other_owner, _, _, other_hp, _, _)) = self.unit_world_snap.get(other_i)
+                else {
+                    return;
+                };
+                if other_hp == 0 || other_owner == def_pid {
+                    return;
+                }
+                if other_owner != 0
+                    && self
+                        .players
+                        .get(&other_owner)
+                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                {
+                    return;
+                }
+                let dx = ox - pcx;
+                let dy = oy - pcy;
+                let d2 = dx * dx + dy * dy;
+                if d2 > def_r2 {
+                    return;
+                }
+                if d2 <= inner_r2 || unit_hostile_to.get(other_i).copied().unwrap_or(0) == def_pid {
+                    garrison_alert
+                        .entry(def_pid)
+                        .and_modify(|cur| {
+                            if d2 < cur.2 {
+                                *cur = (ox, oy, d2);
+                            }
+                        })
+                        .or_insert((ox, oy, d2));
+                }
+            });
+
+            self.building_grid
+                .for_each_in_radius(pcx, pcy, def_r + 40.0, |bi, bx, by, _| {
+                    if building_shooting_owner.get(bi).copied().unwrap_or(0) != def_pid {
+                        return;
+                    }
+                    let Some(Some((_, b_owner, _, _, br, bhp, _))) =
+                        self.building_world_snap.get(bi).copied()
+                    else {
+                        return;
+                    };
+                    if bhp == 0 || b_owner == def_pid {
+                        return;
+                    }
+                    if b_owner != 0
+                        && self
+                            .players
+                            .get(&b_owner)
+                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                    {
+                        return;
+                    }
+                    let lim = def_r + br;
+                    let dx = bx - pcx;
+                    let dy = by - pcy;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 > lim * lim {
+                        return;
+                    }
+                    hostile_turret_senders.insert((def_pid, b_owner));
+                    garrison_alert
+                        .entry(def_pid)
+                        .and_modify(|cur| {
+                            if d2 < cur.2 {
+                                *cur = (bx, by, d2);
+                            }
+                        })
+                        .or_insert((bx, by, d2));
+                });
+        }
+
         {
             let ctx = UnitStepCtx {
                 aggro_r,
@@ -516,52 +659,21 @@ impl World {
                 unit_snapshot: &self.unit_world_snap,
                 building_snapshot: &self.building_world_snap,
                 base_patrol_circles: &base_patrol_circles,
+                unit_hostile_to: &unit_hostile_to,
+                building_shooting_owner: &building_shooting_owner,
+                hostile_turret_senders: &hostile_turret_senders,
             };
             let zones = &self.zones;
             let units = &mut self.units;
 
-            // Count live garrison drones per owner for even angular distribution,
-            // and collect active garrison enemy detections so idle patrollers rally to attack.
+            // Count live garrison drones per owner for even angular distribution.
             let mut garrison_counts: HashMap<PlayerId, u32> = HashMap::new();
             let mut garrison_slots: HashMap<PlayerId, u32> = HashMap::new();
-            let mut garrison_alert: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
             for u in units.iter() {
                 if u.hp == 0 || u.owner_id == 0 || u.squad != 0 {
                     continue;
                 }
                 *garrison_counts.entry(u.owner_id).or_insert(0) += 1;
-                if u.target_id != 0 && !u.target_is_building {
-                    let target_pos =
-                        ctx.unit_snapshot.get(u.target_idx).and_then(|&(tid, towner, tx, ty, thp, _, _)| {
-                            if tid == u.target_id
-                                && thp > 0
-                                && towner != u.owner_id
-                                && (towner == 0 || !ctx.is_protected(towner))
-                            {
-                                Some((tx, ty))
-                            } else {
-                                None
-                            }
-                        });
-                    if let Some((tx, ty)) = target_pos {
-                        if let Some(&(pcx, pcy, p_base_r)) = base_patrol_circles.get(&u.owner_id) {
-                            let max_def_r = p_base_r + 45.0;
-                            let dx = tx - pcx;
-                            let dy = ty - pcy;
-                            let d2 = dx * dx + dy * dy;
-                            if d2 <= max_def_r * max_def_r {
-                                garrison_alert
-                                    .entry(u.owner_id)
-                                    .and_modify(|cur| {
-                                        if d2 < cur.2 {
-                                            *cur = (tx, ty, d2);
-                                        }
-                                    })
-                                    .or_insert((tx, ty, d2));
-                            }
-                        }
-                    }
-                }
             }
 
             for (i, u) in units.iter_mut().enumerate() {
@@ -746,7 +858,11 @@ impl World {
                     && base_patrol_circles.get(&u.owner_id).is_some_and(|&(bcx, bcy, br)| {
                         let dx = u.x - bcx;
                         let dy = u.y - bcy;
-                        let home_r = br + 95.0;
+                        let home_r = if garrison_alert.contains_key(&u.owner_id) {
+                            br + PATROL_DEFENSE_MARGIN
+                        } else {
+                            br + 95.0
+                        };
                         dx * dx + dy * dy > home_r * home_r
                     });
                 let en_route_manual = strict_manual
@@ -801,6 +917,8 @@ impl World {
                     unit_stats.bounce_building,
                     raider_fort_mult,
                     raider_gen_mult,
+                    elapsed_sec,
+                    ctx.unit_snapshot,
                     &mut new_projectiles,
                     &mut unit_damage_events,
                     &mut building_damage_events,

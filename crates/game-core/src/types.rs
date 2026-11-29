@@ -213,6 +213,8 @@ pub struct Building {
     pub repair_total_sec: f32,
     pub repair_hp_left: u32,
     pub repair_hp_accum: f32,
+    pub last_fire_target_owner: PlayerId,
+    pub last_fire_elapsed: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -238,6 +240,8 @@ pub struct Unit {
     pub target_idx: usize,
     pub target_is_building: bool,
     pub is_reinforce: bool,
+    pub last_attack_target_owner: PlayerId,
+    pub last_attack_elapsed: f32,
 }
 
 #[derive(Debug, Clone)]

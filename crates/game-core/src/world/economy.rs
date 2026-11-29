@@ -581,6 +581,8 @@ impl World {
                                 target_idx: 0,
                                 target_is_building: false,
                                 is_reinforce: spawn_squad > 0,
+                                last_attack_target_owner: 0,
+                                last_attack_elapsed: -100.0,
                             });
                             *player_supply.entry(b.owner_id).or_insert(0) += u_sup;
                             p.energy -= u_cost;
