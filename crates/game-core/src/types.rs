@@ -156,6 +156,7 @@ pub struct PlayerState {
     pub pending_teleport: Option<PendingTeleport>,
     pub spawn_counter: u32,
     pub last_damaged_sec: f32,
+    pub last_attacker_id: PlayerId,
     pub bot_archetype: u8,
     pub hq_upgrade_shield: bool,
     pub bot_known_intel: HashMap<PlayerId, BotKnownTarget>,

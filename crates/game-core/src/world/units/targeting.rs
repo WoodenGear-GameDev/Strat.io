@@ -40,12 +40,54 @@ impl World {
             None
         };
 
-        // Hives target enemy Generators (kind == 1) ONLY for the specific locked_owner of their active order
-        // (once all generators are destroyed and the order is cleared, Hives completely forget about the player
-        // until they violate > 3 generators again) and strictly respect physical LoS.
+        // Hives target enemy Generators (kind == 1) strictly inside Ring 1 ONLY for locked_owner of their active order.
+        // Idle Hive garrison (locked_owner == 0) defends inside Ring 1 against invading enemy drones only.
         if owner_is_hive {
             let locked_owner = raw_order.map(|ro| ro.target_owner_id).unwrap_or(0);
             if locked_owner == 0 {
+                if let Some(&(bcx, bcy, br)) = ctx.base_patrol_circles.get(&u.owner_id) {
+                    let pz = PatrolZone {
+                        cx: bcx,
+                        cy: bcy,
+                        inner_r: br + 120.0,
+                        def_r: br + 385.0,
+                    };
+                    let mut best_u_edge = ctx.aggro_r;
+                    let mut def_unit: Option<(EntityId, usize, f32, f32)> = None;
+                    ctx.grid
+                        .for_each_in_radius(u.x, u.y, ctx.aggro_r, |other_i, ox, oy, d2| {
+                            if other_i == i || ox * ox + oy * oy >= ctx.ring1_r2 {
+                                return;
+                            }
+                            let (other_id, other_owner, _, _, other_hp, _, other_r) =
+                                ctx.unit_snapshot[other_i];
+                            if other_owner == 0 || other_owner == u.owner_id || other_hp == 0 {
+                                return;
+                            }
+                            if !ctx.is_patrol_unit_threat(other_i, u.owner_id, ox, oy, pz) {
+                                return;
+                            }
+                            let max_d = best_u_edge + other_r + 0.01;
+                            if d2 > max_d * max_d {
+                                return;
+                            }
+                            let edge_d = (d2.sqrt() - other_r).max(0.0);
+                            if edge_d <= best_u_edge {
+                                best_u_edge = edge_d;
+                                def_unit = Some((other_id, other_i, ox, oy));
+                            }
+                        });
+                    if let Some((uid, idx, _, _)) = def_unit {
+                        u.target_id = uid;
+                        u.target_idx = idx;
+                        u.target_is_building = false;
+                        return UnitTarget {
+                            unit: def_unit,
+                            building: None,
+                            hold_course: false,
+                        };
+                    }
+                }
                 u.target_id = 0;
                 return UnitTarget {
                     unit: None,
@@ -55,7 +97,7 @@ impl World {
             }
             let mut chosen_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
                 None;
-            // Priority 1: explicit focused generator if still alive (and belongs to locked_owner)
+            // Priority 1: explicit focused generator if still alive (and belongs to locked_owner inside Ring 1)
             if let Some(ro) = raw_order {
                 if ro.focus_building_id != 0 {
                     if let Some((bi, (fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind))) = ctx
@@ -68,13 +110,14 @@ impl World {
                                 && b.5 > 0
                                 && b.1 == locked_owner
                                 && b.6 == 1
+                                && (b.2 * b.2 + b.3 * b.3) < ctx.ring1_r2
                         })
                     {
                         chosen_gen = Some((fb_id, bi, f_owner, fx, fy, f_br, f_kind));
                     }
                 }
             }
-            // Priority 2: nearest enemy generator of `locked_owner` within aggro range
+            // Priority 2: nearest enemy generator of `locked_owner` within aggro range inside Ring 1
             if chosen_gen.is_none() {
                 let mut best_edge = ctx.aggro_r;
                 ctx.b_grid
@@ -83,7 +126,11 @@ impl World {
                         else {
                             return;
                         };
-                        if b_owner != locked_owner || bhp == 0 || bkind != 1 {
+                        if b_owner != locked_owner
+                            || bhp == 0
+                            || bkind != 1
+                            || (bx * bx + by * by) >= ctx.ring1_r2
+                        {
                             return;
                         }
                         let edge_d = (d2.sqrt() - br).max(0.0);
@@ -112,14 +159,16 @@ impl World {
                 } else {
                     (bid, bi, b_owner, bx, by, br, bkind)
                 };
-                u.target_id = resolved.0;
-                u.target_idx = resolved.1;
-                u.target_is_building = true;
-                return UnitTarget {
-                    unit: None,
-                    building: Some(resolved),
-                    hold_course: false,
-                };
+                if (resolved.3 * resolved.3 + resolved.4 * resolved.4) < ctx.ring1_r2 {
+                    u.target_id = resolved.0;
+                    u.target_idx = resolved.1;
+                    u.target_is_building = true;
+                    return UnitTarget {
+                        unit: None,
+                        building: Some(resolved),
+                        hold_course: false,
+                    };
+                }
             }
             u.target_id = 0;
             return UnitTarget {

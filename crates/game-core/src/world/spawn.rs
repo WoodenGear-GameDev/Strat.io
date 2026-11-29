@@ -121,6 +121,7 @@ impl World {
             pending_teleport: None,
             spawn_counter: 0,
             last_damaged_sec: -100.0,
+            last_attacker_id: 0,
             bot_archetype,
             hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),

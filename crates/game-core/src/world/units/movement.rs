@@ -568,11 +568,11 @@ impl World {
 
         let mut garrison_alert: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
         let mut hostile_turret_senders: HashSet<(PlayerId, PlayerId)> = HashSet::new();
+        let ring1_r2 = ring1_r * ring1_r;
         for (&def_pid, &(pcx, pcy, p_base_r)) in &base_patrol_circles {
-            if self.players.get(&def_pid).is_some_and(|p| p.is_hive) {
-                continue;
-            }
-            let inner_r2 = (p_base_r + PATROL_CLOSE_MARGIN).powi(2);
+            let def_is_hive = self.players.get(&def_pid).is_some_and(|p| p.is_hive);
+            let close_margin = if def_is_hive { 120.0 } else { PATROL_CLOSE_MARGIN };
+            let inner_r2 = (p_base_r + close_margin).powi(2);
             let def_r = p_base_r + PATROL_DEFENSE_MARGIN;
             let def_r2 = def_r * def_r;
 
@@ -584,7 +584,11 @@ impl World {
                 if other_hp == 0 || other_owner == def_pid {
                     return;
                 }
-                if other_owner != 0
+                if def_is_hive && (other_owner == 0 || ox * ox + oy * oy >= ring1_r2) {
+                    return;
+                }
+                if !def_is_hive
+                    && other_owner != 0
                     && self
                         .players
                         .get(&other_owner)
@@ -609,6 +613,10 @@ impl World {
                         .or_insert((ox, oy, d2));
                 }
             });
+
+            if def_is_hive {
+                continue;
+            }
 
             self.building_grid
                 .for_each_in_radius(pcx, pcy, def_r + 40.0, |bi, bx, by, _| {
@@ -653,6 +661,7 @@ impl World {
         {
             let ctx = UnitStepCtx {
                 aggro_r,
+                ring1_r2,
                 players: &self.players,
                 grid: &self.unit_grid,
                 b_grid: &self.building_grid,
@@ -1166,7 +1175,11 @@ impl World {
                     }
                 }
 
-                let max_r = (map_r - my_r).max(0.0);
+                let max_r = if owner_is_hive {
+                    (ring1_r - my_r - 4.0).max(0.0)
+                } else {
+                    (map_r - my_r).max(0.0)
+                };
                 let d2 = u.x * u.x + u.y * u.y;
                 if d2 > max_r * max_r {
                     let d = d2.sqrt();

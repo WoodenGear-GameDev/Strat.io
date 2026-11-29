@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::spatial::raycast_first_enemy_building;
 use crate::telemetry::DST_BUILDING_OFFSET;
@@ -34,7 +34,7 @@ impl World {
             HashMap::new()
         };
 
-        let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
+        let mut damaged_owners: HashMap<PlayerId, PlayerId> = HashMap::new();
         let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
         let mut metric_dmg: Vec<(PlayerId, u8, u16)> = Vec::new();
         let record_metrics = self.metrics_enabled;
@@ -130,7 +130,7 @@ impl World {
                                         metric_dmg.push((p.owner_id, p.src_tag, dealt));
                                     }
                                     if u.owner_id != 0 {
-                                        damaged_owners.insert(u.owner_id);
+                                        damaged_owners.insert(u.owner_id, p.owner_id);
                                     }
                                     if let Some(tl) = tlog.as_mut() {
                                         let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
@@ -191,7 +191,7 @@ impl World {
                                             .entry(p.owner_id)
                                             .or_insert(0) += u32::from(dealt);
                                     } else if b.owner_id != 0 {
-                                        damaged_owners.insert(b.owner_id);
+                                        damaged_owners.insert(b.owner_id, p.owner_id);
                                         if b.kind == 0 && dealt > 0 {
                                             let is_turret = (20..=22).contains(&p.src_tag);
                                             hq_dmg_by_owner.push((
@@ -255,7 +255,7 @@ impl World {
                                 metric_dmg.push((p.owner_id, p.src_tag, dealt));
                             }
                             if u.owner_id != 0 {
-                                damaged_owners.insert(u.owner_id);
+                                damaged_owners.insert(u.owner_id, p.owner_id);
                             }
                             if let Some(tl) = tlog.as_mut() {
                                 let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
@@ -301,9 +301,12 @@ impl World {
                 }
             }
         }
-        for pid in damaged_owners {
+        for (pid, attacker) in damaged_owners {
             if let Some(pl) = self.players.get_mut(&pid) {
                 pl.last_damaged_sec = pl.survival_sec;
+                if attacker != 0 && attacker != pid {
+                    pl.last_attacker_id = attacker;
+                }
             }
         }
         self.telemetry = tlog;

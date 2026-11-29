@@ -45,6 +45,7 @@ pub(super) struct PatrolZone {
 
 pub(super) struct UnitStepCtx<'a> {
     pub aggro_r: f32,
+    pub ring1_r2: f32,
     pub players: &'a HashMap<PlayerId, PlayerState>,
     pub grid: &'a SpatialGrid,
     pub b_grid: &'a SpatialGrid,

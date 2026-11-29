@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use rand::Rng;
 
 use crate::telemetry::SRC_UNKNOWN;
-use crate::types::{EssenceOrb, PlayerId, Unit};
+use crate::types::{EntityId, EssenceOrb, PlayerId, Unit};
 
 use super::World;
 
@@ -483,7 +483,7 @@ impl World {
             let units = &self.units;
             let rng = &mut self.rng;
 
-            let mut player_supply_opt: Option<HashMap<PlayerId, u16>> = None;
+            let mut factory_supply_opt: Option<HashMap<EntityId, u16>> = None;
 
             for b in buildings.iter_mut() {
                 if b.kind != 3 || (b.meta & 0x01) != 0 {
@@ -492,7 +492,7 @@ impl World {
                 let Some(lvl) = barrack_cfg.levels.get((b.level as usize).saturating_sub(1)) else {
                     continue;
                 };
-                if lvl.spawn_interval_sec <= 0.0 {
+                if lvl.spawn_interval_sec <= 0.0 || lvl.unit_cap_bonus == 0 {
                     continue;
                 }
 
@@ -501,10 +501,10 @@ impl World {
                     continue;
                 }
 
-                let player_supply = player_supply_opt.get_or_insert_with(|| {
-                    let mut ps: HashMap<PlayerId, u16> = HashMap::new();
+                let factory_supply = factory_supply_opt.get_or_insert_with(|| {
+                    let mut fs: HashMap<EntityId, u16> = HashMap::new();
                     for u in units.iter() {
-                        if u.owner_id != 0 && u.hp > 0 {
+                        if u.owner_id != 0 && u.hp > 0 && u.home_id != 0 {
                             let sup = match u.kind {
                                 0 => raider.supply_cost,
                                 1 => archer.supply_cost,
@@ -514,10 +514,10 @@ impl World {
                                     .map(|c| c.supply_cost.max(1))
                                     .unwrap_or(1),
                             };
-                            *ps.entry(u.owner_id).or_insert(0) += sup;
+                            *fs.entry(u.home_id).or_insert(0) += sup;
                         }
                     }
-                    ps
+                    fs
                 });
 
                 let requested_type = (b.meta >> 2) & 0x07;
@@ -545,10 +545,10 @@ impl World {
                     ),
                 };
 
-                let cur_global = player_supply.get(&b.owner_id).copied().unwrap_or(0);
+                let cur_factory_supply = factory_supply.get(&b.id).copied().unwrap_or(0);
 
                 if let Some(p) = players.get_mut(&b.owner_id) {
-                    if cur_global + u_sup <= p.unit_cap && p.energy >= u_cost {
+                    if cur_factory_supply + u_sup <= lvl.unit_cap_bonus && p.energy >= u_cost {
                         if let Some(zone) = zones.get(&b.owner_id) {
                             let angle = rng.gen_range(0.0..TAU);
                             let offset = barrack_cfg.radius + 14.0;
@@ -584,7 +584,7 @@ impl World {
                                 last_attack_target_owner: 0,
                                 last_attack_elapsed: -100.0,
                             });
-                            *player_supply.entry(b.owner_id).or_insert(0) += u_sup;
+                            *factory_supply.entry(b.id).or_insert(0) += u_sup;
                             p.energy -= u_cost;
                             b.cooldown_left = lvl.spawn_interval_sec * cd_mult;
                             continue;

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::telemetry::DST_BUILDING_OFFSET;
 use crate::types::{PlayerId, Projectile, Unit};
@@ -288,7 +288,7 @@ impl World {
             HashMap::new()
         };
 
-        let mut damaged_owners: HashSet<PlayerId> = HashSet::new();
+        let mut damaged_owners: HashMap<PlayerId, PlayerId> = HashMap::new();
         let mut hq_dmg_by_owner: Vec<(PlayerId, u32, bool)> = Vec::new();
         let mut metric_dmg: Vec<(PlayerId, u8, u16)> = Vec::new();
         let record_metrics = self.metrics_enabled;
@@ -307,7 +307,7 @@ impl World {
                         metric_dmg.push((attacker, src_kind, dealt));
                     }
                     if target.owner_id != 0 {
-                        damaged_owners.insert(target.owner_id);
+                        damaged_owners.insert(target.owner_id, attacker);
                     }
                     if let Some(tl) = tlog.as_mut() {
                         let sr = owner_rings.get(&attacker).copied().unwrap_or(0);
@@ -336,7 +336,7 @@ impl World {
                             .entry(attacker)
                             .or_insert(0) += u32::from(dealt);
                     } else if target.owner_id != 0 {
-                        damaged_owners.insert(target.owner_id);
+                        damaged_owners.insert(target.owner_id, attacker);
                         if target.kind == 0 && dealt > 0 {
                             hq_dmg_by_owner.push((target.owner_id, u32::from(dealt), false));
                         }
@@ -375,9 +375,12 @@ impl World {
                 }
             }
         }
-        for pid in damaged_owners {
+        for (pid, attacker) in damaged_owners {
             if let Some(pl) = self.players.get_mut(&pid) {
                 pl.last_damaged_sec = pl.survival_sec;
+                if attacker != 0 && attacker != pid {
+                    pl.last_attacker_id = attacker;
+                }
             }
         }
         self.telemetry = tlog;

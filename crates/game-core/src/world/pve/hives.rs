@@ -101,7 +101,7 @@ impl World {
             if target_owner == 0 {
                 continue;
             }
-            let Some(victim) = self.players.get(&target_owner) else {
+            let Some(_victim) = self.players.get(&target_owner) else {
                 to_cancel.push(sq);
                 continue;
             };
@@ -113,16 +113,15 @@ impl World {
                 .buildings
                 .iter()
                 .filter(|b| b.owner_id == target_owner && b.kind == 1 && b.hp > 0)
-                .map(|b| (b.id, vz.x + b.rel_x, vz.y + b.rel_y))
+                .filter_map(|b| {
+                    let gx = vz.x + b.rel_x;
+                    let gy = vz.y + b.rel_y;
+                    ((gx * gx + gy * gy) < ring1_r2).then_some((b.id, gx, gy))
+                })
                 .collect();
 
-            // Already-dispatched squad finishes ALL remaining generators of `target_owner`
-            // until either no generators remain, the squad dies, or a Lv2+ target leaves Ring 1.
-            let still_valid = if victim.hq_level == 1 {
-                !live_gens.is_empty()
-            } else {
-                !live_gens.is_empty() && (vz.x * vz.x + vz.y * vz.y) < ring1_r2
-            };
+            // Never let Hive squads cross Ring 1 into Ring 2+: cancel immediately if victim's base left Ring 1.
+            let still_valid = (vz.x * vz.x + vz.y * vz.y) < ring1_r2 && !live_gens.is_empty();
             if !still_valid {
                 to_cancel.push(sq);
                 continue;
@@ -166,6 +165,7 @@ impl World {
     }
 
     fn has_greedy_lv1_player(&self, gen_limit: usize) -> bool {
+        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
         let mut gen_counts: HashMap<PlayerId, usize> = HashMap::new();
         for b in &self.buildings {
             if b.kind == 1 && b.hp > 0 && b.owner_id != 0 {
@@ -173,6 +173,10 @@ impl World {
                     .players
                     .get(&b.owner_id)
                     .is_some_and(|p| !p.is_hive && p.hq_level == 1)
+                    && self
+                        .zones
+                        .get(&b.owner_id)
+                        .is_some_and(|z| (z.x * z.x + z.y * z.y) < ring1_r2)
                 {
                     let c = gen_counts.entry(b.owner_id).or_insert(0);
                     *c += 1;
@@ -282,6 +286,7 @@ impl World {
             pending_teleport: None,
             spawn_counter: 0,
             last_damaged_sec: -100.0,
+            last_attacker_id: 0,
             bot_archetype: 0,
             hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),
@@ -579,6 +584,7 @@ impl World {
             return false;
         }
 
+        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
         let mut gen_counts: HashMap<PlayerId, (usize, Option<(u32, f32, f32)>)> = HashMap::new();
         for b in &self.buildings {
             if b.kind != 1 || b.hp == 0 || b.owner_id == 0 {
@@ -594,10 +600,15 @@ impl World {
             let Some(z) = self.zones.get(&b.owner_id) else {
                 continue;
             };
+            if (z.x * z.x + z.y * z.y) >= ring1_r2 {
+                continue;
+            }
             let entry = gen_counts.entry(b.owner_id).or_insert((0, None));
             entry.0 += 1;
-            if entry.1.is_none() {
-                entry.1 = Some((b.id, z.x + b.rel_x, z.y + b.rel_y));
+            let gx = z.x + b.rel_x;
+            let gy = z.y + b.rel_y;
+            if entry.1.is_none() && (gx * gx + gy * gy) < ring1_r2 {
+                entry.1 = Some((b.id, gx, gy));
             }
         }
 
@@ -668,21 +679,24 @@ impl World {
         let normal_r = self.config.pve.hive_aggro_range;
         let normal_r2 = normal_r * normal_r;
         let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
-        let under_attack = self
-            .players
-            .get(&pid)
-            .is_some_and(|p| (p.survival_sec - p.last_damaged_sec) < 8.0);
+        let active_attacker = self.players.get(&pid).and_then(|p| {
+            if p.last_attacker_id != 0 && (p.survival_sec - p.last_damaged_sec) < 8.0 {
+                Some(p.last_attacker_id)
+            } else {
+                None
+            }
+        });
 
         let (garrison, active_squads) = self.hive_squad_counts(pid);
         if garrison < 2 || active_squads >= 4 {
             return;
         }
 
-        // Hives ONLY attack enemy Generators (kind == 1) for:
+        // Hives ONLY attack enemy Generators (kind == 1) strictly inside Ring 1 for:
         // 1) Lv1 players with > gen_limit generators (handled above in hive_punish_greedy_lv1)
         // 2) Lv2+ Ring 1 intruders
-        // 3) Players actively raiding this Hive (live enemy units within normal_r of the Hive itself).
-        // Never re-aggro on a peaceful Lv1 player just because their base turrets defended against a punitive wave!
+        // 3) The confirmed active attacker raiding this Hive whose base is in Ring 1.
+        // Never re-aggro on an innocent bystander nearby or fly across Ring 1 into Ring 2.
         let mut best_target: Option<(u32, f32, f32, f32)> = None;
         for b in &self.buildings {
             if b.kind != 1 || b.hp == 0 || b.owner_id == 0 || b.owner_id == pid {
@@ -697,14 +711,19 @@ impl World {
             let Some(oz) = self.zones.get(&b.owner_id) else {
                 continue;
             };
+            if (oz.x * oz.x + oz.y * oz.y) >= ring1_r2 {
+                continue;
+            }
             let gx = oz.x + b.rel_x;
             let gy = oz.y + b.rel_y;
+            if (gx * gx + gy * gy) >= ring1_r2 {
+                continue;
+            }
             let dx = gx - hz.x;
             let dy = gy - hz.y;
             let d2 = dx * dx + dy * dy;
-            let is_ring1_intruder = op.hq_level >= 2 && (oz.x * oz.x + oz.y * oz.y) < ring1_r2;
-            let is_raiding_hive = under_attack
-                && d2 <= normal_r2
+            let is_ring1_intruder = op.hq_level >= 2;
+            let is_raiding_hive = active_attacker == Some(b.owner_id)
                 && self.units.iter().any(|u| {
                     u.owner_id == b.owner_id
                         && u.hp > 0
