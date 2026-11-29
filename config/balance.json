@@ -16,7 +16,7 @@
     "teleport_module_cost": 25.0,
     "teleport_dist_factor": 0.15,
     "teleport_ring_penalty": 0.25,
-    "teleport_charge_sec": 2.1,
+    "teleport_charge_sec": 1.05,
     "max_base_speed": 125.0,
     "turret_building_dmg_mult": 1.30,
     "raider_fortified_dmg_mult": 0.55,

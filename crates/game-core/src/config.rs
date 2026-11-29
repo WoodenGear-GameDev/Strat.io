@@ -246,7 +246,7 @@ fn default_tp_ring() -> f32 {
     0.25
 }
 fn default_tp_charge_sec() -> f32 {
-    2.1
+    1.05
 }
 fn default_max_base_speed() -> f32 {
     125.0
