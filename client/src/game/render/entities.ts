@@ -1,6 +1,5 @@
 import { getBuildingConfigByKind, getBuildingRadius } from "../balance.ts";
 import {
-  HEX_SIZE,
   findLocalRhombusVerts,
   isLargeBuilding,
   type ClientGameState,
@@ -156,13 +155,19 @@ export function drawBuildings(
 
     // Layer 1: Base hull background (синий фон)
     const baseFill =
-      b.kind === 5
+      b.kind === 0
         ? isOwn
-          ? "#3f8ca8"
+          ? "#2fa39a"
           : isHive
-            ? "#22784a"
-            : "#d4556b"
-        : b.kind === 6
+            ? "#1e8f55"
+            : "#df4d6a"
+        : b.kind === 5
+          ? isOwn
+            ? "#3f8ca8"
+            : isHive
+              ? "#22784a"
+              : "#d4556b"
+          : b.kind === 6
           ? isOwn
             ? "#4f6d9a"
             : isHive
@@ -177,19 +182,6 @@ export function drawBuildings(
     ctx.fillStyle = baseFill;
     ctx.strokeStyle = "#0e1013";
     ctx.lineWidth = 2;
-
-    if (b.kind === 0 && isOwn && state.canUpgradeHq()) {
-      const pulse = 0.55 + 0.45 * Math.sin(now * 0.008);
-      drawHexPolygon(
-        ctx,
-        x,
-        y,
-        HEX_SIZE + 3.5 + pulse * 2.5,
-        undefined,
-        `rgba(255, 209, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`,
-        2.6,
-      );
-    }
 
     if (b.kind === 1) {
       if (rhVerts) {
@@ -234,10 +226,18 @@ export function drawBuildings(
     ctx.strokeStyle = "#0e1013";
     ctx.lineWidth = 2;
     switch (b.kind) {
-      case 0: // Ядро
-        ctx.fillStyle = isOwn ? "#a8c7fa" : isHive ? "#86efac" : "#f2b8b5";
+      case 0: {
+        // Ядро — центр в цвете света движков с пульсацией цветом (форма шестиугольника фиксирована)
+        const pulse = 0.5 + 0.5 * Math.sin(now * 0.006);
+        const lerp = (a: number, c: number) => Math.round(a + (c - a) * pulse);
+        ctx.fillStyle = isOwn
+          ? `rgb(${lerp(62, 154)}, ${lerp(158, 226)}, ${lerp(212, 255)})`
+          : isHive
+            ? `rgb(${lerp(60, 162)}, ${lerp(176, 248)}, ${lerp(108, 194)})`
+            : `rgb(${lerp(204, 255)}, ${lerp(102, 186)}, ${lerp(118, 196)})`;
         drawPolygon(ctx, x, y, 10, 6);
         break;
+      }
       case 1: // Генератор
         ctx.save();
         ctx.translate(x, y);

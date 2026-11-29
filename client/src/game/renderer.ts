@@ -157,7 +157,7 @@ export class CanvasRenderer {
     drawProjectiles(ctx, state, alpha, visionCircles);
     drawHpBars(ctx, state, zonePositions, alpha, visionCircles);
     drawEffects(ctx, state);
-    drawBuildingHighlights(ctx, state, zonePositions);
+    drawBuildingHighlights(ctx, state, zonePositions, now);
 
     ctx.restore();
 

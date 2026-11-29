@@ -528,10 +528,28 @@ export function drawBuildingHighlights(
   ctx: CanvasRenderingContext2D,
   state: ClientGameState,
   zonePositions: Map<number, ZonePosition>,
+  now: number,
 ): void {
   if (state.playerId === null) return;
   const ownZone = zonePositions.get(state.playerId);
   if (!ownZone) return;
+
+  // HQ upgrade-ready pulsing golden hex rendered above all neighboring buildings
+  if (state.canUpgradeHq()) {
+    const hq = state.getHqBuilding();
+    if (hq && hq.hp > 0) {
+      const pulse = 0.55 + 0.45 * Math.sin(now * 0.008);
+      drawHexPolygon(
+        ctx,
+        ownZone.x + hq.relX,
+        ownZone.y + hq.relY,
+        HEX_SIZE + 1.5 + pulse * 2.5,
+        undefined,
+        `rgba(255, 209, 102, ${(0.55 + 0.4 * pulse).toFixed(2)})`,
+        2.8,
+      );
+    }
+  }
 
   const drawShapeOutline = (
     b: { kind: number; relX: number; relY: number },
