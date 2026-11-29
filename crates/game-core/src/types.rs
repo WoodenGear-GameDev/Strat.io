@@ -24,10 +24,22 @@ pub struct PendingAttractor {
     pub x: f32,
     pub y: f32,
     pub ring: u8,
-    pub max_hp: u16,
+    pub max_hp: u32,
     pub radius: f32,
     pub remaining_sec: f32,
     pub total_sec: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EssenceOrb {
+    pub id: EntityId,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub amount: f32,
+    pub age: f32,
+    pub ttl: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -35,8 +47,8 @@ pub struct BotKnownTarget {
     pub x: f32,
     pub y: f32,
     pub hq_lvl: u8,
-    pub hq_hp: u16,
-    pub hq_max_hp: u16,
+    pub hq_hp: u32,
+    pub hq_max_hp: u32,
     pub gens: u16,
     pub turrets: u16,
     pub turret_power: f32,
@@ -132,8 +144,8 @@ pub struct Building {
     pub meta: u8,
     pub rel_x: f32,
     pub rel_y: f32,
-    pub hp: u16,
-    pub max_hp: u16,
+    pub hp: u32,
+    pub max_hp: u32,
     pub angle: u8,
     pub cooldown_left: f32,
     pub invested_cost: f32,
@@ -143,7 +155,7 @@ pub struct Building {
     pub ruin_left: f32,
     pub repair_left_sec: f32,
     pub repair_total_sec: f32,
-    pub repair_hp_left: u16,
+    pub repair_hp_left: u32,
     pub repair_hp_accum: f32,
 }
 

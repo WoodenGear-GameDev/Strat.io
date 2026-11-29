@@ -15,7 +15,7 @@ pub(in super::super) fn raycast_first_enemy_building(
     shooter_owner: PlayerId,
     extra_pad: f32,
     b_grid: &SpatialGrid,
-    building_snap: &[Option<(EntityId, PlayerId, f32, f32, f32, u16, u8)>],
+    building_snap: &[Option<(EntityId, PlayerId, f32, f32, f32, u32, u8)>],
     players: &HashMap<PlayerId, PlayerState>,
 ) -> Option<(EntityId, usize, f32, f32, f32, u8)> {
     let dx = x1 - x0;

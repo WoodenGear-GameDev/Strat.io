@@ -15,8 +15,8 @@ pub(super) struct OwnBuildingInfo {
     pub meta: u8,
     pub rel_x: f32,
     pub rel_y: f32,
-    pub hp: u16,
-    pub max_hp: u16,
+    pub hp: u32,
+    pub max_hp: u32,
     pub repairing: bool,
 }
 
@@ -35,8 +35,8 @@ pub(super) struct VisibleAttractor {
     pub id: EntityId,
     pub x: f32,
     pub y: f32,
-    pub hp: u16,
-    pub max_hp: u16,
+    pub hp: u32,
+    pub max_hp: u32,
     pub telegraph_left_sec: f32,
 }
 
@@ -50,8 +50,8 @@ pub(super) struct BotView {
     pub unit_cap: u16,
     pub hq_id: EntityId,
     pub hq_lvl: u8,
-    pub hq_hp: u16,
-    pub hq_max_hp: u16,
+    pub hq_hp: u32,
+    pub hq_max_hp: u32,
     pub survival_sec: f32,
     pub in_combat: bool,
     pub pending_teleport: bool,
@@ -83,9 +83,10 @@ pub(super) struct BotView {
     pub enemy_threat_power: f32,
     pub visible_zones: Vec<(PlayerId, f32, f32, f32, bool, bool)>, // (pid, x, y, r, is_hive, is_protected)
     /// (building_id, owner_id, kind, wx, wy, hp)
-    pub visible_enemy_buildings: Vec<(EntityId, PlayerId, u8, f32, f32, u16)>,
+    pub visible_enemy_buildings: Vec<(EntityId, PlayerId, u8, f32, f32, u32)>,
     pub visible_enemy_units: Vec<VisibleEnemyUnit>,
     pub attractors: Vec<VisibleAttractor>,
+    pub visible_essence: Vec<(f32, f32, f32)>, // (x, y, amount)
     pub red_fog: Vec<(f32, f32, f32)>, // (x, y, power)
     pub top3_positions: Vec<(PlayerId, f32, f32)>,
 }
@@ -310,7 +311,7 @@ impl World {
         let mut attractors = Vec::new();
         let mut visible_enemy_buildings = Vec::new();
         // (hq_lvl, hq_hp, hq_max, gens, turrets, turret_pwr)
-        let mut vis_b_stats: HashMap<PlayerId, (u8, u16, u16, u16, u16, f32)> = HashMap::new();
+        let mut vis_b_stats: HashMap<PlayerId, (u8, u32, u32, u16, u16, f32)> = HashMap::new();
         for b in &self.buildings {
             if b.hp == 0 {
                 continue;
@@ -507,6 +508,19 @@ impl World {
             .map(|h| (h.x, h.y, h.power))
             .collect();
 
+        let mut visible_essence: Vec<(f32, f32, f32)> = Vec::new();
+        for o in &self.essence_orbs {
+            let in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
+                let dx = o.x - cx;
+                let dy = o.y - cy;
+                let lim = cr + 16.0;
+                dx * dx + dy * dy <= lim * lim
+            });
+            if in_vis {
+                visible_essence.push((o.x, o.y, o.amount));
+            }
+        }
+
         Some(BotView {
             own_zone,
             energy: player.energy,
@@ -546,6 +560,7 @@ impl World {
             visible_enemy_buildings,
             visible_enemy_units,
             attractors,
+            visible_essence,
             red_fog,
             top3_positions,
         })

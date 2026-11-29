@@ -174,7 +174,7 @@ impl World {
             if in_fight && b.kind != 0 && b.kind != 5 {
                 continue;
             }
-            let ratio = f32::from(b.hp) / f32::from(b.max_hp.max(1));
+            let ratio = (b.hp as f32) / (b.max_hp.max(1) as f32);
             let thr = if in_fight { 0.65 } else { 0.72 };
             if ratio > thr {
                 continue;
@@ -200,7 +200,7 @@ impl World {
         budget: &EnergyBudget,
         memory: &HashMap<PlayerId, BotKnownTarget>,
     ) -> Option<(f32, f32, f32)> {
-        let hq_ratio = f32::from(view.hq_hp) / f32::from(view.hq_max_hp.max(1));
+        let hq_ratio = (view.hq_hp as f32) / (view.hq_max_hp.max(1) as f32);
         let own_def = (view.own_turret_power + view.defending_unit_power).max(1.5);
         // TempoHybrid / hybrid reaction to hostile TurretDropper base-drop: kite away instead of trading turrets
         let turret_drop_threat = profile.barrack_share >= 0.4
@@ -987,8 +987,12 @@ impl World {
             && view.attractors.iter().any(|a| {
                 Self::ring_for_radius_with(a.x.hypot(a.y), ring1_r, ring2_r) == view.hq_lvl
             });
+        let has_nearby_essence = view.visible_essence.iter().any(|&(ox, oy, amt)| {
+            amt >= 8.0 && (ox - view.own_zone.x).hypot(oy - view.own_zone.y) <= 680.0
+        });
         let garrison_ready = view.garrison_count >= wave_thr
-            || (has_own_ring_beacon && view.garrison_count >= 3);
+            || (has_own_ring_beacon && view.garrison_count >= 3)
+            || (has_nearby_essence && view.garrison_count >= 1);
         if !garrison_ready && view.live_squads.is_empty() {
             return None;
         }
@@ -1017,6 +1021,32 @@ impl World {
 
         let mut best_target: Option<(f32, f32, f32, u32)> = None; // (utility, tx, ty, focus_bid)
 
+        // 0. Scoop up visible dropped Essence orbs (especially Beacon / HQ / Hive loot piles!)
+        if !view.visible_essence.is_empty() {
+            for &(ox, oy, amt) in &view.visible_essence {
+                let mut dist_from_force = (ox - view.own_zone.x).hypot(oy - view.own_zone.y);
+                for &(_, _, sx, sy) in &view.live_squads {
+                    let sd = (ox - sx).hypot(oy - sy);
+                    if sd < dist_from_force {
+                        dist_from_force = sd;
+                    }
+                }
+                if dist_from_force > 750.0 {
+                    continue;
+                }
+                let surv = pressure_survival(ox.hypot(oy), 3.0);
+                if surv < 0.35 {
+                    continue;
+                }
+                // High priority for close/rich Essence orbs so squads vacuum loot right after kills
+                let val_boost = (amt / 25.0).clamp(0.45, 2.2);
+                let u = (1.15 * val_boost * surv) / (1.0 + dist_from_force / 220.0);
+                if best_target.is_none_or(|(bu, _, _, _)| u > bu) {
+                    best_target = Some((u, ox, oy, 0));
+                }
+            }
+        }
+
         // 1. Evaluate global Beacons (active + 20s telegraph) with honest Essence & pressure-field accounting
         if !profile.scout_barrack_only && view.own_combat_power >= 2.5 && profile.w_beacon > 0.1 {
             for a in &view.attractors {
@@ -1034,7 +1064,7 @@ impl World {
                 let hp_ratio = if is_telegraph {
                     1.0
                 } else {
-                    f32::from(a.hp) / f32::from(a.max_hp.max(1))
+                    (a.hp as f32) / (a.max_hp.max(1) as f32)
                 };
                 let phase_mult = if is_telegraph {
                     1.18
@@ -1084,14 +1114,14 @@ impl World {
             {
                 continue;
             }
-            let def = kt.turret_power + kt.defending_unit_power * 1.1 + (f32::from(kt.hq_hp) / 700.0).max(0.75);
+            let def = kt.turret_power + kt.defending_unit_power * 1.1 + ((kt.hq_hp as f32) / 700.0).max(0.75);
             let effective_power = view.own_combat_power * surv;
             let win_ratio = effective_power / def;
             if win_ratio < profile.min_win_ratio {
                 continue;
             }
             let d = (kt.x - view.own_zone.x).hypot(kt.y - view.own_zone.y);
-            let hp_ratio = f32::from(kt.hq_hp) / f32::from(kt.hq_max_hp.max(1));
+            let hp_ratio = (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32);
             let finish = if hp_ratio < 0.6 { 1.45 } else { 1.0 };
             let opp_bonus = if profile.prefer_opportunist && hp_ratio < 0.75 {
                 1.4

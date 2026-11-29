@@ -21,8 +21,8 @@ use crate::config::BalanceConfig;
 use crate::spatial::SpatialGrid;
 use crate::telemetry::TelemetryLogger;
 use crate::types::{
-    Building, CombatHeatSpot, EntityId, GameOverEvent, PendingAttractor, PlayerId, PlayerState,
-    Projectile, Unit, Zone,
+    Building, CombatHeatSpot, EntityId, EssenceOrb, GameOverEvent, PendingAttractor, PlayerId,
+    PlayerState, Projectile, Unit, Zone,
 };
 
 #[derive(Debug, Clone)]
@@ -32,10 +32,11 @@ pub(super) struct BaseGridCache {
     pub free_rhombuses: Vec<([TriCoord; 2], (f32, f32))>,
     pub base_center_rel: (f32, f32),
     pub base_radius: f32,
+    pub base_avg_radius_from_hq: f32,
 }
 
 pub(super) type UnitSnap = (EntityId, PlayerId, f32, f32, u16, u8, f32);
-pub(super) type BuildingSnap = Option<(EntityId, PlayerId, f32, f32, f32, u16, u8)>;
+pub(super) type BuildingSnap = Option<(EntityId, PlayerId, f32, f32, f32, u32, u8)>;
 
 pub struct World {
     pub config: BalanceConfig,
@@ -52,6 +53,7 @@ pub struct World {
     pub buildings: Vec<Building>,
     pub units: Vec<Unit>,
     pub projectiles: Vec<Projectile>,
+    pub essence_orbs: Vec<EssenceOrb>,
     pub telemetry: Option<TelemetryLogger>,
     pub(super) unit_grid: SpatialGrid,
     pub(super) building_grid: SpatialGrid,
@@ -108,6 +110,7 @@ impl World {
             buildings: Vec::new(),
             units: Vec::new(),
             projectiles: Vec::new(),
+            essence_orbs: Vec::new(),
             telemetry: None,
             unit_grid: SpatialGrid::new_for_world(map_r, 80.0),
             building_grid: SpatialGrid::new_for_world(map_r, 96.0),
@@ -231,7 +234,7 @@ impl World {
                 continue;
             }
             let step = dt.min(b.repair_left_sec);
-            let rate = f32::from(b.repair_hp_left) / b.repair_left_sec.max(0.001);
+            let rate = (b.repair_hp_left as f32) / b.repair_left_sec.max(0.001);
             b.repair_left_sec = (b.repair_left_sec - dt).max(0.0);
             if b.repair_left_sec <= 0.0 {
                 let add = b.repair_hp_left;
@@ -242,8 +245,8 @@ impl World {
             } else {
                 b.repair_hp_accum += rate * step;
                 if b.repair_hp_accum >= 1.0 {
-                    let add = (b.repair_hp_accum.floor() as u16).min(b.repair_hp_left);
-                    b.repair_hp_accum -= f32::from(add);
+                    let add = (b.repair_hp_accum.floor() as u32).min(b.repair_hp_left);
+                    b.repair_hp_accum -= add as f32;
                     b.hp = b.hp.saturating_add(add).min(b.max_hp);
                     b.repair_hp_left = b.repair_hp_left.saturating_sub(add);
                     if b.hp >= b.max_hp || b.repair_hp_left == 0 {
@@ -279,6 +282,7 @@ impl World {
         self.step_turrets(dt);
         self.step_projectiles(dt);
         self.step_units(dt);
+        self.step_essence_orbs(dt);
         self.step_teleport(dt);
         self.cluster_accum += dt;
         if self.cluster_accum >= 0.5 {
@@ -447,6 +451,7 @@ impl World {
         self.step_projectiles(dt);
         let t5 = Instant::now();
         self.step_units(dt);
+        self.step_essence_orbs(dt);
         self.step_teleport(dt);
         let t6 = Instant::now();
         self.cluster_accum += dt;
@@ -499,7 +504,7 @@ mod iter13_tests {
     use crate::config::BalanceConfig;
     use crate::protocol::ClientMessage;
     use crate::telemetry::{SRC_TURRET_3, SRC_UNKNOWN};
-    use crate::types::{Building, PendingAttractor, Unit};
+    use crate::types::{Building, EssenceOrb, PendingAttractor, Unit};
 
     fn test_world() -> World {
         let raw = include_str!("../../../../config/balance.json");
@@ -520,9 +525,10 @@ mod iter13_tests {
         w.zones.get_mut(&victim).unwrap().y = 0.0;
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
 
-        // 1. Drone kill in R3 by drone (0.10) vs turret (0.08): Titan cost=85 -> 10 vs 8
+        // 1. Drone kill in R3 by drone (0.10) vs turret (0.08): Titan cost=85 -> drops 10 vs 8 Essence
         for (src, expected) in [(0_u8, 10.0_f32), (SRC_TURRET_3, 8.0_f32)] {
             w.players.get_mut(&killer).unwrap().trophies = 0.0;
+            w.essence_orbs.clear();
             let uid = w.alloc_entity_id();
             w.units.push(Unit {
                 id: uid,
@@ -548,11 +554,14 @@ mod iter13_tests {
                 is_reinforce: false,
             });
             let _ = w.step_cleanup();
-            assert_eq!(w.players[&killer].trophies, expected);
+            assert_eq!(w.players[&killer].trophies, 0.0, "Essence must drop on ground, not direct");
+            let dropped: f32 = w.essence_orbs.iter().map(|o| o.amount).sum();
+            assert_eq!(dropped, expected);
         }
 
-        // 2. Factory Lv3 (invested_cost = 750) in R3 -> round(750 * 0.04 * 1.2) = 36
+        // 2. Factory Lv3 (invested_cost = 750) in R3 -> drops round(750 * 0.04 * 1.2) = 36
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
+        w.essence_orbs.clear();
         let fab_id = w.alloc_entity_id();
         let (rx, ry) = super::hex::hex_to_rel(1, 0);
         w.buildings.push(Building {
@@ -578,10 +587,12 @@ mod iter13_tests {
             repair_hp_accum: 0.0,
         });
         let _ = w.step_cleanup();
-        assert_eq!(w.players[&killer].trophies, 36.0);
+        assert_eq!(w.players[&killer].trophies, 0.0);
+        assert_eq!(w.essence_orbs.iter().map(|o| o.amount).sum::<f32>(), 36.0);
 
-        // 3. Engine Lv3 (410 E + 220 T) in R3 -> round((410*0.04 + 220*0.20)*1.2) = 72
+        // 3. Engine Lv3 (410 E + 220 T) in R3 -> drops round((410*0.04 + 220*0.20)*1.2) = 72
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
+        w.essence_orbs.clear();
         let eng_id = w.alloc_entity_id();
         let (rx2, ry2) = super::hex::hex_to_rel(-1, 0);
         w.buildings.push(Building {
@@ -607,10 +618,12 @@ mod iter13_tests {
             repair_hp_accum: 0.0,
         });
         let _ = w.step_cleanup();
-        assert_eq!(w.players[&killer].trophies, 72.0);
+        assert_eq!(w.players[&killer].trophies, 0.0);
+        assert_eq!(w.essence_orbs.iter().map(|o| o.amount).sum::<f32>(), 72.0);
 
-        // 4. BFS cascade detachment grants 50% reward (detached Factory Lv3 in R3 -> 18 instead of 36)
+        // 4. BFS cascade detachment drops 50% reward (detached Factory Lv3 in R3 -> 18 instead of 36)
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
+        w.essence_orbs.clear();
         w.players.get_mut(&victim).unwrap().hq_level = 3;
         let (n_rx, n_ry) = super::hex::hex_to_rel(2, 0);
         let node_id = w.alloc_entity_id();
@@ -663,10 +676,15 @@ mod iter13_tests {
         });
         let _ = w.step_cleanup();
         // Node had 0 invested -> 0; detached Factory Lv3 in R3 -> round(750 * 0.04 * 1.2 * 0.5) = 18
-        assert_eq!(w.players[&killer].trophies, 18.0);
+        assert_eq!(w.players[&killer].trophies, 0.0);
+        assert_eq!(w.essence_orbs.iter().map(|o| o.amount).sum::<f32>(), 18.0);
 
-        // 5. HQ Lv3 kill in R3 with victim_trophies = 200 -> round((350 + 200*0.25)*1.2) = 480
+        // 5. HQ Lv3 kill in R3 with victim_trophies = 200 -> drops round((350 + 200*0.25)*1.2) = 480
+        //    scattered across the base's average radius from HQ
+        let expected_hq_r = w.base_avg_radius_from_hq(victim);
+        assert!(expected_hq_r > 130.0 && expected_hq_r < 160.0, "Lv3 avg radius from HQ={expected_hq_r}");
         w.players.get_mut(&killer).unwrap().trophies = 0.0;
+        w.essence_orbs.clear();
         w.players.get_mut(&victim).unwrap().trophies = 200.0;
         let hq = w
             .buildings
@@ -677,7 +695,21 @@ mod iter13_tests {
         hq.last_hit_by = Some(killer);
         hq.last_hit_src = 0;
         let _ = w.step_cleanup();
-        assert_eq!(w.players[&killer].trophies, 480.0);
+        assert_eq!(w.players[&killer].trophies, 0.0);
+        assert_eq!(w.essence_orbs.iter().map(|o| o.amount).sum::<f32>(), 480.0);
+        assert!(w.essence_orbs.len() >= 20, "HQ loot should burst into many orbs");
+        for _ in 0..28 {
+            w.step_essence_orbs(0.05);
+        }
+        let max_hq_scatter = w
+            .essence_orbs
+            .iter()
+            .map(|o| (o.x - 3800.0).hypot(o.y))
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_hq_scatter >= expected_hq_r * 0.78 && max_hq_scatter <= expected_hq_r * 1.15,
+            "expected HQ scatter ~{expected_hq_r}, got {max_hq_scatter}"
+        );
     }
 
     #[test]
@@ -721,21 +753,24 @@ mod iter13_tests {
             w.config.pve.attractor_hp_by_ring[usize::from(ring - 1)]
         );
 
-        // Verify Ring 3 Beacon gives exact 500 Essence + 1200 Energy (no extra x1.2), 75% dmg / 25% last-hit
+        // Verify Ring 3 Beacon has 5x HP (100_000) & drops ALL 5x Essence (2500) onto the ground!
+        assert_eq!(w.config.pve.attractor_hp_by_ring, [27500, 55000, 100000]);
+        assert_eq!(w.config.pve.attractor_trophy_by_ring, [800.0, 1600.0, 2500.0]);
+        w.essence_orbs.clear();
         let r3_id = w.alloc_entity_id();
         w.materialize_attractor(PendingAttractor {
             id: r3_id,
             x: 3800.0,
             y: 0.0,
             ring: 3,
-            max_hp: 20000,
+            max_hp: 100_000,
             radius: 36.0,
             remaining_sec: 0.0,
             total_sec: 20.0,
         });
         w.attractor_damage.insert(
             r3_id,
-            [(p1, 16000_u32), (p2, 4000_u32)].into_iter().collect(),
+            [(p1, 80_000_u32), (p2, 20_000_u32)].into_iter().collect(),
         );
         {
             let b = w.buildings.iter_mut().find(|b| b.id == r3_id).unwrap();
@@ -743,10 +778,28 @@ mod iter13_tests {
             b.last_hit_by = Some(p2);
         }
         let _ = w.step_cleanup();
-        // P1 did 80% of eligible damage -> 0.75 * 0.80 * 500 = 300 Essence
-        // P2 did 20% + last-hit -> (0.75 * 0.20 + 0.25) * 500 = 200 Essence
-        assert_eq!(w.players[&p1].trophies, 300.0);
-        assert_eq!(w.players[&p2].trophies, 200.0);
+        // Score & Energy go to participants, while ALL 2500 Essence drops as Slither.io orbs
+        assert_eq!(w.players[&p1].trophies, 0.0);
+        assert_eq!(w.players[&p2].trophies, 0.0);
+        assert_eq!(w.players[&p1].score, 450); // round(0.75 * 0.80 * 750) = 450
+        assert_eq!(w.players[&p2].score, 301); // round(112.5) + round(187.5) = 113 + 188
+        let dropped_beacon_t: f32 = w.essence_orbs.iter().map(|o| o.amount).sum();
+        assert!((dropped_beacon_t - 2500.0).abs() < 0.01, "expected 2500 dropped, got {dropped_beacon_t}");
+        assert!(w.essence_orbs.len() >= 45, "5x Beacon should burst into a lush orb shower");
+        // Advance 1.4s so Beacon orbs settle and verify scatter spans up to ~9x Beacon radius (324px)
+        for _ in 0..28 {
+            w.step_essence_orbs(0.05);
+        }
+        let max_scatter = w
+            .essence_orbs
+            .iter()
+            .map(|o| (o.x - 3800.0).hypot(o.y))
+            .fold(0.0_f32, f32::max);
+        let expected_r = w.config.pve.attractor_radius * 9.0;
+        assert!(
+            max_scatter >= expected_r * 0.80 && max_scatter <= expected_r * 1.15,
+            "expected Beacon scatter radius ~{expected_r} (9x beacon), got max_scatter={max_scatter}"
+        );
 
         // Verify Raider damage modifiers: -45% vs Beacon (11), +15% vs Generator (23), 100% vs Engine (20)
         let raider_base = w.config.unit_fast_stats(0).damage;
@@ -948,9 +1001,9 @@ mod iter13_tests {
         let b_heavy = w.alloc_entity_id();
         let b_doomed = w.alloc_entity_id();
         for (id, rel_x, hp, max_hp) in [
-            (b_light, 40.0_f32, 300_u16, 400_u16),  // 25% lost -> 2.5s
-            (b_heavy, -40.0_f32, 100_u16, 400_u16), // 75% lost -> 7.5s
-            (b_doomed, 0.0_f32, 200_u16, 400_u16),  // 50% lost -> 5.0s
+            (b_light, 40.0_f32, 300_u32, 400_u32),  // 25% lost -> 2.5s
+            (b_heavy, -40.0_f32, 100_u32, 400_u32), // 75% lost -> 7.5s
+            (b_doomed, 0.0_f32, 200_u32, 400_u32),  // 50% lost -> 5.0s
         ] {
             w.buildings.push(Building {
                 id,
@@ -1186,5 +1239,142 @@ mod iter13_tests {
             dist_from_center >= final_r + 10.0,
             "garrison drone must orbit outside expanded base radius: d={dist_from_center}, base_r={final_r}"
         );
+    }
+
+    #[test]
+    fn essence_orbs_collected_by_drones_and_base_and_snapshot_encodes_u32_beacon_and_orbs() {
+        let mut w = test_world();
+        let p = w.add_player("Collector".into(), None, 0, 0);
+        w.players.get_mut(&p).unwrap().trophies = 0.0;
+        w.zones.get_mut(&p).unwrap().x = 0.0;
+        w.zones.get_mut(&p).unwrap().y = 0.0;
+        w.zones.get_mut(&p).unwrap().radius = 95.0;
+
+        // 1. Place a 100_000 HP Ring 3 Beacon + 1 visible orb + 1 fog-hidden orb -> verify binary snapshot
+        let bcn_id = w.alloc_entity_id();
+        w.materialize_attractor(PendingAttractor {
+            id: bcn_id,
+            x: 3600.0,
+            y: 0.0,
+            ring: 3,
+            max_hp: 100_000,
+            radius: 36.0,
+            remaining_sec: 0.0,
+            total_sec: 20.0,
+        });
+        let vis_orb_id = w.alloc_entity_id();
+        w.essence_orbs.push(EssenceOrb {
+            id: vis_orb_id,
+            x: 200.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            amount: 45.0,
+            age: 1.0,
+            ttl: 90.0,
+        });
+        let fog_orb_id = w.alloc_entity_id();
+        w.essence_orbs.push(EssenceOrb {
+            id: fog_orb_id,
+            x: 3500.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            amount: 99.0,
+            age: 1.0,
+            ttl: 90.0,
+        });
+
+        let meta = w.compute_snapshot_shared_meta();
+        let bytes = w.encode_snapshot_for_player(p, &meta).unwrap();
+        let mut pos = crate::protocol::SNAPSHOT_HEADER_BYTES;
+        let z_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + z_cnt * crate::protocol::SNAPSHOT_ZONE_BYTES;
+        let b_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + b_cnt * crate::protocol::SNAPSHOT_BUILDING_BYTES;
+        let u_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + u_cnt * crate::protocol::SNAPSHOT_UNIT_BYTES;
+        let p_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + p_cnt * crate::protocol::SNAPSHOT_PROJECTILE_BYTES;
+        let tp_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + tp_cnt * crate::protocol::SNAPSHOT_TELEPORT_BYTES;
+        let attr_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2;
+        assert_eq!(attr_cnt, 1);
+        let snap_hp = u32::from_le_bytes([bytes[pos + 12], bytes[pos + 13], bytes[pos + 14], bytes[pos + 15]]);
+        let snap_max_hp = u32::from_le_bytes([bytes[pos + 16], bytes[pos + 17], bytes[pos + 18], bytes[pos + 19]]);
+        assert_eq!(snap_hp, 100_000);
+        assert_eq!(snap_max_hp, 100_000);
+        pos += attr_cnt * crate::protocol::SNAPSHOT_ATTRACTOR_BYTES;
+        let heat_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2 + heat_cnt * crate::protocol::SNAPSHOT_HEAT_BYTES;
+        let ess_cnt = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        pos += 2;
+        assert_eq!(ess_cnt, 1, "only the visible orb should be sent through Fog of War");
+        let snap_eid = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]);
+        let snap_eamt = u16::from_le_bytes([bytes[pos + 12], bytes[pos + 13]]);
+        assert_eq!(snap_eid, vis_orb_id);
+        assert_eq!(snap_eamt, 45);
+
+        // 2. Base magnetic collection: orb near base perimeter gets vacuumed into player.trophies
+        w.essence_orbs.clear();
+        let base_orb_id = w.alloc_entity_id();
+        w.essence_orbs.push(EssenceOrb {
+            id: base_orb_id,
+            x: 140.0, // within base magnet range (95 + 76 = 171)
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            amount: 120.0,
+            age: 0.5,
+            ttl: 90.0,
+        });
+        for _ in 0..10 {
+            let _ = w.step(0.05);
+        }
+        assert!(w.essence_orbs.is_empty(), "base should magnet-collect nearby orb");
+        assert_eq!(w.players[&p].trophies, 120.0);
+
+        // 3. Drone magnetic collection: orb far from base gets vacuumed by a combat drone
+        let uid = w.alloc_entity_id();
+        w.units.push(Unit {
+            id: uid,
+            owner_id: p,
+            kind: 0,
+            squad: 1,
+            x: 1500.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            hp: 125,
+            max_hp: 125,
+            attack_cooldown_left: 0.0,
+            last_hit_by: None,
+            last_hit_src: SRC_UNKNOWN,
+            regen_accum: 0.0,
+            home_id: 0,
+            knockback_vx: 0.0,
+            knockback_vy: 0.0,
+            target_id: 0,
+            target_idx: 0,
+            target_is_building: false,
+            is_reinforce: false,
+        });
+        let drone_orb_id = w.alloc_entity_id();
+        w.essence_orbs.push(EssenceOrb {
+            id: drone_orb_id,
+            x: 1538.0, // within Raider magnet range (8.5 + 48 = 56.5)
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            amount: 85.0,
+            age: 0.5,
+            ttl: 90.0,
+        });
+        for _ in 0..10 {
+            let _ = w.step(0.05);
+        }
+        assert!(w.essence_orbs.is_empty(), "drone should magnet-collect nearby orb");
+        assert_eq!(w.players[&p].trophies, 205.0);
     }
 }

@@ -67,6 +67,13 @@ export interface SnapshotHeat {
   intensityU8: number;
 }
 
+export interface SnapshotEssence {
+  id: number;
+  x: number;
+  y: number;
+  amount: number;
+}
+
 export interface PlayerMetaEntry {
   playerId: number;
   name: string;
@@ -98,6 +105,7 @@ export type ServerMessage =
       teleports: SnapshotTeleport[];
       attractors: SnapshotAttractor[];
       heats: SnapshotHeat[];
+      essence: SnapshotEssence[];
     }
   | { type: "PlayerMeta"; players: PlayerMetaEntry[] }
   | { type: "MatchLeaderboard"; entries: LeaderboardEntry[] }
@@ -364,8 +372,8 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
             id: readU32(),
             x: readF32(),
             y: readF32(),
-            hp: readU16(),
-            maxHp: readU16(),
+            hp: readU32(),
+            maxHp: readU32(),
             radius: readF32(),
           });
         }
@@ -379,6 +387,19 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
             x: readF32(),
             y: readF32(),
             intensityU8: readU8(),
+          });
+        }
+      }
+
+      const essence: SnapshotEssence[] = [];
+      if (pos + 2 <= data.length) {
+        const essenceLen = readU16();
+        for (let i = 0; i < essenceLen; i++) {
+          essence.push({
+            id: readU32(),
+            x: readF32(),
+            y: readF32(),
+            amount: readU16(),
           });
         }
       }
@@ -400,6 +421,7 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
         teleports,
         attractors,
         heats,
+        essence,
       };
     }
     case 0x83: {

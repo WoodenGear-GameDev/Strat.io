@@ -310,8 +310,8 @@ impl World {
             }
             for (bi, dmg, attacker, src_kind) in building_damage_events {
                 if let Some(target) = buildings.get_mut(bi) {
-                    let dealt = target.hp.min(dmg);
-                    target.hp = target.hp.saturating_sub(dmg);
+                    let dealt = target.hp.min(u32::from(dmg)) as u16;
+                    target.hp = target.hp.saturating_sub(u32::from(dmg));
                     target.last_hit_by = Some(attacker);
                     target.last_hit_src = src_kind;
                     if record_metrics && dealt > 0 {

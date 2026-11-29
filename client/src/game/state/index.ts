@@ -5,6 +5,7 @@ import type {
   ServerMessage,
   SnapshotAttractor,
   SnapshotBuilding,
+  SnapshotEssence,
   SnapshotHeat,
   SnapshotProjectile,
   SnapshotTeleport,
@@ -102,6 +103,8 @@ export class ClientGameState {
 
   prevProjectiles = new Map<number, SnapshotProjectile>();
   projectiles = new Map<number, SnapshotProjectile>();
+  prevEssence = new Map<number, SnapshotEssence>();
+  essence = new Map<number, SnapshotEssence>();
   teleports: SnapshotTeleport[] = [];
   attractors: SnapshotAttractor[] = [];
   serverHeats: SnapshotHeat[] = [];
@@ -262,6 +265,8 @@ export class ClientGameState {
     this.units.clear();
     this.prevProjectiles.clear();
     this.projectiles.clear();
+    this.prevEssence.clear();
+    this.essence.clear();
     this.teleports = [];
     this.attractors = [];
     this.serverHeats = [];

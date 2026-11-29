@@ -66,29 +66,35 @@ fn min_enclosing_circle(pts: &[(f32, f32)]) -> (f32, f32, f32) {
     c
 }
 
-fn compute_open_hexes_bounding_circle(open_hexes: &HashSet<(i32, i32)>) -> ((f32, f32), f32) {
+fn compute_open_hexes_geometry(open_hexes: &HashSet<(i32, i32)>) -> ((f32, f32), f32, f32) {
     let mut seen: HashSet<(i32, i32)> = HashSet::with_capacity(open_hexes.len() * 3);
     let mut pts: Vec<(f32, f32)> = Vec::with_capacity(open_hexes.len() * 3);
     for &(q, r) in open_hexes {
-        let is_boundary = HEX_EDGE_DIRS
-            .iter()
-            .any(|&(dq, dr)| !open_hexes.contains(&(q + dq, r + dr)));
-        if !is_boundary {
-            continue;
-        }
-        for corner in 0..6_u8 {
-            let (vx, vy) = hex_vertex(q, r, corner);
-            let key = ((vx * 2.0).round() as i32, (vy * 2.0).round() as i32);
-            if seen.insert(key) {
-                pts.push((vx, vy));
+        for (edge_idx, &(dq, dr)) in HEX_EDGE_DIRS.iter().enumerate() {
+            if open_hexes.contains(&(q + dq, r + dr)) {
+                continue;
+            }
+            let c0 = edge_idx as u8;
+            let c1 = ((edge_idx + 1) % 6) as u8;
+            for corner in [c0, c1] {
+                let (vx, vy) = hex_vertex(q, r, corner);
+                let key = ((vx * 2.0).round() as i32, (vy * 2.0).round() as i32);
+                if seen.insert(key) {
+                    pts.push((vx, vy));
+                }
             }
         }
     }
     let (cx, cy, rad) = min_enclosing_circle(&pts);
+    let avg_r = if pts.is_empty() {
+        0.0
+    } else {
+        pts.iter().map(|&(vx, vy)| vx.hypot(vy)).sum::<f32>() / (pts.len() as f32)
+    };
     // Clean tiny floating-point drift on symmetric bases
     let cx = if cx.abs() < 0.05 { 0.0 } else { cx };
     let cy = if cy.abs() < 0.05 { 0.0 } else { cy };
-    ((cx, cy), rad)
+    ((cx, cy), rad, avg_r)
 }
 
 impl World {
@@ -172,7 +178,8 @@ impl World {
                 })
                 .collect();
             free_rhombuses.sort_unstable_by_key(|&(tris, _)| tris);
-            let (base_center_rel, base_radius) = compute_open_hexes_bounding_circle(&open_hexes);
+            let (base_center_rel, base_radius, base_avg_radius_from_hq) =
+                compute_open_hexes_geometry(&open_hexes);
             self.base_grid_cache.insert(
                 player_id,
                 BaseGridCache {
@@ -181,6 +188,7 @@ impl World {
                     free_rhombuses,
                     base_center_rel,
                     base_radius,
+                    base_avg_radius_from_hq,
                 },
             );
         }
@@ -202,6 +210,17 @@ impl World {
             zy + cache.base_center_rel.1,
             cache.base_radius.max(zrad),
         ))
+    }
+
+    /// Average distance from the HQ `(0, 0)` to the outer perimeter vertices of the player's base.
+    pub fn base_avg_radius_from_hq(&mut self, player_id: PlayerId) -> f32 {
+        let fallback = self.zones.get(&player_id).map(|z| z.radius).unwrap_or(95.0);
+        let avg = self.ensure_base_grid(player_id).base_avg_radius_from_hq;
+        if avg > 10.0 {
+            avg
+        } else {
+            fallback
+        }
     }
 
     pub(super) fn find_valid_placement(

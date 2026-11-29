@@ -112,8 +112,8 @@ pub struct SnapshotAttractor {
     pub id: u32,
     pub x: f32,
     pub y: f32,
-    pub hp: u16,
-    pub max_hp: u16,
+    pub hp: u32,
+    pub max_hp: u32,
     pub radius: f32,
 }
 
@@ -122,6 +122,14 @@ pub struct SnapshotHeat {
     pub x: f32,
     pub y: f32,
     pub intensity_u8: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SnapshotEssence {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub amount: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +169,7 @@ pub enum ServerMessage {
         teleports: Vec<SnapshotTeleport>,
         attractors: Vec<SnapshotAttractor>,
         heats: Vec<SnapshotHeat>,
+        essence: Vec<SnapshotEssence>,
     },
     PlayerMeta {
         players: Vec<PlayerMetaEntry>,
@@ -312,8 +321,9 @@ pub const SNAPSHOT_BUILDING_BYTES: usize = 26;
 pub const SNAPSHOT_UNIT_BYTES: usize = 22;
 pub const SNAPSHOT_PROJECTILE_BYTES: usize = 17;
 pub const SNAPSHOT_TELEPORT_BYTES: usize = 13;
-pub const SNAPSHOT_ATTRACTOR_BYTES: usize = 20;
+pub const SNAPSHOT_ATTRACTOR_BYTES: usize = 24;
 pub const SNAPSHOT_HEAT_BYTES: usize = 9;
+pub const SNAPSHOT_ESSENCE_BYTES: usize = 14;
 
 #[allow(clippy::too_many_arguments)]
 pub fn write_snapshot_header(
@@ -350,6 +360,7 @@ impl ServerMessage {
                 teleports,
                 attractors,
                 heats,
+                essence,
                 ..
             } => {
                 SNAPSHOT_HEADER_BYTES
@@ -367,6 +378,8 @@ impl ServerMessage {
                     + attractors.len() * SNAPSHOT_ATTRACTOR_BYTES
                     + 2
                     + heats.len() * SNAPSHOT_HEAT_BYTES
+                    + 2
+                    + essence.len() * SNAPSHOT_ESSENCE_BYTES
             }
             Self::PlayerMeta { players } => {
                 3 + players
@@ -407,6 +420,7 @@ impl ServerMessage {
                 teleports,
                 attractors,
                 heats,
+                essence,
             } => {
                 write_snapshot_header(
                     &mut out,
@@ -491,6 +505,14 @@ impl ServerMessage {
                     out.extend_from_slice(&h.x.to_le_bytes());
                     out.extend_from_slice(&h.y.to_le_bytes());
                     out.push(h.intensity_u8);
+                }
+
+                out.extend_from_slice(&(essence.len() as u16).to_le_bytes());
+                for e in essence {
+                    out.extend_from_slice(&e.id.to_le_bytes());
+                    out.extend_from_slice(&e.x.to_le_bytes());
+                    out.extend_from_slice(&e.y.to_le_bytes());
+                    out.extend_from_slice(&e.amount.to_le_bytes());
                 }
             }
             Self::PlayerMeta { players } => {

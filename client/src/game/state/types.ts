@@ -7,6 +7,11 @@ export interface VisualEffect {
   maxRadius: number;
   color: string;
   alpha: number;
+  lineWidth?: number;
+  fill?: string;
+  speed?: number;
+  decay?: number;
+  overFog?: boolean;
 }
 
 export interface VisionCircle {

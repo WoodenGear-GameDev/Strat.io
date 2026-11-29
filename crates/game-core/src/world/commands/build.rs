@@ -247,8 +247,8 @@ impl World {
         if self.buildings[idx].kind == 0 {
             return Some(8);
         }
-        let hp_ratio = f32::from(self.buildings[idx].hp)
-            / f32::from(self.buildings[idx].max_hp.max(1));
+        let hp_ratio =
+            (self.buildings[idx].hp as f32) / (self.buildings[idx].max_hp.max(1) as f32);
         let energy_refund = (self.buildings[idx].invested_cost
             * self.config.world.sell_refund_ratio
             * hp_ratio)
@@ -287,20 +287,20 @@ impl World {
         let Some(player) = self.players.get_mut(&player_id) else {
             return Some(1);
         };
-        let affordable_hp = (player.energy / cost_per_hp).floor().max(0.0) as u16;
+        let affordable_hp = (player.energy / cost_per_hp).floor().max(0.0) as u32;
         let heal = missing.min(affordable_hp);
         if heal == 0 {
             return Some(2);
         }
-        let spent = f32::from(heal) * cost_per_hp;
+        let spent = (heal as f32) * cost_per_hp;
         let is_hq_critical = self.buildings[idx].kind == 0
-            && u32::from(self.buildings[idx].hp) * 100 <= u32::from(self.buildings[idx].max_hp) * 50;
+            && u64::from(self.buildings[idx].hp) * 100 <= u64::from(self.buildings[idx].max_hp) * 50;
         player.energy = (player.energy - spent).max(0.0);
         if is_hq_critical && player.repair_save_deadline <= 0.0 {
             player.repair_save_deadline = player.survival_sec + 10.0;
         }
         let b = &mut self.buildings[idx];
-        let lost_ratio = f32::from(heal) / f32::from(b.max_hp.max(1));
+        let lost_ratio = (heal as f32) / (b.max_hp.max(1) as f32);
         let duration = (lost_ratio * full_duration).clamp(0.6, full_duration);
         b.repair_left_sec = duration;
         b.repair_total_sec = duration;

@@ -161,8 +161,8 @@ impl World {
                                     } else {
                                         p.damage
                                     };
-                                    let dealt = b.hp.min(dmg_amt);
-                                    b.hp = b.hp.saturating_sub(dmg_amt);
+                                    let dealt = b.hp.min(u32::from(dmg_amt)) as u16;
+                                    b.hp = b.hp.saturating_sub(u32::from(dmg_amt));
                                     if let Some(ref mut bs) = building_snap[bi] {
                                         bs.5 = b.hp;
                                     }

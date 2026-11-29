@@ -367,6 +367,54 @@ export function drawBuildings(
   }
 }
 
+export function drawEssenceOrbs(
+  ctx: CanvasRenderingContext2D,
+  state: ClientGameState,
+  alpha: number,
+  visionCircles: VisionCircle[],
+  now: number,
+): void {
+  if (state.essence.size === 0) return;
+
+  for (const e of state.essence.values()) {
+    const prev = state.prevEssence.get(e.id);
+    const x = prev ? prev.x + (e.x - prev.x) * alpha : e.x;
+    const y = prev ? prev.y + (e.y - prev.y) * alpha : e.y;
+    if (!isPointInVision(x, y, visionCircles)) continue;
+
+    // Slither.io-style size scaling + gentle organic pulse
+    const baseR = 4.6 + Math.min(8.2, Math.sqrt(e.amount) * 0.82);
+    const pulse = 0.88 + 0.12 * Math.sin(now * 0.0055 + e.id * 1.37);
+    const r = baseR * pulse;
+
+    // Soft warm aura glow
+    const glowR = r * 2.4;
+    const grad = ctx.createRadialGradient(x, y, r * 0.2, x, y, glowR);
+    grad.addColorStop(0, "rgba(255, 209, 102, 0.44)");
+    grad.addColorStop(0.55, "rgba(232, 197, 132, 0.16)");
+    grad.addColorStop(1, "rgba(255, 209, 102, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing Essence diamond matching top-left Essence HUD icon
+    ctx.fillStyle = e.amount >= 40 ? "#ffd166" : "#e8c584";
+    ctx.strokeStyle = "#121316";
+    ctx.lineWidth = 1.6;
+    drawPolygon(ctx, x, y, r, 4);
+
+    ctx.fillStyle = "#fff7d6";
+    ctx.beginPath();
+    ctx.moveTo(x, y - r * 0.45);
+    ctx.lineTo(x + r * 0.45, y);
+    ctx.lineTo(x, y + r * 0.45);
+    ctx.lineTo(x - r * 0.45, y);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 export function drawUnits(
   ctx: CanvasRenderingContext2D,
   state: ClientGameState,
@@ -580,10 +628,17 @@ export function drawHpBars(
 
 export function drawEffects(ctx: CanvasRenderingContext2D, state: ClientGameState): void {
   for (const e of state.effects) {
+    if (e.overFog) continue;
     ctx.save();
     ctx.globalAlpha = Math.max(0, e.alpha);
+    if (e.fill) {
+      ctx.fillStyle = e.fill;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.strokeStyle = e.color;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = e.lineWidth ?? 2.5;
     ctx.beginPath();
     ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
     ctx.stroke();
@@ -601,12 +656,33 @@ export function drawAttractorsOverFog(
   height: number,
   now: number,
 ): void {
-  if (state.attractors.length === 0) return;
+  const hasOverFogEffects = state.effects.some((e) => e.overFog);
+  if (state.attractors.length === 0 && !hasOverFogEffects) return;
 
   ctx.save();
   ctx.translate(width / 2, height / 2);
   ctx.scale(zoom, zoom);
   ctx.translate(-camX, -camY);
+
+  if (hasOverFogEffects) {
+    for (const e of state.effects) {
+      if (!e.overFog) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, e.alpha);
+      if (e.fill) {
+        ctx.fillStyle = e.fill;
+        ctx.beginPath();
+        ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = e.color;
+      ctx.lineWidth = e.lineWidth ?? 2.5;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   const pulse = (now % 2200) / 2200;
   const teleTotalSec = Math.max(1, state.balance.pve?.attractor_telegraph_sec ?? 20);
@@ -707,7 +783,8 @@ export function drawAttractorsOverFog(
     ctx.fillStyle = "#ffe8a3";
     ctx.font = "700 12px system-ui, sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText(`Маяк · ${a.hp}`, a.x, a.y - a.radius - 22);
+    const hpLabel = a.hp >= 10000 ? `${(a.hp / 1000).toFixed(1)}k` : String(a.hp);
+    ctx.fillText(`Маяк · ${hpLabel}`, a.x, a.y - a.radius - 22);
   }
   ctx.restore();
 

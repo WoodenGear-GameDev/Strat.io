@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::protocol::{
     write_snapshot_header, LeaderboardEntry, PlayerMetaEntry, ServerMessage, SnapshotAttractor,
-    SnapshotBuilding, SnapshotHeat, SnapshotProjectile, SnapshotTeleport, SnapshotUnit,
-    SnapshotZone, SNAPSHOT_ATTRACTOR_BYTES, SNAPSHOT_BUILDING_BYTES, SNAPSHOT_HEADER_BYTES,
-    SNAPSHOT_HEAT_BYTES, SNAPSHOT_PROJECTILE_BYTES, SNAPSHOT_TELEPORT_BYTES, SNAPSHOT_UNIT_BYTES,
-    SNAPSHOT_ZONE_BYTES,
+    SnapshotBuilding, SnapshotEssence, SnapshotHeat, SnapshotProjectile, SnapshotTeleport,
+    SnapshotUnit, SnapshotZone, SNAPSHOT_ATTRACTOR_BYTES, SNAPSHOT_BUILDING_BYTES,
+    SNAPSHOT_ESSENCE_BYTES, SNAPSHOT_HEADER_BYTES, SNAPSHOT_HEAT_BYTES, SNAPSHOT_PROJECTILE_BYTES,
+    SNAPSHOT_TELEPORT_BYTES, SNAPSHOT_UNIT_BYTES, SNAPSHOT_ZONE_BYTES,
 };
 use crate::types::PlayerId;
 
@@ -211,8 +211,8 @@ impl World {
                 meta,
                 rel_x: b.rel_x,
                 rel_y: b.rel_y,
-                hp: b.hp,
-                max_hp: b.max_hp,
+                hp: b.hp.min(u32::from(u16::MAX)) as u16,
+                max_hp: b.max_hp.min(u32::from(u16::MAX)) as u16,
                 angle: b.angle,
                 repair_ds,
                 repair_total_ds,
@@ -225,7 +225,7 @@ impl World {
                 x: pa.x,
                 y: pa.y,
                 hp: 0,
-                max_hp: (pa.remaining_sec * 10.0).ceil().clamp(1.0, u16::MAX as f32) as u16,
+                max_hp: (pa.remaining_sec * 10.0).ceil().clamp(1.0, u32::MAX as f32) as u32,
                 radius: pa.radius,
             });
         }
@@ -348,6 +348,18 @@ impl World {
             }
         }
 
+        let mut essence: Vec<SnapshotEssence> = Vec::new();
+        for o in &self.essence_orbs {
+            if point_in_vision(o.x, o.y, 16.0, &vision) {
+                essence.push(SnapshotEssence {
+                    id: o.id,
+                    x: o.x,
+                    y: o.y,
+                    amount: o.amount.round().clamp(1.0, f32::from(u16::MAX)) as u16,
+                });
+            }
+        }
+
         let cap = SNAPSHOT_HEADER_BYTES
             + 2
             + zones.len() * SNAPSHOT_ZONE_BYTES
@@ -362,7 +374,9 @@ impl World {
             + 2
             + attractors.len() * SNAPSHOT_ATTRACTOR_BYTES
             + 2
-            + heats.len() * SNAPSHOT_HEAT_BYTES;
+            + heats.len() * SNAPSHOT_HEAT_BYTES
+            + 2
+            + essence.len() * SNAPSHOT_ESSENCE_BYTES;
         let mut out = Vec::with_capacity(cap);
         write_snapshot_header(
             &mut out,
@@ -447,6 +461,14 @@ impl World {
             out.extend_from_slice(&h.x.to_le_bytes());
             out.extend_from_slice(&h.y.to_le_bytes());
             out.push(h.intensity_u8);
+        }
+
+        out.extend_from_slice(&(essence.len() as u16).to_le_bytes());
+        for e in &essence {
+            out.extend_from_slice(&e.id.to_le_bytes());
+            out.extend_from_slice(&e.x.to_le_bytes());
+            out.extend_from_slice(&e.y.to_le_bytes());
+            out.extend_from_slice(&e.amount.to_le_bytes());
         }
 
         Some(out)

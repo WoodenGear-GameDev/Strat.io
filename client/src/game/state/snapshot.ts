@@ -160,16 +160,158 @@ export function applySnapshotToState(
       if (oldB.hp > 0) {
         const z = state.zones.get(oldB.ownerId);
         if (z) {
-          recordCombatHeat(state, z.x + oldB.relX, z.y + oldB.relY, 2.5, now);
-          state.effects.push({
-            x: z.x + oldB.relX,
-            y: z.y + oldB.relY,
-            radius: 10,
-            maxRadius: 50,
-            color: "#ffb454",
-            alpha: 0.98,
-          });
+          const bx = z.x + oldB.relX;
+          const by = z.y + oldB.relY;
+          if (oldB.kind === 0) {
+            const zoneGone = !nextZones.has(oldB.ownerId);
+            const wasTeleporting = state.teleports.some((t) => t.ownerId === oldB.ownerId);
+            if (zoneGone && !wasTeleporting) {
+              recordCombatHeat(state, bx, by, 5.0, now);
+              const isOwnHq = oldB.ownerId === state.playerId;
+              const isHiveHq = state.isHivePlayer(oldB.ownerId);
+              const mainColor = isOwnHq ? "#a8c7fa" : isHiveHq ? "#4ade80" : "#ff6b6b";
+              const accentColor = isOwnHq ? "#ffd166" : isHiveHq ? "#bbf7d0" : "#ffb454";
+              const flashFill = isOwnHq
+                ? "rgba(168, 199, 250, 0.36)"
+                : isHiveHq
+                  ? "rgba(74, 222, 128, 0.34)"
+                  : "rgba(255, 130, 102, 0.38)";
+              const r = Math.max(95, z.radius);
+              // Core flash burst
+              state.effects.push({
+                x: bx,
+                y: by,
+                radius: 18,
+                maxRadius: r * 1.15,
+                color: "#fff3c4",
+                fill: flashFill,
+                lineWidth: 2.6,
+                alpha: 0.96,
+                speed: 8.5,
+                decay: 2.0,
+              });
+              // Outer base-scale shockwave ring
+              state.effects.push({
+                x: bx,
+                y: by,
+                radius: 22,
+                maxRadius: r * 1.9,
+                color: mainColor,
+                lineWidth: 4.2,
+                alpha: 1.0,
+                speed: 6.0,
+                decay: 1.25,
+              });
+              // Inner accent shockwave
+              state.effects.push({
+                x: bx,
+                y: by,
+                radius: 12,
+                maxRadius: r * 1.35,
+                color: accentColor,
+                lineWidth: 3.0,
+                alpha: 0.95,
+                speed: 7.4,
+                decay: 1.55,
+              });
+              // Radial rim explosion pops
+              const pops = 7;
+              for (let i = 0; i < pops; i++) {
+                const ang = (i / pops) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+                const dist = r * (0.4 + Math.random() * 0.55);
+                state.effects.push({
+                  x: bx + Math.cos(ang) * dist,
+                  y: by + Math.sin(ang) * dist,
+                  radius: 5,
+                  maxRadius: 24 + Math.random() * 14,
+                  color: i % 2 === 0 ? accentColor : mainColor,
+                  lineWidth: 2.2,
+                  alpha: 0.92,
+                  speed: 8.5,
+                  decay: 1.8,
+                });
+              }
+            }
+          } else {
+            recordCombatHeat(state, bx, by, 2.5, now);
+            state.effects.push({
+              x: bx,
+              y: by,
+              radius: 10,
+              maxRadius: 50,
+              color: "#ffb454",
+              alpha: 0.98,
+            });
+          }
         }
+      }
+    }
+  }
+
+  // Detect destroyed active Beacons and trigger a layered golden-cyan shockwave explosion
+  for (const oldA of state.attractors) {
+    if (oldA.hp <= 0) continue;
+    const stillAlive = msg.attractors.some((a) => a.id === oldA.id && a.hp > 0);
+    if (!stillAlive) {
+      recordCombatHeat(state, oldA.x, oldA.y, 5.0, now);
+      const r = oldA.radius;
+      // Core flash burst
+      state.effects.push({
+        x: oldA.x,
+        y: oldA.y,
+        radius: r * 0.65,
+        maxRadius: r * 3.0,
+        color: "#fff3c4",
+        fill: "rgba(255, 224, 130, 0.42)",
+        lineWidth: 2.8,
+        alpha: 0.96,
+        speed: 8.2,
+        decay: 1.95,
+        overFog: true,
+      });
+      // Main golden shockwave ring
+      state.effects.push({
+        x: oldA.x,
+        y: oldA.y,
+        radius: r * 0.8,
+        maxRadius: r * 5.6,
+        color: "#ffd166",
+        lineWidth: 4.8,
+        alpha: 1.0,
+        speed: 5.6,
+        decay: 1.12,
+        overFog: true,
+      });
+      // Secondary cyan crystal shockwave
+      state.effects.push({
+        x: oldA.x,
+        y: oldA.y,
+        radius: r * 0.4,
+        maxRadius: r * 4.0,
+        color: "#7cf2d4",
+        lineWidth: 3.2,
+        alpha: 0.95,
+        speed: 6.8,
+        decay: 1.4,
+        overFog: true,
+      });
+      // Radial rim spark pops
+      const sparks = 10;
+      for (let i = 0; i < sparks; i++) {
+        const ang = (i / sparks) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const dist = r * (1.0 + Math.random() * 1.4);
+        state.effects.push({
+          x: oldA.x + Math.cos(ang) * dist,
+          y: oldA.y + Math.sin(ang) * dist,
+          radius: 6,
+          maxRadius: 28 + Math.random() * 14,
+          color: i % 3 === 0 ? "#7cf2d4" : i % 2 === 0 ? "#ffd166" : "#ffb454",
+          lineWidth: 2.3,
+          alpha: 0.94,
+          speed: 8.4,
+          decay: 1.75,
+          overFog: true,
+        });
       }
     }
   }
@@ -350,6 +492,25 @@ export function applySnapshotToState(
   state.prevProjectiles = state.projectiles;
   state.projectiles = nextProjectiles;
 
+  // Double-buffer dropped Essence orbs with subtle golden absorption sparkle
+  const nextEssence = state.prevEssence;
+  nextEssence.clear();
+  for (const e of msg.essence) nextEssence.set(e.id, e);
+  for (const [id, oldE] of state.essence) {
+    if (!nextEssence.has(id)) {
+      state.effects.push({
+        x: oldE.x,
+        y: oldE.y,
+        radius: 4,
+        maxRadius: 15,
+        color: "#ffd166",
+        alpha: 0.72,
+      });
+    }
+  }
+  state.prevEssence = state.essence;
+  state.essence = nextEssence;
+
   const selB = state.selectedBuildingId !== null ? state.buildings.get(state.selectedBuildingId) : undefined;
   if (state.selectedBuildingId !== null && (!selB || selB.hp <= 0)) {
     state.selectedBuildingId = null;
@@ -367,8 +528,8 @@ export function stepStateEffects(state: ClientGameState, dt: number): void {
   state.combatHeats = state.combatHeats.filter((h) => now < h.untilMs);
   for (let i = state.effects.length - 1; i >= 0; i--) {
     const e = state.effects[i];
-    e.radius += (e.maxRadius - e.radius) * Math.min(1, dt * 10);
-    e.alpha -= dt * 2.5;
+    e.radius += (e.maxRadius - e.radius) * Math.min(1, dt * (e.speed ?? 10));
+    e.alpha -= dt * (e.decay ?? 2.5);
     if (e.alpha <= 0) {
       state.effects.splice(i, 1);
     }

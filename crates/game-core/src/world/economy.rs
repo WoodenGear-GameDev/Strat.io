@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use rand::Rng;
 
 use crate::telemetry::SRC_UNKNOWN;
-use crate::types::{PlayerId, Unit};
+use crate::types::{EssenceOrb, PlayerId, Unit};
 
 use super::World;
 
@@ -106,6 +106,282 @@ impl World {
         }
         if let Some(p) = self.players.get_mut(&pid) {
             p.trophies += amount;
+        }
+    }
+
+    /// Spawns Slither.io-style collectible Essence orbs bursting outward from `(x, y)`.
+    pub(super) fn spawn_essence_drops(
+        &mut self,
+        x: f32,
+        y: f32,
+        total_amount: f32,
+        spread_radius: f32,
+    ) {
+        if total_amount <= 0.0 || !total_amount.is_finite() {
+            return;
+        }
+        const MAX_ESSENCE_ORBS: usize = 1200;
+        const ORB_TTL_SEC: f32 = 90.0;
+
+        let raw_count: usize = if total_amount <= 5.0 {
+            (total_amount.round() as usize).clamp(1, 2)
+        } else if total_amount <= 20.0 {
+            ((total_amount / 4.0).ceil() as usize).clamp(2, 6)
+        } else if total_amount <= 100.0 {
+            ((total_amount / 6.0).ceil() as usize).clamp(7, 18)
+        } else if total_amount <= 500.0 {
+            ((total_amount / 12.0).ceil() as usize).clamp(18, 45)
+        } else {
+            ((total_amount / 28.0).ceil() as usize).clamp(45, 90)
+        };
+        let count = raw_count.min(total_amount.floor().max(1.0) as usize).max(1);
+
+        // Keep global orb count bounded without evicting high-value orbs
+        if self.essence_orbs.len() + count > MAX_ESSENCE_ORBS {
+            let need_drop = (self.essence_orbs.len() + count) - MAX_ESSENCE_ORBS;
+            for _ in 0..need_drop {
+                if self.essence_orbs.is_empty() {
+                    break;
+                }
+                let mut worst_idx = 0;
+                let mut worst_score = f32::INFINITY;
+                for (idx, o) in self.essence_orbs.iter().enumerate() {
+                    let score = o.amount * (o.ttl / ORB_TTL_SEC).max(0.05);
+                    if score < worst_score {
+                        worst_score = score;
+                        worst_idx = idx;
+                    }
+                }
+                self.essence_orbs.swap_remove(worst_idx);
+            }
+        }
+
+        // Generate slight organic per-orb weight variation while conserving exact total_amount
+        let mut weights = Vec::with_capacity(count);
+        let mut w_sum = 0.0_f32;
+        for _ in 0..count {
+            let w = if count == 1 {
+                1.0
+            } else {
+                self.rng.gen_range(0.72_f32..1.28_f32)
+            };
+            weights.push(w);
+            w_sum += w;
+        }
+
+        let map_lim = (self.config.world.map_radius - 24.0).max(100.0);
+        let base_rot = self.rng.gen_range(0.0..TAU);
+        let mut remaining = total_amount;
+
+        for (i, w) in weights.into_iter().enumerate() {
+            let amt = if i + 1 == count {
+                remaining.max(1.0)
+            } else {
+                let share = (total_amount * (w / w_sum)).round().max(1.0);
+                let clamped = share.min((remaining - (count - 1 - i) as f32).max(1.0));
+                remaining = (remaining - clamped).max(0.0);
+                clamped
+            };
+            let ang = base_rot
+                + (i as f32) * (TAU / count as f32)
+                + self.rng.gen_range(-0.26_f32..0.26_f32);
+            // Uniform-area disk scatter so orbs spread cleanly across the full spread_radius
+            let target_r = if count == 1 {
+                self.rng.gen_range((spread_radius * 0.45)..=spread_radius)
+            } else {
+                let u = self.rng.gen_range(0.0_f32..1.0_f32).sqrt();
+                spread_radius * (0.30 + 0.70 * u)
+            };
+            let r0 = (target_r * 0.18).min(24.0).max(3.0);
+            let mut ox = x + ang.cos() * r0;
+            let mut oy = y + ang.sin() * r0;
+            let or = ox.hypot(oy);
+            if or > map_lim && or > 0.001 {
+                ox = ox / or * map_lim;
+                oy = oy / or * map_lim;
+            }
+            // Calibrated to damp = exp(-4.4 * dt) at 20 TPS so orbs settle right near target_r
+            let spd = ((target_r - r0).max(4.0)) * 3.95;
+            let id = self.alloc_entity_id();
+            self.essence_orbs.push(EssenceOrb {
+                id,
+                x: ox,
+                y: oy,
+                vx: ang.cos() * spd,
+                vy: ang.sin() * spd,
+                amount: amt,
+                age: 0.0,
+                ttl: ORB_TTL_SEC,
+            });
+        }
+    }
+
+    /// Advances Essence orb burst physics, magnetic pull, and pickup by drones and bases.
+    pub(super) fn step_essence_orbs(&mut self, dt: f32) {
+        if self.essence_orbs.is_empty() {
+            return;
+        }
+        const PICKUP_DELAY_SEC: f32 = 0.40;
+        const DRONE_MAGNET_EXTRA: f32 = 48.0;
+        const DRONE_PICKUP_EXTRA: f32 = 14.0;
+        const BASE_MAGNET_EXTRA: f32 = 76.0;
+        const BASE_PICKUP_EXTRA: f32 = 18.0;
+
+        let map_lim = (self.config.world.map_radius - 24.0).max(100.0);
+        let damp = (-4.4 * dt).exp();
+        let raider_r = self.config.unit_fast_stats(0).radius;
+        let archer_r = self.config.unit_fast_stats(1).radius;
+        let titan_r = self.config.unit_fast_stats(2).radius;
+        let max_drone_query = titan_r + DRONE_MAGNET_EXTRA + 18.0;
+
+        // Collect non-Hive base & expanded-module pickup zones
+        let mut base_collectors: Vec<(PlayerId, f32, f32, f32, f32)> =
+            Vec::with_capacity(self.zones.len() * 3);
+        for (&pid, z) in &self.zones {
+            if self.players.get(&pid).is_some_and(|p| !p.is_hive) {
+                base_collectors.push((
+                    pid,
+                    z.x,
+                    z.y,
+                    z.radius + BASE_PICKUP_EXTRA,
+                    z.radius + BASE_MAGNET_EXTRA,
+                ));
+            }
+        }
+        for b in &self.buildings {
+            if b.hp == 0 || b.owner_id == 0 {
+                continue;
+            }
+            if !self.players.get(&b.owner_id).is_some_and(|p| !p.is_hive) {
+                continue;
+            }
+            let Some(z) = self.zones.get(&b.owner_id) else {
+                continue;
+            };
+            // Only add buildings near or beyond the core zone radius (Nodes & expanded modules)
+            let br = self
+                .config
+                .building_by_kind(b.kind)
+                .map(|c| c.radius)
+                .unwrap_or(24.0);
+            if b.rel_x.hypot(b.rel_y) + br <= z.radius - 10.0 {
+                continue;
+            }
+            base_collectors.push((
+                b.owner_id,
+                z.x + b.rel_x,
+                z.y + b.rel_y,
+                br + BASE_PICKUP_EXTRA,
+                br + BASE_MAGNET_EXTRA,
+            ));
+        }
+
+        let mut collected: Vec<(PlayerId, f32)> = Vec::new();
+        let players = &self.players;
+        let units = &self.units;
+        let unit_grid = &self.unit_grid;
+
+        self.essence_orbs.retain_mut(|orb| {
+            orb.age += dt;
+            orb.ttl -= dt;
+            if orb.ttl <= 0.0 {
+                return false;
+            }
+
+            orb.x += orb.vx * dt;
+            orb.y += orb.vy * dt;
+            orb.vx *= damp;
+            orb.vy *= damp;
+            let r = orb.x.hypot(orb.y);
+            if r > map_lim && r > 0.001 {
+                orb.x = orb.x / r * map_lim;
+                orb.y = orb.y / r * map_lim;
+                orb.vx *= -0.3;
+                orb.vy *= -0.3;
+            }
+
+            if orb.age < PICKUP_DELAY_SEC {
+                return true;
+            }
+
+            // Find nearest eligible non-Hive collector (drone or base) within magnet radius
+            let mut best_collector: Option<(PlayerId, f32, f32, f32, f32, f32)> = None;
+            // (pid, tx, ty, dist, pickup_r, magnet_r)
+
+            for &(pid, bx, by, pickup_r, magnet_r) in &base_collectors {
+                let dx = bx - orb.x;
+                let dy = by - orb.y;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= magnet_r * magnet_r {
+                    let d = d2.sqrt();
+                    let eff = (d - pickup_r).max(0.0);
+                    let better = best_collector.is_none_or(|(_, _, _, bd, bpr, _)| {
+                        eff < (bd - bpr).max(0.0)
+                    });
+                    if better {
+                        best_collector = Some((pid, bx, by, d, pickup_r, magnet_r));
+                    }
+                }
+            }
+
+            unit_grid.for_each_in_radius(orb.x, orb.y, max_drone_query, |ui, _, _, _| {
+                let Some(u) = units.get(ui) else {
+                    return;
+                };
+                if u.hp == 0 || u.owner_id == 0 {
+                    return;
+                }
+                if !players.get(&u.owner_id).is_some_and(|p| !p.is_hive) {
+                    return;
+                }
+                let ur = match u.kind {
+                    1 => archer_r,
+                    2 => titan_r,
+                    _ => raider_r,
+                };
+                let pickup_r = ur + DRONE_PICKUP_EXTRA;
+                let magnet_r = ur + DRONE_MAGNET_EXTRA;
+                let dx = u.x - orb.x;
+                let dy = u.y - orb.y;
+                let d2 = dx * dx + dy * dy;
+                if d2 <= magnet_r * magnet_r {
+                    let d = d2.sqrt();
+                    let eff = (d - pickup_r).max(0.0);
+                    let better = best_collector.is_none_or(|(_, _, _, bd, bpr, _)| {
+                        eff < (bd - bpr).max(0.0)
+                    });
+                    if better {
+                        best_collector = Some((u.owner_id, u.x, u.y, d, pickup_r, magnet_r));
+                    }
+                }
+            });
+
+            if let Some((pid, tx, ty, d, pickup_r, magnet_r)) = best_collector {
+                if d <= pickup_r {
+                    collected.push((pid, orb.amount));
+                    return false;
+                }
+                let dx = tx - orb.x;
+                let dy = ty - orb.y;
+                let inv_d = 1.0 / d.max(0.001);
+                let pull_t = (1.0 - (d - pickup_r) / (magnet_r - pickup_r).max(1.0)).clamp(0.0, 1.0);
+                let pull_spd = 160.0 + 280.0 * pull_t;
+                let step_d = (pull_spd * dt).min(d);
+                orb.x += dx * inv_d * step_d;
+                orb.y += dy * inv_d * step_d;
+                if d - step_d <= pickup_r {
+                    collected.push((pid, orb.amount));
+                    return false;
+                }
+            }
+            true
+        });
+
+        for (pid, amt) in collected {
+            self.grant_trophies(pid, amt);
+            if let Some(tl) = self.telemetry.as_mut() {
+                tl.log_income(pid, 4, amt);
+            }
         }
     }
 
