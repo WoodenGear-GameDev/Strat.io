@@ -236,7 +236,7 @@
         { "cost": 560.0, "trophy_cost": 280.0, "hp": 2500 }
       ],
       "effects": {
-        "node_hex_radius": 2,
+        "node_hex_radius": 1,
         "node_cost_mult": 1.45
       }
     },

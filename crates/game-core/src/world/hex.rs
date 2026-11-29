@@ -166,7 +166,7 @@ impl World {
             .building_by_kind(5)
             .map(|c| c.effects.node_hex_radius)
             .filter(|&r| r > 0)
-            .unwrap_or(2)
+            .unwrap_or(1)
     }
 
     #[inline]

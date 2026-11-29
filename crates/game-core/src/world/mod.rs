@@ -1189,9 +1189,9 @@ mod iter13_tests {
         );
 
         let (cx_n, cy_n, r_n) = w.base_bounding_circle(p).unwrap();
-        assert!(cx_n > 3800.0 + 45.0, "center should shift +X with Node, got cx={cx_n}");
+        assert!(cx_n > 3800.0 + 20.0, "center should shift +X with Node, got cx={cx_n}");
         assert!(cy_n.abs() < 1.0);
-        assert!(r_n > 200.0, "radius should grow to enclose Node wing, got r={r_n}");
+        assert!(r_n > 170.0, "radius should grow to enclose Node wing, got r={r_n}");
 
         // Verify every open hex vertex of the expanded base lies strictly inside the bounding circle
         let open = w.collect_player_open_large_hexes(p);

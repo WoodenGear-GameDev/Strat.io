@@ -384,7 +384,7 @@ pub struct BuildingEffectsConfig {
 }
 
 fn default_node_hex_radius() -> i32 {
-    2
+    1
 }
 
 fn default_node_cost_mult() -> f32 {

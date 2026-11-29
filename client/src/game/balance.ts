@@ -148,7 +148,7 @@ export function getBuildingRadius(balance: BalanceConfig, kindId: number): numbe
 
 export function getNodeHexRadius(balance: BalanceConfig): number {
   const cfg = getBuildingConfigByKind(balance, 5);
-  return cfg?.effects?.node_hex_radius ?? DEFAULT_BALANCE.buildings.beacon.effects?.node_hex_radius ?? 2;
+  return cfg?.effects?.node_hex_radius ?? DEFAULT_BALANCE.buildings.beacon.effects?.node_hex_radius ?? 1;
 }
 
 export function getNodeTrophyCost(balance: BalanceConfig, existingNodes: number): number {
