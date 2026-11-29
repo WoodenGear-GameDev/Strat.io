@@ -438,6 +438,7 @@ impl World {
         let kb_damp = (-6.5 * dt).exp();
 
         let mut squad_counters: HashMap<(PlayerId, u8), u16> = HashMap::new();
+        let patrol_base_angle = self.elapsed_sec * 0.42;
 
         {
             let ctx = UnitStepCtx {
@@ -450,6 +451,66 @@ impl World {
             };
             let zones = &self.zones;
             let units = &mut self.units;
+
+            // Count live garrison drones per owner for even angular distribution,
+            // and collect active garrison enemy detections so idle patrollers rally to attack.
+            let mut garrison_counts: HashMap<PlayerId, u32> = HashMap::new();
+            let mut garrison_slots: HashMap<PlayerId, u32> = HashMap::new();
+            let mut garrison_alert: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
+            for u in units.iter() {
+                if u.hp == 0 || u.owner_id == 0 || u.squad != 0 {
+                    continue;
+                }
+                *garrison_counts.entry(u.owner_id).or_insert(0) += 1;
+                if u.target_id != 0 {
+                    let target_pos = if !u.target_is_building {
+                        ctx.unit_snapshot.get(u.target_idx).and_then(|&(tid, towner, tx, ty, thp, _, _)| {
+                            if tid == u.target_id
+                                && thp > 0
+                                && towner != u.owner_id
+                                && (towner == 0 || !ctx.is_protected(towner))
+                            {
+                                Some((tx, ty))
+                            } else {
+                                None
+                            }
+                        })
+                    } else {
+                        ctx.building_snapshot
+                            .get(u.target_idx)
+                            .and_then(|opt| *opt)
+                            .and_then(|(bid, bowner, bx, by, _, bhp, _)| {
+                                if bid == u.target_id
+                                    && bhp > 0
+                                    && bowner != u.owner_id
+                                    && !ctx.is_protected(bowner)
+                                {
+                                    Some((bx, by))
+                                } else {
+                                    None
+                                }
+                            })
+                    };
+                    if let Some((tx, ty)) = target_pos {
+                        if let Some(z) = zones.get(&u.owner_id) {
+                            let max_def_r = z.radius + ctx.aggro_r + 260.0;
+                            let dx = tx - z.x;
+                            let dy = ty - z.y;
+                            let d2 = dx * dx + dy * dy;
+                            if d2 <= max_def_r * max_def_r {
+                                garrison_alert
+                                    .entry(u.owner_id)
+                                    .and_modify(|cur| {
+                                        if d2 < cur.2 {
+                                            *cur = (tx, ty, d2);
+                                        }
+                                    })
+                                    .or_insert((tx, ty, d2));
+                            }
+                        }
+                    }
+                }
+            }
 
             for (i, u) in units.iter_mut().enumerate() {
                 if u.hp == 0 {
@@ -697,31 +758,48 @@ impl World {
                                 .get(&u.owner_id)
                                 .is_some_and(|p| p.pending_teleport.is_some());
                         if !charging_tp {
-                            let orbit_r = z.radius + 14.0 + ((u.id % 3) as f32) * 10.0;
-                            let rx = u.x - z.x;
-                            let ry = u.y - z.y;
-                            let dist = (rx * rx + ry * ry).sqrt();
-                            let (nx, ny) = if dist > 0.001 {
-                                (rx / dist, ry / dist)
-                            } else {
-                                let a = (u.id as f32) * 1.1;
-                                (a.cos(), a.sin())
-                            };
-                            let tx = -ny;
-                            let ty = nx;
-                            let radial_err = ((orbit_r - dist) / 48.0).clamp(-1.0, 1.0);
-                            let tang_weight = if (dist - orbit_r).abs() > 75.0 {
-                                0.25
-                            } else {
-                                1.0
-                            };
-                            let dir_x = nx * radial_err + tx * tang_weight;
-                            let dir_y = ny * radial_err + ty * tang_weight;
-                            let dlen = (dir_x * dir_x + dir_y * dir_y).sqrt();
-                            let patrol_speed = speed * 0.78;
-                            if dlen > 0.001 {
-                                vx = (dir_x / dlen) * patrol_speed;
-                                vy = (dir_y / dlen) * patrol_speed;
+                            if u.squad == 0 {
+                                if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
+                                    let (dir_x, dir_y) =
+                                        Self::polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
+                                    vx = dir_x * speed;
+                                    vy = dir_y * speed;
+                                } else {
+                                    let total =
+                                        garrison_counts.get(&u.owner_id).copied().unwrap_or(1).max(1);
+                                    let slot_entry =
+                                        garrison_slots.entry(u.owner_id).or_insert(0);
+                                    let slot = *slot_entry;
+                                    *slot_entry += 1;
+
+                                    let slot_angle = patrol_base_angle
+                                        + (slot as f32)
+                                            * (std::f32::consts::TAU / (total as f32));
+                                    let orbit_r = if total > 14 {
+                                        z.radius + 16.0 + ((slot % 2) as f32) * 18.0
+                                    } else {
+                                        z.radius + 18.0
+                                    };
+                                    let mut tx = z.x + orbit_r * slot_angle.cos();
+                                    let mut ty = z.y + orbit_r * slot_angle.sin();
+                                    if min_safe_r > 0.0 {
+                                        let safe_r = min_safe_r + 18.0;
+                                        let tr = tx.hypot(ty);
+                                        if tr < safe_r && tr > 0.001 {
+                                            tx = tx / tr * safe_r;
+                                            ty = ty / tr * safe_r;
+                                        }
+                                    }
+                                    let dx = tx - u.x;
+                                    let dy = ty - u.y;
+                                    let dist = dx.hypot(dy);
+                                    let patrol_speed =
+                                        (dist * 3.8).clamp(speed * 0.35, speed * 0.85);
+                                    if dist > 3.0 {
+                                        vx = (dx / dist) * patrol_speed;
+                                        vy = (dy / dist) * patrol_speed;
+                                    }
+                                }
                             }
                             // Clamp garrison patrol orbit to r >= min_ring_r + 15 px so idle garrison
                             // never burns passively in the lower-ring pressure field.
@@ -734,7 +812,7 @@ impl World {
                                     let out_y = u.y / ur;
                                     let rad_v = vx * out_x + vy * out_y;
                                     if ur < safe_r {
-                                        let min_out = patrol_speed * 0.65;
+                                        let min_out = speed * 0.55;
                                         if rad_v < min_out {
                                             let add = min_out - rad_v;
                                             vx += out_x * add;
