@@ -134,6 +134,26 @@ export function getDroneFocusTargetOf(
 ): Point2D | null {
   if (state.playerId === null) return null;
 
+  // When drones have an active target, lock the camera directly on the target (live building or waypoint)
+  // instead of pulling back to the trailing squad centroid when front drones die.
+  const activeOrder = state.squadOrders.get(1);
+  if (activeOrder) {
+    if (activeOrder.focusBuildingId !== undefined) {
+      const fb = state.buildings.get(activeOrder.focusBuildingId);
+      if (fb && fb.hp > 0) {
+        const fz = state.getZoneRenderPos(fb.ownerId, alpha) ?? state.zones.get(fb.ownerId);
+        if (fz) {
+          return { x: fz.x + fb.relX, y: fz.y + fb.relY };
+        }
+      }
+      const fa = state.attractors.find((a) => a.id === activeOrder.focusBuildingId && a.hp > 0);
+      if (fa) {
+        return { x: fa.x, y: fa.y };
+      }
+    }
+    return { x: activeOrder.x, y: activeOrder.y };
+  }
+
   // Single-squad mode: track combat squad (squad === 1) if any exist, otherwise track patrolling drones (squad === 0)
   let targetSquad = 1;
   let hasCombat = false;

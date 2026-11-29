@@ -328,26 +328,8 @@ export function handlePrimaryAction(
 
   const w = ctrl.renderer.screenToWorld(screenX, screenY);
 
-  if (ctrl.state.actionMode !== null) {
-    ctrl.state.selectedBuildingId = null;
-    ctrl.state.pendingTeleport = null;
-    tryActionOnBuildingAtWorld(ctrl, w.x, w.y, isTouch, true);
-    ctrl.callbacks.onUiChange();
-    return true;
-  }
-
-  const hitBuildingId = findOwnBuildingAt(ctrl, w.x, w.y, isTouch);
-  if (hitBuildingId !== null) {
-    ctrl.state.selectedBuildingId = hitBuildingId;
-    ctrl.state.pendingTeleport = null;
-    ctrl.callbacks.onUiChange();
-    return false;
-  }
-
-  const hadSelection = ctrl.state.selectedBuildingId !== null;
-  ctrl.state.selectedBuildingId = null;
-
   if (ctrl.state.teleportSelectMode) {
+    ctrl.state.selectedBuildingId = null;
     if (!ctrl.state.hasVisionAt(w.x, w.y)) {
       ctrl.callbacks.onToast("Гиперпрыжок возможен только в зоне взора (у дронов)");
       ctrl.callbacks.onUiChange();
@@ -378,14 +360,44 @@ export function handlePrimaryAction(
     return false;
   }
 
-  if (ctrl.state.buildKind !== null) {
-    tryPaintBuildAtWorld(ctrl, w.x, w.y, !hadSelection);
-    if (hadSelection) ctrl.callbacks.onUiChange();
-    return true;
+  // 1. Clicking an own building ALWAYS either runs the active panel action (upgrade/repair/sell)
+  //    or selects the building and opens its menu.
+  const hitBuildingId = findOwnBuildingAt(ctrl, w.x, w.y, isTouch);
+  if (hitBuildingId !== null) {
+    if (ctrl.state.actionMode !== null) {
+      ctrl.state.selectedBuildingId = null;
+      ctrl.state.pendingTeleport = null;
+      tryActionOnBuildingAtWorld(ctrl, w.x, w.y, isTouch, true);
+      ctrl.callbacks.onUiChange();
+      return true;
+    }
+    ctrl.state.selectedBuildingId = hitBuildingId;
+    ctrl.state.pendingTeleport = null;
+    ctrl.callbacks.onUiChange();
+    return false;
   }
 
-  // On PC (!isTouch): LMB always commands drones (RMB handles base move & turret focus).
-  // On touch: rallySelectMode commands drones, otherwise tap commands base move/focus.
+  const hadSelection = ctrl.state.selectedBuildingId !== null;
+  ctrl.state.selectedBuildingId = null;
+
+  // 2. Empty ground INSIDE the base build area:
+  //    - If a build kind is selected -> place building
+  //    - If an action mode (upgrade/repair/sell) is selected -> keep mode active without misfiring
+  const inBaseArea = ctrl.isPointInBaseBuildArea(w.x, w.y);
+  if (inBaseArea) {
+    if (ctrl.state.buildKind !== null) {
+      tryPaintBuildAtWorld(ctrl, w.x, w.y, !hadSelection);
+      if (hadSelection) ctrl.callbacks.onUiChange();
+      return true;
+    }
+    if (ctrl.state.actionMode !== null) {
+      ctrl.callbacks.onUiChange();
+      return true;
+    }
+  }
+
+  // 3. Any click/tap OUTSIDE the base (or empty ground inside base in normal mode) ALWAYS controls
+  //    drones (PC LMB / touch rally mode) or base (PC RMB / touch base mode), regardless of panel selection.
   if (!isTouch || ctrl.state.rallySelectMode) {
     ctrl.sendRally(screenX, screenY);
     return false;

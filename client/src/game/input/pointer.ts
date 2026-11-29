@@ -76,14 +76,16 @@ export function bindPointerEvents(ctrl: InputController): void {
         lastMouseY = e.clientY;
       }
     } else if (e.button === 2) {
+      const w = ctrl.renderer.screenToWorld(e.clientX, e.clientY);
+      const inBuildArea = ctrl.isPointInBaseBuildArea(w.x, w.y);
       if (
-        ctrl.state.buildKind !== null ||
-        ctrl.state.actionMode !== null ||
-        ctrl.state.teleportSelectMode
+        ctrl.state.teleportSelectMode ||
+        (inBuildArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null))
       ) {
         ctrl.cancelModes();
       } else {
-        // PC split controls: RMB = Base movement & turret focus, LMB = Drone target
+        // Any RMB outside base (or inside base in normal mode) ALWAYS controls base movement & turret focus,
+        // regardless of what is selected in the bottom control panel.
         ctrl.issueBaseOrder(e.clientX, e.clientY);
       }
     }
