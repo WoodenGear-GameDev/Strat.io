@@ -62,7 +62,7 @@ export function applySnapshotToState(
   state.unitMotion.beginSnapshot();
   for (const u of msg.units) {
     nextUnits.set(u.id, u);
-    state.unitMotion.push(u.id, u.x, u.y, serverDtSec, 750);
+    state.unitMotion.push(u.id, u.x, u.y, serverDtSec, 1250);
     if (u.ownerId === state.playerId) {
       const oldU = state.units.get(u.id);
       if (oldU && u.hp < oldU.hp) {
@@ -99,7 +99,7 @@ export function applySnapshotToState(
   state.zoneMotion.beginSnapshot();
   for (const z of msg.zones) {
     nextZones.set(z.playerId, z);
-    state.zoneMotion.push(z.playerId, z.x, z.y, serverDtSec, 650);
+    state.zoneMotion.push(z.playerId, z.x, z.y, serverDtSec, 1200);
     const oldZ = state.zones.get(z.playerId);
     if (oldZ && Math.hypot(z.x - oldZ.x, z.y - oldZ.y) > 220) {
       state.teleportFlashes.push({ x: oldZ.x, y: oldZ.y, startMs: now, untilMs: now + 6500 });
@@ -405,17 +405,31 @@ export function applySnapshotToState(
       const curD = Math.hypot(u.x - z.x, u.y - z.y);
       if (prevD > shieldR && curD <= shieldR) {
         const ang = Math.atan2(u.y - z.y, u.x - z.x);
+        const rx = z.x + Math.cos(ang) * shieldR;
+        const ry = z.y + Math.sin(ang) * shieldR;
+        // Layered green shield-breach ripple (~1.2s duration so Hive pass-through is clearly readable)
         state.effects.push({
-          x: z.x + Math.cos(ang) * shieldR,
-          y: z.y + Math.sin(ang) * shieldR,
-          radius: 5,
-          maxRadius: 26,
+          x: rx,
+          y: ry,
+          radius: 8,
+          maxRadius: 56,
           color: "#4ade80",
-          fill: "rgba(74, 222, 128, 0.16)",
-          lineWidth: 2.2,
-          alpha: 0.78,
-          speed: 5.2,
-          decay: 1.9,
+          fill: "rgba(74, 222, 128, 0.24)",
+          lineWidth: 3.4,
+          alpha: 0.96,
+          speed: 3.0,
+          decay: 0.78,
+        });
+        state.effects.push({
+          x: rx,
+          y: ry,
+          radius: 4,
+          maxRadius: 34,
+          color: "#bbf7d0",
+          lineWidth: 2.4,
+          alpha: 0.95,
+          speed: 4.2,
+          decay: 1.05,
         });
       }
     }

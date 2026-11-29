@@ -22,13 +22,27 @@ impl World {
         unit_hit_r: f32,
     ) -> UnitTarget {
         let should_rescan = ((cur_tick.wrapping_add(u.id)) & 3) == 0;
-        let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
+        // Include a 4 px physical projectile radius pad for ranged shots so rays cannot slip through
+        // narrow vertex joints between adjacent outer buildings to snipe inner connecting modules.
+        let los_pad = if is_ranged { 4.0 } else { my_r * 0.5 + 3.0 };
         let owner_is_hive = ctx.players.get(&u.owner_id).is_some_and(|p| p.is_hive);
 
-        // Hives ONLY attack enemy Generators (kind == 1) and nothing else (no units, no HQ, no other buildings).
+        // Hives target enemy Generators (kind == 1) ONLY for the specific locked_owner of their active order
+        // (once all generators are destroyed and the order is cleared, Hives completely forget about the player
+        // until they violate > 3 generators again) and strictly respect physical LoS.
         if owner_is_hive {
             let locked_owner = raw_order.map(|ro| ro.target_owner_id).unwrap_or(0);
-            // Priority 1: explicit focused generator if still alive (and matches locked_owner if set)
+            if locked_owner == 0 {
+                u.target_id = 0;
+                return UnitTarget {
+                    unit: None,
+                    building: None,
+                    hold_course,
+                };
+            }
+            let mut chosen_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
+                None;
+            // Priority 1: explicit focused generator if still alive (and belongs to locked_owner)
             if let Some(ro) = raw_order {
                 if ro.focus_building_id != 0 {
                     if let Some((bi, (fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind))) = ctx
@@ -39,53 +53,58 @@ impl World {
                         .find(|(_, b)| {
                             b.0 == ro.focus_building_id
                                 && b.5 > 0
-                                && b.1 != 0
-                                && b.1 != u.owner_id
+                                && b.1 == locked_owner
                                 && b.6 == 1
-                                && (locked_owner == 0 || b.1 == locked_owner)
                         })
                     {
-                        u.target_id = fb_id;
-                        u.target_idx = bi;
-                        u.target_is_building = true;
-                        return UnitTarget {
-                            unit: None,
-                            building: Some((fb_id, bi, f_owner, fx, fy, f_br, f_kind)),
-                            hold_course: false,
-                        };
+                        chosen_gen = Some((fb_id, bi, f_owner, fx, fy, f_br, f_kind));
                     }
                 }
             }
-            // Priority 2: nearest enemy generator within aggro range — strictly locked to `target_owner_id`
-            // so punitive squads never re-aggro onto peaceful players (<= 3 generators) along the way.
-            let mut best_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
-                None;
-            let mut best_edge = ctx.aggro_r;
-            ctx.b_grid
-                .for_each_in_radius(u.x, u.y, ctx.aggro_r, |bi, bx, by, d2| {
-                    let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
-                    else {
-                        return;
-                    };
-                    if b_owner == 0 || b_owner == u.owner_id || bhp == 0 || bkind != 1 {
-                        return;
-                    }
-                    if locked_owner != 0 && b_owner != locked_owner {
-                        return;
-                    }
-                    let edge_d = (d2.sqrt() - br).max(0.0);
-                    if edge_d <= best_edge {
-                        best_edge = edge_d;
-                        best_gen = Some((bid, bi, b_owner, bx, by, br, bkind));
-                    }
-                });
-            if let Some((bid, bi, b_owner, bx, by, br, bkind)) = best_gen {
-                u.target_id = bid;
-                u.target_idx = bi;
+            // Priority 2: nearest enemy generator of `locked_owner` within aggro range
+            if chosen_gen.is_none() {
+                let mut best_edge = ctx.aggro_r;
+                ctx.b_grid
+                    .for_each_in_radius(u.x, u.y, ctx.aggro_r, |bi, bx, by, d2| {
+                        let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
+                        else {
+                            return;
+                        };
+                        if b_owner != locked_owner || bhp == 0 || bkind != 1 {
+                            return;
+                        }
+                        let edge_d = (d2.sqrt() - br).max(0.0);
+                        if edge_d <= best_edge {
+                            best_edge = edge_d;
+                            chosen_gen = Some((bid, bi, b_owner, bx, by, br, bkind));
+                        }
+                    });
+            }
+            if let Some((bid, bi, b_owner, bx, by, br, bkind)) = chosen_gen {
+                // Enforce physical LoS so Hive drones never shoot through outer buildings to snipe inner connecting modules
+                let resolved = if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) =
+                    raycast_first_enemy_building(
+                        u.x,
+                        u.y,
+                        bx,
+                        by,
+                        u.owner_id,
+                        los_pad,
+                        ctx.b_grid,
+                        ctx.building_snapshot,
+                        ctx.players,
+                    ) {
+                    let h_owner = ctx.building_snapshot[h_bi].map(|s| s.1).unwrap_or(0);
+                    (h_bid, h_bi, h_owner, h_bx, h_by, h_br, h_bkind)
+                } else {
+                    (bid, bi, b_owner, bx, by, br, bkind)
+                };
+                u.target_id = resolved.0;
+                u.target_idx = resolved.1;
                 u.target_is_building = true;
                 return UnitTarget {
                     unit: None,
-                    building: Some((bid, bi, b_owner, bx, by, br, bkind)),
+                    building: Some(resolved),
                     hold_course: false,
                 };
             }
@@ -525,7 +544,7 @@ impl World {
         // Physical LoS enforcement: if chosen building target is shielded by another live enemy module,
         // redirect attack to the closest blocking enemy module on the ray.
         if let Some((bid, _, _, bx, by, _, _)) = target_building {
-            let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
+            let los_pad = if is_ranged { 4.0 } else { my_r * 0.5 + 3.0 };
             if let Some((h_bid, h_bi, h_bx, h_by, h_br, h_bkind)) = raycast_first_enemy_building(
                 u.x,
                 u.y,

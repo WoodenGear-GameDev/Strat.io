@@ -586,9 +586,18 @@ export function drawProjectiles(
       ctx.stroke();
     } else if (p.kind === 2) {
       ctx.fillStyle = isOwn ? "#81c995" : isHive ? "#4ade80" : "#f28b82";
+      ctx.strokeStyle = isHive ? "#0b2e1b" : "#10141c";
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(x, y, 5, 0, Math.PI * 2);
+      ctx.arc(x, y, isHive ? 6 : 5, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+      if (isHive) {
+        ctx.fillStyle = "#dcfce7";
+        ctx.beginPath();
+        ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
       ctx.fillStyle = isOwn ? "#e8c584" : isHive ? "#4ade80" : "#f28b82";
       ctx.beginPath();

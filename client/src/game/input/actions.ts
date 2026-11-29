@@ -398,6 +398,13 @@ export function handlePrimaryAction(
 
   // 3. Any click/tap OUTSIDE the base (or empty ground inside base in normal mode) ALWAYS controls
   //    drones (PC LMB / touch rally mode) or base (PC RMB / touch base mode), regardless of panel selection.
+  //    Clicking outside the base also clears any active build/upgrade/repair/sell mode.
+  if (!inBaseArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)) {
+    ctrl.state.buildKind = null;
+    ctrl.state.actionMode = null;
+    ctrl.lastPaintedSlotKey = null;
+    ctrl.lastActedBuildingId = null;
+  }
   if (!isTouch || ctrl.state.rallySelectMode) {
     ctrl.sendRally(screenX, screenY);
     return false;

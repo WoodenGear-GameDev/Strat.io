@@ -299,7 +299,7 @@ impl World {
             affected_owners.into_iter().collect();
         affected_sorted.sort_unstable_by_key(|&(oid, _)| oid);
         for (owner_id, (killer_opt, ring, is_hive_owner, victim_hq)) in affected_sorted {
-            let detached = self.prune_orphaned_buildings(owner_id);
+            let detached = self.prune_orphaned_buildings(owner_id, true);
             if self.metrics_enabled && !is_hive_owner {
                 self.metrics.bfs_cascade_modules_lost += detached.len() as u64;
             }

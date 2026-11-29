@@ -267,7 +267,11 @@ impl World {
     /// Iterative fixed-point BFS over built buildings via shared triangle edges to HQ `(0,0)`
     /// combined with support-field check (HQ disk or any living Node's hex disk).
     /// Returns all detached buildings that were removed.
-    pub(super) fn prune_orphaned_buildings(&mut self, player_id: PlayerId) -> Vec<Building> {
+    pub(super) fn prune_orphaned_buildings(
+        &mut self,
+        player_id: PlayerId,
+        leave_ruins: bool,
+    ) -> Vec<Building> {
         if !self.zones.contains_key(&player_id) {
             return Vec::new();
         }
@@ -365,6 +369,7 @@ impl World {
             .map(|(_, n)| n.id)
             .collect();
 
+        let ruin_block_sec = self.config.world.ruin_block_sec.max(0.0);
         let mut detached = Vec::new();
         if !dead_ids.is_empty() {
             let mut i = 0;
@@ -372,7 +377,20 @@ impl World {
                 if self.buildings[i].owner_id == player_id
                     && dead_ids.contains(&self.buildings[i].id)
                 {
-                    detached.push(self.buildings.swap_remove(i));
+                    if leave_ruins && ruin_block_sec > 0.0 {
+                        let snapshot = self.buildings[i].clone();
+                        let b = &mut self.buildings[i];
+                        b.hp = 0;
+                        b.ruin_left = ruin_block_sec;
+                        b.repair_left_sec = 0.0;
+                        b.repair_total_sec = 0.0;
+                        b.repair_hp_left = 0;
+                        b.repair_hp_accum = 0.0;
+                        detached.push(snapshot);
+                        i += 1;
+                    } else {
+                        detached.push(self.buildings.swap_remove(i));
+                    }
                 } else {
                     i += 1;
                 }

@@ -261,7 +261,7 @@ impl World {
         self.buildings.swap_remove(idx);
         self.grant_energy(player_id, energy_refund, 1.25);
         self.grant_trophies(player_id, trophy_refund);
-        let _ = self.prune_orphaned_buildings(player_id);
+        let _ = self.prune_orphaned_buildings(player_id, false);
         None
     }
 

@@ -85,7 +85,13 @@ export function bindPointerEvents(ctrl: InputController): void {
         ctrl.cancelModes();
       } else {
         // Any RMB outside base (or inside base in normal mode) ALWAYS controls base movement & turret focus,
-        // regardless of what is selected in the bottom control panel.
+        // and clears any active build/action mode when clicking outside the base.
+        if (!inBuildArea && (ctrl.state.buildKind !== null || ctrl.state.actionMode !== null)) {
+          ctrl.state.buildKind = null;
+          ctrl.state.actionMode = null;
+          ctrl.lastPaintedSlotKey = null;
+          ctrl.lastActedBuildingId = null;
+        }
         ctrl.issueBaseOrder(e.clientX, e.clientY);
       }
     }

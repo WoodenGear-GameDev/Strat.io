@@ -66,6 +66,8 @@ impl World {
         keys.sort_unstable();
         let map_r = self.config.world.map_radius;
         let turret_cfg = self.config.building_by_kind(2).cloned();
+        // (old_zx, old_zy, zone_r, dx, dy) for rigidly carrying attached patrolling drones with the base
+        let mut engine_moved: HashMap<PlayerId, (f32, f32, f32, f32, f32)> = HashMap::new();
 
         for pid in keys {
             let Some(p) = self.players.get(&pid) else {
@@ -180,9 +182,60 @@ impl World {
                 ny = ny / clamped_r * max_r;
             }
 
+            let mdx = nx - zx;
+            let mdy = ny - zy;
             if let Some(z) = self.zones.get_mut(&pid) {
                 z.x = nx;
                 z.y = ny;
+            }
+            if mdx.abs() > 1e-4 || mdy.abs() > 1e-4 {
+                engine_moved.insert(pid, (zx, zy, zr, mdx, mdy));
+            }
+        }
+        self.carry_attached_patrol_drones(&engine_moved);
+    }
+
+    /// Rigidly translates ONLY drones that are currently patrolling/attached to the base
+    /// (squad == 0, not aggroed `target_id == 0`, no base_rally, and within the patrol orbit radius).
+    /// Combat squads, aggroed drones, and drones flying elsewhere are never affected.
+    fn carry_attached_patrol_drones(
+        &mut self,
+        moved_bases: &HashMap<PlayerId, (f32, f32, f32, f32, f32)>,
+    ) {
+        if moved_bases.is_empty() {
+            return;
+        }
+        let clamp_r = (self.config.world.map_radius - 16.0).max(0.0);
+        let clamp_r2 = clamp_r * clamp_r;
+        let players = &self.players;
+        for u in &mut self.units {
+            if u.hp == 0 || u.squad != 0 || u.target_id != 0 {
+                continue;
+            }
+            let Some(&(old_zx, old_zy, zr, dx, dy)) = moved_bases.get(&u.owner_id) else {
+                continue;
+            };
+            if players
+                .get(&u.owner_id)
+                .is_some_and(|p| p.base_rally.is_some())
+            {
+                continue;
+            }
+            let attach_r = zr + 120.0;
+            let rel_x = u.x - old_zx;
+            let rel_y = u.y - old_zy;
+            if rel_x * rel_x + rel_y * rel_y > attach_r * attach_r {
+                continue;
+            }
+            u.x += dx;
+            u.y += dy;
+            let d2 = u.x * u.x + u.y * u.y;
+            if d2 > clamp_r2 {
+                let d = d2.sqrt();
+                if d > 0.001 {
+                    u.x = u.x / d * clamp_r;
+                    u.y = u.y / d * clamp_r;
+                }
             }
         }
     }
@@ -207,7 +260,7 @@ impl World {
         }
 
         let mut reached_ring: Vec<PlayerId> = Vec::new();
-        let mut pushed_deltas: HashMap<PlayerId, (f32, f32)> = HashMap::new();
+        let mut pushed_bases: HashMap<PlayerId, (f32, f32, f32, f32, f32)> = HashMap::new();
         {
             let players = &self.players;
             for (&pid, z) in &mut self.zones {
@@ -255,11 +308,11 @@ impl World {
                     let step = deficit.min(push_speed * dt);
                     let dx = nx * step;
                     let dy = ny * step;
+                    let old_zx = z.x;
+                    let old_zy = z.y;
                     z.x += dx;
                     z.y += dy;
-                    if p.hq_upgrade_shield {
-                        pushed_deltas.insert(pid, (dx, dy));
-                    }
+                    pushed_bases.insert(pid, (old_zx, old_zy, z.radius, dx, dy));
                     if p.hq_upgrade_shield && (d + step) >= min_r - 1.0 {
                         reached_ring.push(pid);
                     }
@@ -268,17 +321,7 @@ impl World {
                 }
             }
         }
-        if !pushed_deltas.is_empty() {
-            for u in &mut self.units {
-                if u.hp == 0 || u.squad != 0 {
-                    continue;
-                }
-                if let Some(&(dx, dy)) = pushed_deltas.get(&u.owner_id) {
-                    u.x += dx;
-                    u.y += dy;
-                }
-            }
-        }
+        self.carry_attached_patrol_drones(&pushed_bases);
         for pid in reached_ring {
             if let Some(p) = self.players.get_mut(&pid) {
                 p.hq_upgrade_shield = false;
@@ -701,16 +744,16 @@ impl World {
                 let strict_manual = squad_order.is_some() && !owner_is_bot;
                 let has_focus_building = raw_order.is_some_and(|o| o.focus_building_id != 0);
                 // When a player gives a clear ground target point (focus_building_id == 0),
-                // drones MUST fly strictly to that point without aggroing on anything along the way.
-                // Only once they actually arrive at the target point (<= 44 px) do they engage nearby enemies
-                // (and once engaged, `u.target_id != 0` keeps them fighting without ping-ponging back).
+                // drones fly strictly to their own formation slot (`squad_order`) without aggroing along the way.
+                // Checking `squad_order` (not `raw_order`) prevents outer formation slots from oscillating
+                // when their slot offset is > 44 px from `raw_order`.
                 let at_manual_target = strict_manual
                     && !has_focus_building
                     && (u.target_id != 0
-                        || raw_order.is_some_and(|o| {
+                        || squad_order.is_some_and(|o| {
                             let dx = o.target_x - u.x;
                             let dy = o.target_y - u.y;
-                            dx * dx + dy * dy <= 44.0 * 44.0
+                            dx * dx + dy * dy <= 42.0 * 42.0
                         }));
                 let dist_to_order_sq = squad_order.map(|o| {
                     let dx = o.target_x - u.x;
@@ -732,11 +775,9 @@ impl World {
                     my_r * 2.0 + 4.5
                 };
 
-                // Drones explicitly recalled to base (u.target_id == 0, squad 0 far outside patrol orbit)
-                // fly straight home without stopping. Once a patrolling drone aggros onto an enemy
-                // (u.target_id != 0), it NEVER flips into returning_home (eliminates patrol/aggro ping-pong).
+                // Recalled drones (including Hive punitive squads recalled after destroying all generators)
+                // fly straight back to their home base without re-aggroing along the way.
                 let returning_home = !owner_is_bot
-                    && !owner_is_hive
                     && u.squad == 0
                     && u.target_id == 0
                     && raw_order.is_none()
@@ -813,9 +854,10 @@ impl World {
                 if target.hold_course {
                     if let Some(order) = squad_order {
                         let d2 = dist_to_order_sq.unwrap_or(0.0);
-                        if d2 > 64.0 {
+                        // 18 px deadzone + smooth ramp eliminates back-and-forth jitter against separation forces
+                        if d2 > 18.0 * 18.0 {
                             let dist = d2.sqrt();
-                            let slow = (dist / 24.0).clamp(0.25, 1.0);
+                            let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
                             let (dir_x, dir_y) = Self::polar_move_dir(
                                 u.x,
                                 u.y,
@@ -830,9 +872,9 @@ impl World {
                 } else if target.unit.is_none() && target.building.is_none() && u.owner_id != 0 {
                     if let Some(order) = squad_order {
                         let d2 = dist_to_order_sq.unwrap_or(0.0);
-                        if d2 > 64.0 {
+                        if d2 > 18.0 * 18.0 {
                             let dist = d2.sqrt();
-                            let slow = (dist / 24.0).clamp(0.25, 1.0);
+                            let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
                             let (dir_x, dir_y) = Self::polar_move_dir(
                                 u.x,
                                 u.y,

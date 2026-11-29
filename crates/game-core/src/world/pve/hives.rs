@@ -673,7 +673,11 @@ impl World {
             return;
         }
 
-        // Hives ONLY attack enemy Generators (kind == 1): target generators of Lv2+ Ring 1 intruders or nearby attackers
+        // Hives ONLY attack enemy Generators (kind == 1) for:
+        // 1) Lv1 players with > gen_limit generators (handled above in hive_punish_greedy_lv1)
+        // 2) Lv2+ Ring 1 intruders
+        // 3) Players actively raiding this Hive (live enemy units within normal_r of the Hive itself).
+        // Never re-aggro on a peaceful Lv1 player just because their base turrets defended against a punitive wave!
         let mut best_target: Option<(u32, f32, f32, f32)> = None;
         for b in &self.buildings {
             if b.kind != 1 || b.hp == 0 || b.owner_id == 0 || b.owner_id == pid {
@@ -694,7 +698,14 @@ impl World {
             let dy = gy - hz.y;
             let d2 = dx * dx + dy * dy;
             let is_ring1_intruder = op.hq_level >= 2 && (oz.x * oz.x + oz.y * oz.y) < ring1_r2;
-            let triggered = is_ring1_intruder || (under_attack && d2 <= normal_r2);
+            let is_raiding_hive = under_attack
+                && d2 <= normal_r2
+                && self.units.iter().any(|u| {
+                    u.owner_id == b.owner_id
+                        && u.hp > 0
+                        && (u.x - hz.x).powi(2) + (u.y - hz.y).powi(2) <= normal_r2
+                });
+            let triggered = is_ring1_intruder || is_raiding_hive;
             if triggered && best_target.is_none_or(|(_, _, _, bd2)| d2 < bd2) {
                 best_target = Some((b.id, gx, gy, d2));
             }

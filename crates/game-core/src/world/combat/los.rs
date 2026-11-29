@@ -34,6 +34,8 @@ pub(in super::super) fn raycast_first_enemy_building(
     let mut best_t = f32::INFINITY;
     let mut best: Option<(EntityId, usize, f32, f32, f32, u8)> = None;
 
+    let shooter_is_hive = players.get(&shooter_owner).is_some_and(|p| p.is_hive);
+
     b_grid.for_each_in_radius(mid_x, mid_y, query_r, |bi, bx, by, _d2| {
         let Some((bid, b_owner, _, _, br, bhp, bkind)) = building_snap[bi] else {
             return;
@@ -41,7 +43,10 @@ pub(in super::super) fn raycast_first_enemy_building(
         if b_owner == shooter_owner || bhp == 0 {
             return;
         }
-        if b_owner != 0
+        // Non-Hive shooters cannot hit shielded buildings; Hives pierce shields so defender buildings
+        // MUST still physically block Hive LoS (never let Hive shoot inner connecting generators through outer ones!).
+        if !shooter_is_hive
+            && b_owner != 0
             && players
                 .get(&b_owner)
                 .is_some_and(|p| p.spawn_protection_left > 0.0)
