@@ -695,6 +695,7 @@ impl World {
                         target_x: o.target_x + slot_ox,
                         target_y: o.target_y + slot_oy,
                         focus_building_id: o.focus_building_id,
+                        target_owner_id: o.target_owner_id,
                     }
                 });
                 let strict_manual = squad_order.is_some() && !owner_is_bot;

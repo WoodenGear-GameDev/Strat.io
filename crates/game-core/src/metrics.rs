@@ -158,4 +158,19 @@ pub struct SimMetrics {
     pub engines_destroyed: u32,
     pub los_total_shots: u64,
     pub los_redirected_shots: u64,
+    /// Bot AI behavioral telemetry (Section 6)
+    #[serde(default)]
+    pub bot_squad_cmd_switches: u64,
+    #[serde(default)]
+    pub essence_orbs_spawned_amount: f64,
+    #[serde(default)]
+    pub essence_orbs_collected_amount: f64,
+    #[serde(default)]
+    pub essence_orbs_expired_amount: f64,
+    #[serde(default)]
+    pub hive_punitive_triggers_unprotected: u32,
+    #[serde(default)]
+    pub hive_punitive_triggers_defended: u32,
+    #[serde(default)]
+    pub shielded_attack_attempts: u32,
 }

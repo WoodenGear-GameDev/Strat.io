@@ -8,6 +8,8 @@ pub struct SquadOrder {
     pub target_x: f32,
     pub target_y: f32,
     pub focus_building_id: EntityId,
+    /// Optional strict owner lock (used by Hive punitive squads so they never re-aggro on peaceful players).
+    pub target_owner_id: PlayerId,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -42,6 +44,58 @@ pub struct EssenceOrb {
     pub ttl: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SquadMission {
+    Rally,
+    VacuumOrbs,
+    ContestBeacon,
+    SiegeBase,
+    RaidHive,
+    DefendHome,
+    Scout,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SquadMissionState {
+    pub mission: SquadMission,
+    pub target_player_id: PlayerId,
+    pub target_attractor_id: EntityId,
+    pub target_pos: Option<(f32, f32)>,
+    pub commit_until_tick: u64,
+    pub orb_sweep_until_tick: u64,
+    pub defend_hold_until_tick: u64,
+    pub last_cmd_tick: u64,
+    pub last_cmd_target_pos: Option<(f32, f32)>,
+    pub last_cmd_focus_id: Option<EntityId>,
+    pub last_mission_utility: f32,
+    pub prev_total_hp: u32,
+    pub prev_hp_tick: u64,
+    pub recent_dps_pct_per_sec: f32,
+    pub watched_kill_target: Option<(u8, EntityId, f32, f32)>, // (0=beacon, 1=player_hq, id, x, y)
+}
+
+impl Default for SquadMissionState {
+    fn default() -> Self {
+        Self {
+            mission: SquadMission::Rally,
+            target_player_id: 0,
+            target_attractor_id: 0,
+            target_pos: None,
+            commit_until_tick: 0,
+            orb_sweep_until_tick: 0,
+            defend_hold_until_tick: 0,
+            last_cmd_tick: 0,
+            last_cmd_target_pos: None,
+            last_cmd_focus_id: None,
+            last_mission_utility: 0.0,
+            prev_total_hp: 0,
+            prev_hp_tick: 0,
+            recent_dps_pct_per_sec: 0.0,
+            watched_kill_target: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BotKnownTarget {
     pub x: f32,
@@ -57,6 +111,7 @@ pub struct BotKnownTarget {
     pub observed_at_sec: f32,
     pub is_full_intel: bool,
     pub is_hive: bool,
+    pub shield_sec: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +159,7 @@ pub struct PlayerState {
     pub bot_archetype: u8,
     pub hq_upgrade_shield: bool,
     pub bot_known_intel: HashMap<PlayerId, BotKnownTarget>,
+    pub bot_mission: SquadMissionState,
     pub bot_scout_angle: f32,
     pub last_teleport_sec: f32,
     pub squads: HashMap<u8, SquadOrder>,

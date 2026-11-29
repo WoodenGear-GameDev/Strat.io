@@ -200,6 +200,36 @@ export function drawZones(
       ctx.beginPath();
       ctx.arc(x, y, shieldR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
       ctx.stroke();
+
+      // Soft green ripple on shield contour where green Hive drones pass through the barrier
+      if (!isHive) {
+        for (const u of state.units.values()) {
+          if (!state.isHivePlayer(u.ownerId)) continue;
+          const up = state.getUnitRenderPos(u.id, 1);
+          const ux = up ? up.x : u.x;
+          const uy = up ? up.y : u.y;
+          const d = Math.hypot(ux - x, uy - y);
+          const delta = Math.abs(d - shieldR);
+          if (delta <= 26) {
+            const strength = 1 - delta / 26;
+            const ang = Math.atan2(uy - y, ux - x);
+            const rx = x + Math.cos(ang) * shieldR;
+            const ry = y + Math.sin(ang) * shieldR;
+            const arcSpan = 0.24 + 0.16 * strength;
+            ctx.strokeStyle = `rgba(74, 222, 128, ${(0.72 * strength).toFixed(2)})`;
+            ctx.lineWidth = 4.2;
+            ctx.beginPath();
+            ctx.arc(x, y, shieldR, ang - arcSpan, ang + arcSpan);
+            ctx.stroke();
+
+            ctx.strokeStyle = `rgba(134, 239, 172, ${(0.55 * strength).toFixed(2)})`;
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.arc(rx, ry, 7 + (1 - strength) * 10, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      }
       ctx.restore();
     }
 

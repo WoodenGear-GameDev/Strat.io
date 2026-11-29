@@ -60,12 +60,107 @@ impl World {
             self.hive_aggro_step(pid);
         }
 
+        // Validate active Hive punitive squads: once dispatched, a punitive squad keeps destroying
+        // ALL of the violator's generators until every generator is gone or the squad dies
+        // (or the victim upgraded to Lv2+ and left Ring 1). New squads are still only dispatched
+        // when a Lv1 player has > gen_limit generators.
+        let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
+        for &pid in &live_hives {
+            self.hive_validate_active_squads(pid);
+        }
+
         // Balance Guardian immediate check: if any Lv1 player has > limit generators,
         // dispatch punitive squads immediately without waiting for the regrow cooldown.
-        let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
         if gen_limit > 0 && self.has_greedy_lv1_player(gen_limit) {
             for pid in live_hives {
                 self.hive_punish_greedy_lv1(pid, gen_limit);
+            }
+        }
+    }
+
+    fn hive_validate_active_squads(&mut self, pid: PlayerId) {
+        let Some(squads_snapshot) = self.players.get(&pid).map(|p| {
+            let mut v: Vec<(u8, u32, PlayerId)> = p
+                .squads
+                .iter()
+                .map(|(&sq, o)| (sq, o.focus_building_id, o.target_owner_id))
+                .collect();
+            v.sort_unstable_by_key(|&(sq, _, _)| sq);
+            v
+        }) else {
+            return;
+        };
+        if squads_snapshot.is_empty() {
+            return;
+        }
+        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
+        let mut to_cancel: Vec<u8> = Vec::new();
+        let mut to_retarget: Vec<(u8, u32, f32, f32)> = Vec::new();
+
+        for (sq, focus_bid, target_owner) in squads_snapshot {
+            if target_owner == 0 {
+                continue;
+            }
+            let Some(victim) = self.players.get(&target_owner) else {
+                to_cancel.push(sq);
+                continue;
+            };
+            let Some(vz) = self.zones.get(&target_owner) else {
+                to_cancel.push(sq);
+                continue;
+            };
+            let live_gens: Vec<(u32, f32, f32)> = self
+                .buildings
+                .iter()
+                .filter(|b| b.owner_id == target_owner && b.kind == 1 && b.hp > 0)
+                .map(|b| (b.id, vz.x + b.rel_x, vz.y + b.rel_y))
+                .collect();
+
+            // Already-dispatched squad finishes ALL remaining generators of `target_owner`
+            // until either no generators remain, the squad dies, or a Lv2+ target leaves Ring 1.
+            let still_valid = if victim.hq_level == 1 {
+                !live_gens.is_empty()
+            } else {
+                !live_gens.is_empty() && (vz.x * vz.x + vz.y * vz.y) < ring1_r2
+            };
+            if !still_valid {
+                to_cancel.push(sq);
+                continue;
+            }
+            // If focused generator died while victim still has live generators, lock onto the next one
+            let focus_alive = live_gens.iter().any(|&(gid, _, _)| gid == focus_bid);
+            if !focus_alive {
+                if let Some(&(next_gid, gx, gy)) = live_gens.first() {
+                    to_retarget.push((sq, next_gid, gx, gy));
+                }
+            }
+        }
+
+        if !to_cancel.is_empty() {
+            if let Some(p) = self.players.get_mut(&pid) {
+                for &sq in &to_cancel {
+                    p.squads.remove(&sq);
+                }
+                if p.squads.is_empty() {
+                    p.army_mode = ArmyMode::Defend;
+                }
+            }
+            for u in &mut self.units {
+                if u.owner_id == pid && u.hp > 0 && to_cancel.contains(&u.squad) {
+                    u.squad = 0;
+                    u.target_id = 0;
+                }
+            }
+        }
+        if !to_retarget.is_empty() {
+            if let Some(p) = self.players.get_mut(&pid) {
+                for (sq, next_gid, gx, gy) in to_retarget {
+                    if let Some(o) = p.squads.get_mut(&sq) {
+                        o.focus_building_id = next_gid;
+                        o.target_x = gx;
+                        o.target_y = gy;
+                    }
+                }
             }
         }
     }
@@ -190,6 +285,7 @@ impl World {
             bot_archetype: 0,
             hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),
+            bot_mission: crate::types::SquadMissionState::default(),
             bot_scout_angle: 0.0,
             last_teleport_sec: -100.0,
             squads: HashMap::new(),
@@ -507,8 +603,8 @@ impl World {
             .map(|p| p.squads.values().map(|o| (o.target_x, o.target_y)).collect())
             .unwrap_or_default();
 
-        let mut best: Option<(u32, f32, f32, f32)> = None;
-        for (_victim_id, (cnt, gen_pos)) in gen_counts {
+        let mut best: Option<(PlayerId, u32, f32, f32, f32)> = None;
+        for (victim_id, (cnt, gen_pos)) in gen_counts {
             if cnt <= gen_limit {
                 continue;
             }
@@ -523,12 +619,24 @@ impl World {
                 continue;
             }
             let d2 = (tx - hz.x) * (tx - hz.x) + (ty - hz.y) * (ty - hz.y);
-            if best.is_none_or(|(_, _, _, bd2)| d2 < bd2) {
-                best = Some((gen_id, tx, ty, d2));
+            if best.is_none_or(|(_, _, _, _, bd2)| d2 < bd2) {
+                best = Some((victim_id, gen_id, tx, ty, d2));
             }
         }
 
-        if let Some((gen_id, tx, ty, _)) = best {
+        if let Some((victim_id, gen_id, tx, ty, _)) = best {
+            if self.metrics_enabled {
+                let victim_turrets = self
+                    .buildings
+                    .iter()
+                    .filter(|b| b.owner_id == victim_id && b.kind == 2 && b.hp > 0)
+                    .count();
+                if victim_turrets >= 2 {
+                    self.metrics.hive_punitive_triggers_defended += 1;
+                } else {
+                    self.metrics.hive_punitive_triggers_unprotected += 1;
+                }
+            }
             let _ = self.apply_command(
                 pid,
                 ClientMessage::SetSquadTarget {

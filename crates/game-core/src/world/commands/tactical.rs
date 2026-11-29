@@ -17,6 +17,16 @@ impl World {
         if !target_x.is_finite() || !target_y.is_finite() {
             return None;
         }
+        let caller_is_bot = self
+            .players
+            .get(&player_id)
+            .is_some_and(|p| p.is_bot && !p.is_hive);
+        if self.metrics_enabled && caller_is_bot && (mode == 0 || mode == 1) {
+            self.metrics.bot_squad_cmd_switches += 1;
+            if mode == 1 && self.point_targets_shielded_enemy(player_id, target_x, target_y, 0) {
+                self.metrics.shielded_attack_attempts += 1;
+            }
+        }
         if mode == 2 {
             if let Some(player) = self.players.get_mut(&player_id) {
                 if !player.is_hive && !player.is_bot {
@@ -101,6 +111,7 @@ impl World {
                                     target_x,
                                     target_y,
                                     focus_building_id: 0,
+                                    target_owner_id: 0,
                                 },
                             );
                         }
@@ -157,6 +168,7 @@ impl World {
                                     target_x,
                                     target_y,
                                     focus_building_id: 0,
+                                    target_owner_id: 0,
                                 })
                             } else {
                                 None
@@ -180,6 +192,7 @@ impl World {
                                     target_x,
                                     target_y,
                                     focus_building_id: 0,
+                                    target_owner_id: 0,
                                 },
                             );
                             assigned_squad = Some(new_id);
@@ -212,6 +225,7 @@ impl World {
                                 target_x,
                                 target_y,
                                 focus_building_id: 0,
+                                target_owner_id: 0,
                             },
                         );
                     }
@@ -257,6 +271,16 @@ impl World {
             return Some(3);
         }
         if focus_building_id != 0 {
+            let caller_is_bot = self
+                .players
+                .get(&player_id)
+                .is_some_and(|p| p.is_bot && !p.is_hive);
+            if self.metrics_enabled
+                && caller_is_bot
+                && self.point_targets_shielded_enemy(player_id, target_x, target_y, focus_building_id)
+            {
+                self.metrics.shielded_attack_attempts += 1;
+            }
             let valid = self.buildings.iter().any(|b| {
                 b.id == focus_building_id && b.hp > 0 && b.owner_id != player_id
             });
@@ -298,6 +322,7 @@ impl World {
             return Some(3);
         }
         let mut resolved_focus = 0_u32;
+        let mut resolved_owner = 0_u32;
         if focus_building_id != 0 {
             if let Some(b) = self
                 .buildings
@@ -305,6 +330,7 @@ impl World {
                 .find(|b| b.id == focus_building_id && b.hp > 0 && b.owner_id != player_id)
             {
                 resolved_focus = b.id;
+                resolved_owner = b.owner_id;
                 if b.owner_id == 0 {
                     target_x = b.rel_x;
                     target_y = b.rel_y;
@@ -314,10 +340,26 @@ impl World {
                 }
             }
         }
+        if self.metrics_enabled
+            && self
+                .players
+                .get(&player_id)
+                .is_some_and(|p| p.is_bot && !p.is_hive)
+        {
+            self.metrics.bot_squad_cmd_switches += 1;
+            if self.point_targets_shielded_enemy(player_id, target_x, target_y, resolved_focus) {
+                self.metrics.shielded_attack_attempts += 1;
+            }
+        }
         let order = SquadOrder {
             target_x,
             target_y,
             focus_building_id: resolved_focus,
+            target_owner_id: if self.players.get(&player_id).is_some_and(|p| p.is_hive) {
+                resolved_owner
+            } else {
+                0
+            },
         };
         let is_single_squad_player = self
             .players
@@ -638,5 +680,43 @@ impl World {
                 );
             }
         }
+    }
+
+    fn point_targets_shielded_enemy(
+        &self,
+        player_id: PlayerId,
+        tx: f32,
+        ty: f32,
+        focus_building_id: u32,
+    ) -> bool {
+        if focus_building_id != 0 {
+            if let Some(b) = self.buildings.iter().find(|b| b.id == focus_building_id) {
+                if b.owner_id != 0
+                    && b.owner_id != player_id
+                    && self
+                        .players
+                        .get(&b.owner_id)
+                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                {
+                    return true;
+                }
+            }
+        }
+        for (&zid, z) in &self.zones {
+            if zid == player_id {
+                continue;
+            }
+            if self
+                .players
+                .get(&zid)
+                .is_some_and(|p| !p.is_hive && p.spawn_protection_left > 0.0)
+            {
+                let r = z.radius + 36.0;
+                if (tx - z.x).powi(2) + (ty - z.y).powi(2) <= r * r {
+                    return true;
+                }
+            }
+        }
+        false
     }
 }

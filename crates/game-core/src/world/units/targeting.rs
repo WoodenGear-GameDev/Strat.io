@@ -27,7 +27,8 @@ impl World {
 
         // Hives ONLY attack enemy Generators (kind == 1) and nothing else (no units, no HQ, no other buildings).
         if owner_is_hive {
-            // Priority 1: explicit focused generator if still alive
+            let locked_owner = raw_order.map(|ro| ro.target_owner_id).unwrap_or(0);
+            // Priority 1: explicit focused generator if still alive (and matches locked_owner if set)
             if let Some(ro) = raw_order {
                 if ro.focus_building_id != 0 {
                     if let Some((bi, (fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind))) = ctx
@@ -41,6 +42,7 @@ impl World {
                                 && b.1 != 0
                                 && b.1 != u.owner_id
                                 && b.6 == 1
+                                && (locked_owner == 0 || b.1 == locked_owner)
                         })
                     {
                         u.target_id = fb_id;
@@ -54,7 +56,8 @@ impl World {
                     }
                 }
             }
-            // Priority 2: nearest enemy generator within aggro range (or near order point)
+            // Priority 2: nearest enemy generator within aggro range — strictly locked to `target_owner_id`
+            // so punitive squads never re-aggro onto peaceful players (<= 3 generators) along the way.
             let mut best_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
                 None;
             let mut best_edge = ctx.aggro_r;
@@ -65,6 +68,9 @@ impl World {
                         return;
                     };
                     if b_owner == 0 || b_owner == u.owner_id || bhp == 0 || bkind != 1 {
+                        return;
+                    }
+                    if locked_owner != 0 && b_owner != locked_owner {
                         return;
                     }
                     let edge_d = (d2.sqrt() - br).max(0.0);

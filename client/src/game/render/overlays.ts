@@ -435,6 +435,42 @@ export function drawOverlays(
       ctx.stroke();
       ctx.setLineDash([]);
     }
+
+    // Warn Lv1 players before placing a 4th+ generator that it attracts Hive punitive squads (passes through shield)
+    if (state.buildKind === 1 && state.getHqLevel() === 1) {
+      const genLimit = state.balance.pve?.hive_greedy_lv1_gen_limit ?? 3;
+      if (genLimit > 0) {
+        let ownGens = 0;
+        for (const b of state.buildings.values()) {
+          if (b.ownerId === state.playerId && b.kind === 1 && b.hp > 0) {
+            ownGens += 1;
+          }
+        }
+        if (ownGens >= genLimit) {
+          const label = "Привлечёт Улей (проходит сквозь щит)";
+          ctx.save();
+          ctx.font = "600 11px system-ui, sans-serif";
+          const tw = ctx.measureText(label).width;
+          const padX = 8;
+          const boxW = tw + padX * 2;
+          const boxH = 22;
+          const bx = previewX - boxW * 0.5;
+          const by = previewY - 40;
+          ctx.fillStyle = "rgba(11, 46, 27, 0.88)";
+          ctx.strokeStyle = "rgba(74, 222, 128, 0.78)";
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.roundRect(bx, by, boxW, boxH, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#86efac";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, previewX, by + boxH * 0.5 + 0.5);
+          ctx.restore();
+        }
+      }
+    }
   }
 }
 

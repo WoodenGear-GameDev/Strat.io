@@ -54,27 +54,39 @@ impl World {
         let top3_ids: Vec<PlayerId> = ranked.into_iter().take(3).map(|(id, _)| id).collect();
 
         for (pid, arch) in ready_bots {
-            let mut memory = self
+            let (mut memory, mut mission, mut scout_ang) = self
                 .players
                 .get_mut(&pid)
-                .map(|p| std::mem::take(&mut p.bot_known_intel))
+                .map(|p| {
+                    (
+                        std::mem::take(&mut p.bot_known_intel),
+                        p.bot_mission,
+                        p.bot_scout_angle,
+                    )
+                })
                 .unwrap_or_default();
-            let mut scout_ang = self
-                .players
-                .get(&pid)
-                .map(|p| p.bot_scout_angle)
-                .unwrap_or(0.0);
 
             let Some(view) = self.build_bot_view_and_update_memory(pid, &top3_ids, &mut memory)
             else {
+                if let Some(p) = self.players.get_mut(&pid) {
+                    p.bot_known_intel = memory;
+                }
                 continue;
             };
 
             let profile = bot_profile(arch);
-            self.bot_run_utility_brain(pid, &profile, &view, &memory, &mut scout_ang);
+            self.bot_run_three_contour_brain(
+                pid,
+                &profile,
+                &view,
+                &memory,
+                &mut mission,
+                &mut scout_ang,
+            );
 
             if let Some(p) = self.players.get_mut(&pid) {
                 p.bot_known_intel = memory;
+                p.bot_mission = mission;
                 p.bot_scout_angle = scout_ang;
             }
         }

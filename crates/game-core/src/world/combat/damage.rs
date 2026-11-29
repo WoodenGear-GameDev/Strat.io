@@ -96,22 +96,32 @@ impl World {
                     }
                 }
 
-                let base_e = unit_cost * 0.35;
-                let base_s = unit_cost * self.config.world.drone_kill_score_mult;
-
-                let gained_e = (base_e * ring_bonus).round();
-                let gained_s = (base_s * ring_bonus).round() as u32;
+                let (gained_e, gained_s) = if victim_is_hive {
+                    // Killing Hive drones grants 0 Energy, 0 Essence, and 0 Score so repelling punitive waves
+                    // is strictly an expense, never an energy farm.
+                    (0.0_f32, 0_u32)
+                } else {
+                    let base_e = unit_cost * 0.35;
+                    let base_s = unit_cost * self.config.world.drone_kill_score_mult;
+                    ((base_e * ring_bonus).round(), (base_s * ring_bonus).round() as u32)
+                };
                 let mut killer_is_hive = false;
                 if let Some(p) = self.players.get_mut(&k) {
                     killer_is_hive = p.is_hive;
-                    p.score += gained_s;
-                    p.kills += 1;
+                    if gained_s > 0 {
+                        p.score += gained_s;
+                    }
+                    if !victim_is_hive {
+                        p.kills += 1;
+                    }
                 }
                 if self.metrics_enabled && !killer_is_hive && gained_s > 0 {
                     let s_idx = if victim_is_hive { 3 } else { 0 };
                     self.metrics.score_by_source[s_idx] += u64::from(gained_s);
                 }
-                self.grant_energy(k, gained_e, 1.25);
+                if gained_e > 0.0 {
+                    self.grant_energy(k, gained_e, 1.25);
+                }
             }
         }
 

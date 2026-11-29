@@ -48,6 +48,14 @@ impl World {
             let mut best: Option<((f32, f32), f32)> = None;
             for &(q, r) in &cache.free_hexes {
                 let (cx, cy) = hex_to_rel(q, r);
+                // Ruin filter (ruin_block_sec = 3s): skip hexes occupied by own active ruins
+                if view
+                    .own_ruins
+                    .iter()
+                    .any(|&(rx, ry)| (cx - rx).hypot(cy - ry) < 28.0)
+                {
+                    continue;
+                }
                 let dist_hq = cx.hypot(cy);
                 let score = match build_kind {
                     2 => {
@@ -134,6 +142,14 @@ impl World {
             // Generators: pack 3 rhombuses per inner hex to preserve large hex slots
             let mut best: Option<((f32, f32), f32)> = None;
             for &(tris, (mx, my)) in &cache.free_rhombuses {
+                // Ruin filter: skip rhombuses blocked by own active ruins
+                if view
+                    .own_ruins
+                    .iter()
+                    .any(|&(rx, ry)| (mx - rx).hypot(my - ry) < 22.0)
+                {
+                    continue;
+                }
                 let dist_hq = mx.hypot(my);
                 let mut shared_hex_bonus = 0.0_f32;
                 for (hq_q, hq_r, _) in tris {
@@ -163,19 +179,24 @@ impl World {
             let slot = barrack_idx % 4;
             barrack_idx += 1;
             let desired_utype = if profile.scout_barrack_only {
-                0_u8
+                // TurretDropper: upgrade 1st barrack to Lv2 on HQ Lv1 and train Archers (265 px) for R1 Beacons & orbs
+                if b.level >= 2 { 1_u8 } else { 0_u8 }
             } else if profile.prefer_node_snipe {
-                // NodeSniper: Raider-heavy for +15% vs Generators & fast surgical strikes
-                match b.level {
-                    3.. => [0_u8, 0, 1, 0][slot],
-                    2 => [0_u8, 1, 0, 0][slot],
-                    _ => 0,
+                // NodeSniper: Archers on Lv1 to exit Ring 1 cleanly; Raider-heavy surgical strikes on Lv2-3
+                if view.hq_lvl <= 1 {
+                    if b.level >= 2 { 1_u8 } else { 0_u8 }
+                } else {
+                    match b.level {
+                        3.. => [0_u8, 0, 1, 0][slot],
+                        2 => [0_u8, 1, 0, 0][slot],
+                        _ => 0,
+                    }
                 }
             } else if profile.turret_share == 0.0 {
-                // SwarmSiege: Archers vs Lv1-Lv2 turrets, Titans + Archers in Lv3 endgame
+                // SwarmSiege: Archers vs Lv1-Lv2 turrets/Hives/Beacons, Titans + Archers in Lv3 endgame
                 match b.level {
                     3.. => [2_u8, 1, 2, 1][slot],
-                    2 => [1_u8, 1, 0, 1][slot],
+                    2 => [1_u8, 1, 1, 0][slot],
                     _ => 0,
                 }
             } else if profile.id == BotProfileId::TempoHybrid {
@@ -186,10 +207,10 @@ impl World {
                     _ => 0,
                 }
             } else {
-                // BorderBully / Opportunist / GreedyTurtle
+                // BorderBully / Opportunist / GreedyTurtle: 1st Lv2 barrack always Archers
                 match b.level {
                     3.. => [1_u8, 2, 0, 1][slot],
-                    2 => [1_u8, 0, 1, 0][slot],
+                    2 => [1_u8, 1, 0, 1][slot],
                     _ => 0,
                 }
             };

@@ -125,6 +125,7 @@ impl World {
             bot_archetype,
             hq_upgrade_shield: false,
             bot_known_intel: HashMap::new(),
+            bot_mission: crate::types::SquadMissionState::default(),
             bot_scout_angle: self.rng.gen_range(0.0..TAU),
             last_teleport_sec: -100.0,
             squads: HashMap::new(),

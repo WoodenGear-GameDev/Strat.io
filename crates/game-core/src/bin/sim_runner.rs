@@ -103,6 +103,20 @@ struct AggregatedReport {
     engines_destroyed_per_min: f64,
     #[serde(default)]
     los_redirected_shots_pct: f64,
+    #[serde(default)]
+    squad_cmd_switches_per_min: f64,
+    #[serde(default)]
+    essence_orbs_collected_pct: f64,
+    #[serde(default)]
+    essence_orbs_expired_pct: f64,
+    #[serde(default)]
+    hive_punitive_triggers_unprotected: u32,
+    #[serde(default)]
+    hive_punitive_triggers_defended: u32,
+    #[serde(default)]
+    shielded_attack_attempts: u32,
+    #[serde(default)]
+    lv1_to_lv2_conversion_pct: f64,
 }
 
 fn profile_bot_slots(bots: usize, idx: usize) -> usize {
@@ -273,6 +287,13 @@ fn run_batch(
         agg.engines_destroyed += m.engines_destroyed;
         agg.los_total_shots += m.los_total_shots;
         agg.los_redirected_shots += m.los_redirected_shots;
+        agg.bot_squad_cmd_switches += m.bot_squad_cmd_switches;
+        agg.essence_orbs_spawned_amount += m.essence_orbs_spawned_amount;
+        agg.essence_orbs_collected_amount += m.essence_orbs_collected_amount;
+        agg.essence_orbs_expired_amount += m.essence_orbs_expired_amount;
+        agg.hive_punitive_triggers_unprotected += m.hive_punitive_triggers_unprotected;
+        agg.hive_punitive_triggers_defended += m.hive_punitive_triggers_defended;
+        agg.shielded_attack_attempts += m.shielded_attack_attempts;
     }
 
     let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
@@ -340,6 +361,12 @@ fn run_batch(
     let total_min = (agg.total_sec / 60.0).max(0.001);
     let total_ticks = agg.ticks.max(1) as f64;
     let total_causes = agg.hq_death_causes.iter().sum::<u32>().max(1) as f64;
+    let total_bot_alive_ticks: u64 = agg.profile_alive_ticks.iter().sum();
+    let tick_rate_f = f64::from(config.world.tick_rate.max(1));
+    let total_bot_min = (total_bot_alive_ticks as f64 / (tick_rate_f * 60.0)).max(0.001);
+    let total_spawns: u32 = agg.profile_spawns.iter().sum();
+    let lv2_upgrades = agg.time_to_lv2_sec.len();
+    let orb_spawned = agg.essence_orbs_spawned_amount.max(1.0);
 
     AggregatedReport {
         balance_path: balance_path.to_string(),
@@ -426,6 +453,13 @@ fn run_batch(
         los_redirected_shots_pct: (agg.los_redirected_shots as f64
             / agg.los_total_shots.max(1) as f64)
             * 100.0,
+        squad_cmd_switches_per_min: agg.bot_squad_cmd_switches as f64 / total_bot_min,
+        essence_orbs_collected_pct: (agg.essence_orbs_collected_amount / orb_spawned) * 100.0,
+        essence_orbs_expired_pct: (agg.essence_orbs_expired_amount / orb_spawned) * 100.0,
+        hive_punitive_triggers_unprotected: agg.hive_punitive_triggers_unprotected,
+        hive_punitive_triggers_defended: agg.hive_punitive_triggers_defended,
+        shielded_attack_attempts: agg.shielded_attack_attempts,
+        lv1_to_lv2_conversion_pct: (lv2_upgrades as f64 / f64::from(total_spawns.max(1))) * 100.0,
     }
 }
 
@@ -569,6 +603,17 @@ fn print_report(r: &AggregatedReport) {
         "  factories/engines destr/min: {:.2} / {:.2} | los_redirected_shots_pct: {:.1}%",
         r.factories_destroyed_per_min, r.engines_destroyed_per_min, r.los_redirected_shots_pct
     );
+    println!(
+        "  bot_ai:                      squad_switches/min={:.1}  shielded_atk={}  lv1->lv2_conv={:.1}%",
+        r.squad_cmd_switches_per_min, r.shielded_attack_attempts, r.lv1_to_lv2_conversion_pct
+    );
+    println!(
+        "  essence_orbs:                collected={:.1}%  expired={:.1}% | hive_punish: unprot={}  def={}",
+        r.essence_orbs_collected_pct,
+        r.essence_orbs_expired_pct,
+        r.hive_punitive_triggers_unprotected,
+        r.hive_punitive_triggers_defended,
+    );
 
     println!("\n[5] Kill Matrix (rows=killer, cols=victim):");
     print!("{:<14}", "");
@@ -605,6 +650,14 @@ fn print_diff(a: &AggregatedReport, b: &AggregatedReport) {
         b.pvp_unit_kills_per_min_ring[0] - a.pvp_unit_kills_per_min_ring[0],
         b.pvp_unit_kills_per_min_ring[1] - a.pvp_unit_kills_per_min_ring[1],
         b.pvp_unit_kills_per_min_ring[2] - a.pvp_unit_kills_per_min_ring[2],
+    );
+    println!(
+        "  Bot AI: squad_sw/min={:+.1} | orbs_col={:+.1}% | shielded_atk={:+} | lv1->lv2_conv={:+.1}% | beacons={:+}",
+        b.squad_cmd_switches_per_min - a.squad_cmd_switches_per_min,
+        b.essence_orbs_collected_pct - a.essence_orbs_collected_pct,
+        (b.shielded_attack_attempts as i64) - (a.shielded_attack_attempts as i64),
+        b.lv1_to_lv2_conversion_pct - a.lv1_to_lv2_conversion_pct,
+        (b.beacons_destroyed as i64) - (a.beacons_destroyed as i64),
     );
     for i in 0..NUM_BOT_PROFILES {
         let a_slots = if a.profiles[i].bot_slots > 0 {

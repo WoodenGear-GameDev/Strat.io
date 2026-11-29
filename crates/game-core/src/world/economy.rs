@@ -124,6 +124,9 @@ impl World {
         if total_amount <= 0.0 || !total_amount.is_finite() {
             return;
         }
+        if self.metrics_enabled {
+            self.metrics.essence_orbs_spawned_amount += f64::from(total_amount);
+        }
         const MAX_ESSENCE_ORBS: usize = 1200;
         const ORB_TTL_SEC: f32 = 90.0;
 
@@ -156,7 +159,10 @@ impl World {
                         worst_idx = idx;
                     }
                 }
-                self.essence_orbs.swap_remove(worst_idx);
+                let evicted = self.essence_orbs.swap_remove(worst_idx);
+                if self.metrics_enabled {
+                    self.metrics.essence_orbs_expired_amount += f64::from(evicted.amount);
+                }
             }
         }
 
@@ -281,6 +287,7 @@ impl World {
         }
 
         let mut collected: Vec<(PlayerId, f32)> = Vec::new();
+        let mut expired_amt: f64 = 0.0;
         let players = &self.players;
         let units = &self.units;
         let unit_grid = &self.unit_grid;
@@ -289,6 +296,7 @@ impl World {
             orb.age += dt;
             orb.ttl -= dt;
             if orb.ttl <= 0.0 {
+                expired_amt += f64::from(orb.amount);
                 return false;
             }
 
@@ -381,7 +389,13 @@ impl World {
             true
         });
 
+        if self.metrics_enabled {
+            self.metrics.essence_orbs_expired_amount += expired_amt;
+        }
         for (pid, amt) in collected {
+            if self.metrics_enabled {
+                self.metrics.essence_orbs_collected_amount += f64::from(amt);
+            }
             self.grant_trophies(pid, amt);
             if let Some(tl) = self.telemetry.as_mut() {
                 tl.log_income(pid, 4, amt);

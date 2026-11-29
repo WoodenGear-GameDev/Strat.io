@@ -43,6 +43,8 @@ pub(super) struct VisibleAttractor {
 /// Strictly fair snapshot-equivalent view for a single bot (zero direct World leaks).
 #[allow(dead_code)]
 pub(super) struct BotView {
+    pub tick: u64,
+    pub tick_rate: u32,
     pub own_zone: Zone,
     pub energy: f32,
     pub energy_cap: f32,
@@ -52,6 +54,8 @@ pub(super) struct BotView {
     pub hq_lvl: u8,
     pub hq_hp: u32,
     pub hq_max_hp: u32,
+    pub own_total_hp: u32,
+    pub own_total_max_hp: u32,
     pub survival_sec: f32,
     pub in_combat: bool,
     pub pending_teleport: bool,
@@ -59,6 +63,7 @@ pub(super) struct BotView {
     pub squad_orders: HashMap<u8, SquadOrder>,
 
     pub own_buildings: Vec<OwnBuildingInfo>,
+    pub own_ruins: Vec<(f32, f32)>,
     pub gens: usize,
     pub turrets: usize,
     pub barracks: usize,
@@ -73,6 +78,10 @@ pub(super) struct BotView {
 
     pub vision_circles: Vec<(f32, f32, f32)>,
     pub own_units_count: usize,
+    pub own_unit_slots: usize,
+    pub own_raiders: usize,
+    pub own_archers: usize,
+    pub own_titans: usize,
     pub own_combat_power: f32,
     pub defending_unit_power: f32,
     pub garrison_count: usize,
@@ -81,7 +90,10 @@ pub(super) struct BotView {
 
     /// Only enemies visible inside `vision_circles` (or global Top-3 / red fog / beacons / intruder wake)
     pub enemy_threat_power: f32,
-    pub visible_zones: Vec<(PlayerId, f32, f32, f32, bool, bool)>, // (pid, x, y, r, is_hive, is_protected)
+    pub enemy_non_hive_threat_power: f32,
+    pub enemy_hive_threat_power: f32,
+    /// (pid, x, y, r, is_hive, shield_sec)
+    pub visible_zones: Vec<(PlayerId, f32, f32, f32, bool, f32)>,
     /// (building_id, owner_id, kind, wx, wy, hp)
     pub visible_enemy_buildings: Vec<(EntityId, PlayerId, u8, f32, f32, u32)>,
     pub visible_enemy_units: Vec<VisibleEnemyUnit>,
@@ -103,6 +115,18 @@ impl BotView {
         }
         false
     }
+
+    #[inline]
+    pub fn target_shield_sec(&self, tid: PlayerId, memory: &HashMap<PlayerId, BotKnownTarget>) -> f32 {
+        if let Some(&(_, _, _, _, _, s)) = self.visible_zones.iter().find(|&&(z, _, _, _, _, _)| z == tid) {
+            return s;
+        }
+        if let Some(kt) = memory.get(&tid) {
+            let elapsed = (self.survival_sec - kt.observed_at_sec).max(0.0);
+            return (kt.shield_sec - elapsed).max(0.0);
+        }
+        0.0
+    }
 }
 
 impl World {
@@ -120,10 +144,13 @@ impl World {
         let ring2_r = self.config.world.ring2_radius;
 
         let mut own_buildings = Vec::with_capacity(24);
+        let mut own_ruins = Vec::with_capacity(8);
         let mut hq_id = 0;
         let mut hq_lvl = player.hq_level;
         let mut hq_hp = 0;
         let mut hq_max_hp = 1;
+        let mut own_total_hp = 0_u32;
+        let mut own_total_max_hp = 0_u32;
         let mut gens = 0;
         let mut turrets = 0;
         let mut barracks = 0;
@@ -137,9 +164,17 @@ impl World {
         let turret_cfg = self.config.building_by_kind(2);
 
         for b in &self.buildings {
-            if b.owner_id != pid || b.hp == 0 {
+            if b.owner_id != pid {
                 continue;
             }
+            if b.hp == 0 {
+                if b.ruin_left > 0.0 {
+                    own_ruins.push((b.rel_x, b.rel_y));
+                }
+                continue;
+            }
+            own_total_hp = own_total_hp.saturating_add(b.hp);
+            own_total_max_hp = own_total_max_hp.saturating_add(b.max_hp.max(1));
             own_buildings.push(OwnBuildingInfo {
                 id: b.id,
                 kind: b.kind,
@@ -191,6 +226,10 @@ impl World {
         vision_circles.push((own_zone.x, own_zone.y, base_vr));
 
         let mut own_units_count = 0_usize;
+        let mut own_unit_slots = 0_usize;
+        let mut own_raiders = 0_usize;
+        let mut own_archers = 0_usize;
+        let mut own_titans = 0_usize;
         let mut own_combat_power = 0.0_f32;
         let mut defending_unit_power = 0.0_f32;
         let mut garrison_count = 0_usize;
@@ -202,12 +241,22 @@ impl World {
             if u.owner_id != pid || u.hp == 0 {
                 continue;
             }
-            let power = match u.kind {
-                2 => 4.2_f32,
-                1 => 1.35,
-                _ => 1.0,
+            let (power, slots) = match u.kind {
+                2 => {
+                    own_titans += 1;
+                    (4.2_f32, 3_usize)
+                }
+                1 => {
+                    own_archers += 1;
+                    (1.35, 2_usize)
+                }
+                _ => {
+                    own_raiders += 1;
+                    (1.0, 1_usize)
+                }
             };
             own_units_count += 1;
+            own_unit_slots += slots;
             own_combat_power += power;
             let dx = u.x - own_zone.x;
             let dy = u.y - own_zone.y;
@@ -250,6 +299,8 @@ impl World {
         let threat_r2 = threat_r * threat_r;
 
         let mut enemy_threat_power = 0.0_f32;
+        let mut enemy_non_hive_threat_power = 0.0_f32;
+        let mut enemy_hive_threat_power = 0.0_f32;
         let mut visible_enemy_units = Vec::new();
         let mut visible_def_power: HashMap<PlayerId, f32> = HashMap::new();
 
@@ -295,6 +346,11 @@ impl World {
                 let dy = u.y - own_zone.y;
                 if dx * dx + dy * dy <= threat_r2 {
                     enemy_threat_power += power;
+                    if self.players.get(&u.owner_id).is_some_and(|op| op.is_hive) {
+                        enemy_hive_threat_power += power;
+                    } else {
+                        enemy_non_hive_threat_power += power;
+                    }
                 }
                 if let Some(ez) = self.zones.get(&u.owner_id) {
                     let edx = u.x - ez.x;
@@ -405,13 +461,14 @@ impl World {
                 top3_positions.push((zid, ez.x, ez.y));
             }
             if in_vis {
+                let shield_sec = ep.spawn_protection_left.max(0.0);
                 visible_zones.push((
                     zid,
                     ez.x,
                     ez.y,
                     ez.radius,
                     ep.is_hive,
-                    ep.spawn_protection_left > 0.0,
+                    shield_sec,
                 ));
                 let center_in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
                     let dx = ez.x - cx;
@@ -441,26 +498,25 @@ impl World {
                     }
                 }
                 let edef = visible_def_power.get(&zid).copied().unwrap_or(0.0);
-                if ep.spawn_protection_left <= 0.0 {
-                    memory.insert(
-                        zid,
-                        BotKnownTarget {
-                            x: ez.x,
-                            y: ez.y,
-                            hq_lvl: ehq_lvl,
-                            hq_hp: ehq_hp,
-                            hq_max_hp: ehq_max,
-                            gens: egens,
-                            turrets: eturs,
-                            turret_power: etur,
-                            defending_unit_power: edef,
-                            trophies: 0.0, // Never peek enemy trophies (snapshot parity)
-                            observed_at_sec: now_sec,
-                            is_full_intel: true,
-                            is_hive: ep.is_hive,
-                        },
-                    );
-                }
+                memory.insert(
+                    zid,
+                    BotKnownTarget {
+                        x: ez.x,
+                        y: ez.y,
+                        hq_lvl: ehq_lvl,
+                        hq_hp: ehq_hp,
+                        hq_max_hp: ehq_max,
+                        gens: egens,
+                        turrets: eturs,
+                        turret_power: etur,
+                        defending_unit_power: edef,
+                        trophies: 0.0, // Never peek enemy trophies (snapshot parity)
+                        observed_at_sec: now_sec,
+                        is_full_intel: true,
+                        is_hive: ep.is_hive,
+                        shield_sec,
+                    },
+                );
             } else if is_top3 {
                 // Only position + coarse radius estimate (no hidden building/trophy peeks)
                 let keep_fresh = memory
@@ -490,6 +546,7 @@ impl World {
                             observed_at_sec: now_sec,
                             is_full_intel: false,
                             is_hive: false,
+                            shield_sec: 0.0,
                         },
                     );
                 }
@@ -522,6 +579,8 @@ impl World {
         }
 
         Some(BotView {
+            tick: u64::from(self.tick),
+            tick_rate: u32::from(self.config.world.tick_rate.max(1)),
             own_zone,
             energy: player.energy,
             energy_cap,
@@ -531,12 +590,15 @@ impl World {
             hq_lvl,
             hq_hp,
             hq_max_hp,
+            own_total_hp,
+            own_total_max_hp: own_total_max_hp.max(1),
             survival_sec: player.survival_sec,
             in_combat: player.is_in_combat(),
             pending_teleport: player.pending_teleport.is_some(),
             reinforce_squad: player.reinforce_squad,
             squad_orders: player.squads.clone(),
             own_buildings,
+            own_ruins,
             gens,
             turrets,
             barracks,
@@ -550,12 +612,18 @@ impl World {
             own_turret_power,
             vision_circles,
             own_units_count,
+            own_unit_slots,
+            own_raiders,
+            own_archers,
+            own_titans,
             own_combat_power,
             defending_unit_power,
             garrison_count,
             live_squads,
             squad_unit_positions,
             enemy_threat_power,
+            enemy_non_hive_threat_power,
+            enemy_hive_threat_power,
             visible_zones,
             visible_enemy_buildings,
             visible_enemy_units,

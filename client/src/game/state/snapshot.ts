@@ -350,6 +350,34 @@ export function applySnapshotToState(
   state.prevUnits = state.units;
   state.units = nextUnits;
 
+  // Spawn soft green shield-entry ripple when a Hive drone passes through a shielded base barrier
+  for (const [uid, u] of nextUnits) {
+    if (!state.isHivePlayer(u.ownerId)) continue;
+    const prevU = state.prevUnits.get(uid);
+    if (!prevU) continue;
+    for (const z of nextZones.values()) {
+      if ((z.flags & 1) === 0 || z.shieldU8 <= 0 || (z.flags & 16) !== 0) continue;
+      const shieldR = z.radius + 18;
+      const prevD = Math.hypot(prevU.x - z.x, prevU.y - z.y);
+      const curD = Math.hypot(u.x - z.x, u.y - z.y);
+      if (prevD > shieldR && curD <= shieldR) {
+        const ang = Math.atan2(u.y - z.y, u.x - z.x);
+        state.effects.push({
+          x: z.x + Math.cos(ang) * shieldR,
+          y: z.y + Math.sin(ang) * shieldR,
+          radius: 5,
+          maxRadius: 26,
+          color: "#4ade80",
+          fill: "rgba(74, 222, 128, 0.16)",
+          lineWidth: 2.2,
+          alpha: 0.78,
+          speed: 5.2,
+          decay: 1.9,
+        });
+      }
+    }
+  }
+
   // Track squad continuity, auto-merges, and death-spot freeze hold
   if (state.playerId !== null) {
     const liveSquads = new Map<number, { sx: number; sy: number; cnt: number }>();
