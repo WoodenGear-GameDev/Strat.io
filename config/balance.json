@@ -238,7 +238,7 @@
           "range": 0.0,
           "projectile_speed": 0.0,
           "spawn_interval_sec": 0.85,
-          "unit_cap_bonus": 4
+          "unit_cap_bonus": 3
         },
         {
           "cost": 210.0,
@@ -251,7 +251,7 @@
           "range": 0.0,
           "projectile_speed": 0.0,
           "spawn_interval_sec": 0.80,
-          "unit_cap_bonus": 5
+          "unit_cap_bonus": 4
         },
         {
           "cost": 450.0,
