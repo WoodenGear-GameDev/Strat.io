@@ -4,9 +4,11 @@ import {
   HEX_SIZE,
   beaconExtRadius,
   beaconExtensionCenter,
+  findLocalRhombusVerts,
   hexKey,
   hexToRel,
   insertHexDisk,
+  isLargeBuilding,
   relToHexRound,
   type ClientGameState,
   type VisionCircle,
@@ -71,73 +73,87 @@ export function drawOverlays(
       ctx.restore();
     };
 
-    if (state.activeSquad > 0) {
-      const order = state.squadOrders.get(state.activeSquad);
-      if (order) {
-        let sx = 0;
-        let sy = 0;
-        let cnt = 0;
-        for (const u of state.units.values()) {
-          if (u.ownerId === state.playerId && u.squad === state.activeSquad) {
-            sx += u.x;
-            sy += u.y;
-            cnt += 1;
-          }
-        }
-        if (cnt > 0) {
-          const cx = sx / cnt;
-          const cy = sy / cnt;
-          const focused = resolveFocusBuilding(order.focusBuildingId);
-          const tx = focused ? focused.x : order.x;
-          const ty = focused ? focused.y : order.y;
-          ctx.save();
-          ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
-          ctx.lineWidth = 1.8;
-          ctx.setLineDash([6, 6]);
-          ctx.beginPath();
-          tracePolarPath(ctx, cx, cy, tx, ty);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          if (!focused) {
-            ctx.beginPath();
-            ctx.arc(tx, ty, 9, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-          ctx.restore();
-          if (focused) {
-            drawFocusReticle(
-              focused.x,
-              focused.y,
-              focused.r,
-              "rgba(232, 197, 132, 0.95)",
-              "rgba(232, 197, 132, 0.14)",
-            );
+    // 1. Always show Drone target ONLY when drones genuinely have an active target and are flying/attacking it
+    const droneOrder = state.squadOrders.get(1);
+    if (droneOrder) {
+      let sx = 0;
+      let sy = 0;
+      let cnt = 0;
+      let anyEnRoute = false;
+      const focused = resolveFocusBuilding(droneOrder.focusBuildingId);
+      const tx = focused ? focused.x : droneOrder.x;
+      const ty = focused ? focused.y : droneOrder.y;
+      for (const u of state.units.values()) {
+        if (u.ownerId === state.playerId && u.squad > 0) {
+          const pos = state.getUnitRenderPos(u.id, alpha);
+          const ux = pos ? pos.x : u.x;
+          const uy = pos ? pos.y : u.y;
+          sx += ux;
+          sy += uy;
+          cnt += 1;
+          if (!anyEnRoute && Math.hypot(ux - tx, uy - ty) > 48) {
+            anyEnRoute = true;
           }
         }
       }
-    } else {
-      const ownZone = zonePositions.get(state.playerId);
-
-      // Base movement / building-focus indicator (blue); no drone target markers when base is selected
-      const baseFocus = resolveFocusBuilding(state.baseFocusBuildingId);
-      if (baseFocus && ownZone) {
+      if (cnt > 0 && (focused !== null || anyEnRoute)) {
+        const cx = sx / cnt;
+        const cy = sy / cnt;
         ctx.save();
-        ctx.strokeStyle = "rgba(116, 179, 255, 0.82)";
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = "rgba(232, 197, 132, 0.78)";
+        ctx.lineWidth = 1.8;
         ctx.setLineDash([6, 6]);
         ctx.beginPath();
-        tracePolarPath(ctx, ownZone.x, ownZone.y, baseFocus.x, baseFocus.y);
+        tracePolarPath(ctx, cx, cy, tx, ty);
         ctx.stroke();
         ctx.setLineDash([]);
+        if (!focused) {
+          ctx.beginPath();
+          ctx.arc(tx, ty, 9, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         ctx.restore();
-        drawFocusReticle(
-          baseFocus.x,
-          baseFocus.y,
-          baseFocus.r,
-          "rgba(116, 179, 255, 0.95)",
-          "rgba(116, 179, 255, 0.16)",
-        );
-      } else if (state.baseMoveTarget && ownZone) {
+        if (focused) {
+          drawFocusReticle(
+            focused.x,
+            focused.y,
+            focused.r,
+            "rgba(232, 197, 132, 0.95)",
+            "rgba(232, 197, 132, 0.14)",
+          );
+        }
+      }
+    }
+
+    // 2. Always show Base target ONLY when base is actively moving (has Engine & not arrived) or focusing a live building
+    const ownZone = zonePositions.get(state.playerId);
+    const baseFocus = resolveFocusBuilding(state.baseFocusBuildingId);
+    if (baseFocus && ownZone) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(116, 179, 255, 0.82)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      tracePolarPath(ctx, ownZone.x, ownZone.y, baseFocus.x, baseFocus.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      drawFocusReticle(
+        baseFocus.x,
+        baseFocus.y,
+        baseFocus.r,
+        "rgba(116, 179, 255, 0.95)",
+        "rgba(116, 179, 255, 0.16)",
+      );
+    } else if (state.baseMoveTarget && ownZone) {
+      let hasEngine = false;
+      for (const b of state.buildings.values()) {
+        if (b.ownerId === state.playerId && b.kind === 6 && b.hp > 0) {
+          hasEngine = true;
+          break;
+        }
+      }
+      if (hasEngine && Math.hypot(ownZone.x - state.baseMoveTarget.x, ownZone.y - state.baseMoveTarget.y) > 18) {
         ctx.save();
         ctx.strokeStyle = "rgba(116, 179, 255, 0.80)";
         ctx.lineWidth = 1.8;
@@ -190,9 +206,9 @@ export function drawOverlays(
     const squadPts = new Map<number, Array<{ x: number; y: number }>>();
     for (const u of state.units.values()) {
       if (u.ownerId !== state.playerId || u.squad === 0) continue;
-      const prev = state.prevUnits.get(u.id);
-      const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-      const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+      const pos = state.getUnitRenderPos(u.id, alpha);
+      const x = pos ? pos.x : u.x;
+      const y = pos ? pos.y : u.y;
       let list = squadPts.get(u.squad);
       if (!list) {
         list = [];
@@ -232,7 +248,11 @@ export function drawOverlays(
       const dstVisible = isOwn || isPointInVision(tp.targetX, tp.targetY, visionCircles);
       if (!srcVisible && !dstVisible) continue;
 
-      const progress = Math.max(0, Math.min(1, tp.progressU8 / 255));
+      const chargeSec = Math.max(0.2, state.balance.world.teleport_charge_sec ?? 1.05);
+      const progress = Math.max(
+        0,
+        Math.min(1, tp.progressU8 / 255 + state.snapElapsedSec / chargeSec),
+      );
       const radius = srcZone?.radius ?? state.balance.world.zone_base_radius;
       const strokeColor = isOwn ? "#baa5e0" : "#ff8a80";
       const fillColor = isOwn ? "rgba(186, 165, 224, 0.14)" : "rgba(255, 138, 128, 0.14)";
@@ -345,48 +365,8 @@ export function drawOverlays(
     return;
   }
 
-  if (state.actionMode !== null && state.playerId !== null && state.hasPointerHover) {
-    const zone = zonePositions.get(state.playerId);
-    if (zone) {
-      let hoveredId: number | null = null;
-      let hoveredPos: { x: number; y: number; r: number } | null = null;
-      let bestDist = Infinity;
-      for (const b of state.buildings.values()) {
-        if (b.ownerId !== state.playerId || b.hp <= 0) continue;
-        const r = getBuildingRadius(state.balance, b.kind);
-        const bx = zone.x + b.relX;
-        const by = zone.y + b.relY;
-        const d = Math.hypot(state.hoverWorldX - bx, state.hoverWorldY - by);
-        if (d <= r + 4 && d < bestDist) {
-          bestDist = d;
-          hoveredId = b.id;
-          hoveredPos = { x: bx, y: by, r };
-        }
-      }
-      if (hoveredId !== null && hoveredPos) {
-        const hovered = state.buildings.get(hoveredId);
-        let strokeColor: string | null = null;
-        if (state.actionMode === "sell") {
-          strokeColor = "#ff7a92";
-        } else if (state.actionMode === "repair") {
-          if (hovered && hovered.hp < hovered.maxHp && hovered.repairDs === 0) {
-            const perHp = state.balance.world.repair_energy_per_hp ?? 0.35;
-            strokeColor = state.energy >= perHp ? "#81c995" : "#f28b82";
-          }
-        } else {
-          strokeColor = "#34e5b5";
-        }
-        if (strokeColor) {
-          ctx.save();
-          ctx.strokeStyle = strokeColor;
-          ctx.lineWidth = 3;
-          ctx.beginPath();
-          ctx.arc(hoveredPos.x, hoveredPos.y, hoveredPos.r + 6, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
-    }
+  if (state.actionMode !== null && state.playerId !== null) {
+    // Action-mode building highlight is rendered on the top-most layer in drawBuildingHighlights
     return;
   }
 
@@ -538,4 +518,80 @@ function tracePolarPath(
     }
   }
   ctx.lineTo(x1, y1);
+}
+
+/**
+ * Renders building selection & action-mode hover highlights on the very top world layer
+ * using exact building geometry (hexagon for large modules, rhombus for generators).
+ */
+export function drawBuildingHighlights(
+  ctx: CanvasRenderingContext2D,
+  state: ClientGameState,
+  zonePositions: Map<number, ZonePosition>,
+): void {
+  if (state.playerId === null) return;
+  const ownZone = zonePositions.get(state.playerId);
+  if (!ownZone) return;
+
+  const drawShapeOutline = (
+    b: { kind: number; relX: number; relY: number },
+    stroke: string,
+    fill: string | undefined,
+    lineWidth: number,
+  ) => {
+    const bx = ownZone.x + b.relX;
+    const by = ownZone.y + b.relY;
+    const rhVerts = !isLargeBuilding(b.kind) ? findLocalRhombusVerts(b.relX, b.relY) : null;
+    if (isLargeBuilding(b.kind) || !rhVerts) {
+      drawHexPolygon(ctx, bx, by, HEX_SIZE - 0.5, fill, stroke, lineWidth);
+    } else {
+      drawRhombusPoly(ctx, ownZone.x, ownZone.y, b.relX, b.relY, rhVerts, 0.96, fill, stroke, lineWidth);
+    }
+  };
+
+  if (state.selectedBuildingId !== null) {
+    const sel = state.buildings.get(state.selectedBuildingId);
+    if (sel && sel.ownerId === state.playerId && sel.hp > 0) {
+      drawShapeOutline(sel, "#e8c584", "rgba(232, 197, 132, 0.10)", 2.6);
+    }
+  }
+
+  if (state.actionMode !== null && state.hasPointerHover) {
+    const hoveredId = state.hitTestOwnBuilding(
+      ownZone,
+      state.hoverWorldX,
+      state.hoverWorldY,
+      false,
+    );
+    if (hoveredId !== null) {
+      const hovered = state.buildings.get(hoveredId);
+      if (hovered && hovered.hp > 0) {
+        let strokeColor: string | null = null;
+        let fillColor: string | undefined;
+        if (state.actionMode === "sell") {
+          if (hovered.kind !== 0) {
+            strokeColor = "#ff7a92";
+            fillColor = "rgba(255, 122, 146, 0.16)";
+          }
+        } else if (state.actionMode === "repair") {
+          if (hovered.hp < hovered.maxHp && hovered.repairDs === 0) {
+            const perHp = state.balance.world.repair_energy_per_hp ?? 0.35;
+            if (state.energy >= perHp) {
+              strokeColor = "#81c995";
+              fillColor = "rgba(129, 201, 149, 0.16)";
+            } else {
+              strokeColor = "#f28b82";
+              fillColor = "rgba(242, 139, 130, 0.16)";
+            }
+          }
+        } else {
+          strokeColor = "#34e5b5";
+          fillColor = "rgba(52, 229, 181, 0.16)";
+        }
+        if (strokeColor) {
+          drawShapeOutline(hovered, strokeColor, fillColor, 2.8);
+        }
+      }
+    }
+  }
 }

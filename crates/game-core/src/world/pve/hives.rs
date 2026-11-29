@@ -507,15 +507,14 @@ impl World {
             .map(|p| p.squads.values().map(|o| (o.target_x, o.target_y)).collect())
             .unwrap_or_default();
 
-        let mut best: Option<(f32, f32, f32)> = None;
-        for (victim_id, (cnt, gen_pos)) in gen_counts {
+        let mut best: Option<(u32, f32, f32, f32)> = None;
+        for (_victim_id, (cnt, gen_pos)) in gen_counts {
             if cnt <= gen_limit {
                 continue;
             }
-            let Some(vz) = self.zones.get(&victim_id) else {
+            let Some((gen_id, tx, ty)) = gen_pos else {
                 continue;
             };
-            let (tx, ty) = gen_pos.map(|(_, gx, gy)| (gx, gy)).unwrap_or((vz.x, vz.y));
             // Avoid spamming multiple squads from the same Hive onto the same base in the same instant
             let already_targeted = existing_orders
                 .iter()
@@ -524,19 +523,19 @@ impl World {
                 continue;
             }
             let d2 = (tx - hz.x) * (tx - hz.x) + (ty - hz.y) * (ty - hz.y);
-            if best.is_none_or(|(_, _, bd2)| d2 < bd2) {
-                best = Some((tx, ty, d2));
+            if best.is_none_or(|(_, _, _, bd2)| d2 < bd2) {
+                best = Some((gen_id, tx, ty, d2));
             }
         }
 
-        if let Some((tx, ty, _)) = best {
+        if let Some((gen_id, tx, ty, _)) = best {
             let _ = self.apply_command(
                 pid,
-                ClientMessage::ArmyCommand {
+                ClientMessage::SetSquadTarget {
                     squad: 0,
-                    mode: 1,
                     target_x: tx,
                     target_y: ty,
+                    focus_building_id: gen_id,
                 },
             );
             return true;
@@ -566,57 +565,40 @@ impl World {
             return;
         }
 
-        // Omniscient Hive aggro: any Lv2+ intruder anywhere in Ring 1, or attackers within normal_r
-        let mut best_target: Option<(f32, f32, f32)> = None;
-        for u in &self.units {
-            if u.owner_id == 0 || u.owner_id == pid || u.hp == 0 {
+        // Hives ONLY attack enemy Generators (kind == 1): target generators of Lv2+ Ring 1 intruders or nearby attackers
+        let mut best_target: Option<(u32, f32, f32, f32)> = None;
+        for b in &self.buildings {
+            if b.kind != 1 || b.hp == 0 || b.owner_id == 0 || b.owner_id == pid {
                 continue;
             }
-            let Some(op) = self.players.get(&u.owner_id) else {
+            let Some(op) = self.players.get(&b.owner_id) else {
                 continue;
             };
             if op.is_hive {
                 continue;
             }
-            let dx = u.x - hz.x;
-            let dy = u.y - hz.y;
+            let Some(oz) = self.zones.get(&b.owner_id) else {
+                continue;
+            };
+            let gx = oz.x + b.rel_x;
+            let gy = oz.y + b.rel_y;
+            let dx = gx - hz.x;
+            let dy = gy - hz.y;
             let d2 = dx * dx + dy * dy;
-            let is_ring1_intruder = op.hq_level >= 2 && (u.x * u.x + u.y * u.y) < ring1_r2;
+            let is_ring1_intruder = op.hq_level >= 2 && (oz.x * oz.x + oz.y * oz.y) < ring1_r2;
             let triggered = is_ring1_intruder || (under_attack && d2 <= normal_r2);
-            if triggered && best_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
-                best_target = Some((u.x, u.y, d2));
+            if triggered && best_target.is_none_or(|(_, _, _, bd2)| d2 < bd2) {
+                best_target = Some((b.id, gx, gy, d2));
             }
         }
-        if best_target.is_none() {
-            // Also check Lv2+ bases sitting inside Ring 1 (omniscient)
-            for (&oid, oz) in &self.zones {
-                if oid == pid {
-                    continue;
-                }
-                let Some(op) = self.players.get(&oid) else {
-                    continue;
-                };
-                if op.is_hive || op.hq_level < 2 {
-                    continue;
-                }
-                if (oz.x * oz.x + oz.y * oz.y) < ring1_r2 {
-                    let dx = oz.x - hz.x;
-                    let dy = oz.y - hz.y;
-                    let d2 = dx * dx + dy * dy;
-                    if best_target.is_none_or(|(_, _, bd2)| d2 < bd2) {
-                        best_target = Some((oz.x, oz.y, d2));
-                    }
-                }
-            }
-        }
-        if let Some((tx, ty, _)) = best_target {
+        if let Some((gen_id, tx, ty, _)) = best_target {
             let _ = self.apply_command(
                 pid,
-                ClientMessage::ArmyCommand {
+                ClientMessage::SetSquadTarget {
                     squad: 0,
-                    mode: 1,
                     target_x: tx,
                     target_y: ty,
+                    focus_building_id: gen_id,
                 },
             );
         }

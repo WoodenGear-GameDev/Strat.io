@@ -9,6 +9,7 @@ export interface SnapshotZone {
   teamId: number;
   skinId: number;
   flags: number;
+  shieldU8: number;
 }
 
 export interface SnapshotBuilding {
@@ -302,6 +303,7 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
           teamId: readU8(),
           skinId: readU16(),
           flags: readU8(),
+          shieldU8: readU8(),
         });
       }
 

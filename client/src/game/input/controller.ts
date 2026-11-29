@@ -52,7 +52,7 @@ export class InputController {
 
   isPointInBaseBuildArea(wx: number, wy: number): boolean {
     if (this.state.playerId === null) return false;
-    const ownZone = this.state.zones.get(this.state.playerId);
+    const ownZone = this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     if (!ownZone) return false;
     if (Math.hypot(wx - ownZone.x, wy - ownZone.y) <= ownZone.radius + 36) {
       return true;
@@ -149,147 +149,90 @@ export class InputController {
     this.state.actionMode = null;
     this.state.teleportSelectMode = false;
     this.state.pendingTeleport = null;
+    const ownZone =
+      this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     if (squadId === 0) {
       this.state.activeSquad = 0;
       this.state.lastSquadCentroid = null;
       this.state.lastSquadCentroidSquad = 0;
       this.state.cameraAnchor = "hq";
       this.state.rallySelectMode = false;
-      this.transport.send(encodeArmyCommand(0, 0, 0, 0));
-      const ownZone = this.state.zones.get(this.state.playerId);
+      this.renderer.resumeFollow();
       if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
     } else {
-      const summaries = this.state.getSquadSummaries();
-      const target = summaries.find((s) => s.squad === squadId && s.count > 0);
-      if (target) {
-        if (this.state.activeSquad !== squadId) {
-          this.state.lastSquadCentroid = null;
-          this.state.lastSquadCentroidSquad = 0;
-        }
-        this.state.activeSquad = squadId;
-        this.state.cameraAnchor = "drones";
-        this.state.rallySelectMode = true;
-        const focus = this.state.getDroneFocusTarget(1, false);
-        if (focus) this.renderer.flyTo(focus.x, focus.y);
-      } else {
-        this.state.activeSquad = 0;
+      if (this.state.activeSquad !== 1) {
         this.state.lastSquadCentroid = null;
         this.state.lastSquadCentroidSquad = 0;
-        this.state.cameraAnchor = "hq";
-        this.state.rallySelectMode = false;
-        this.transport.send(encodeArmyCommand(0, 0, 0, 0));
-        const ownZone = this.state.zones.get(this.state.playerId);
-        if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
+      }
+      this.state.activeSquad = 1;
+      this.state.cameraAnchor = "drones";
+      this.state.rallySelectMode = true;
+      this.renderer.resumeFollow();
+      const focus = this.state.getDroneFocusTarget(1, false);
+      if (focus) {
+        this.renderer.flyTo(focus.x, focus.y);
+      } else if (ownZone) {
+        this.renderer.flyTo(ownZone.x, ownZone.y);
       }
     }
     this.callbacks.onUiChange();
   }
 
-  cycleSquad(dir: 1 | -1 = 1): void {
+  cycleSquad(_dir: 1 | -1 = 1): void {
     if (this.state.playerId === null) return;
-    const combat = this.state.getSquadSummaries().filter((s) => s.squad > 0 && s.count > 0);
-    if (combat.length === 0) {
-      this.selectSquad(0);
-      if ((this.state.getSquadSummaries()[0]?.count ?? 0) === 0) {
-        this.callbacks.onToast("Нет активных дронов");
-      }
-      return;
-    }
-    const order = [0, ...combat.map((s) => s.squad)];
-    const cur = this.state.cameraAnchor === "hq" ? 0 : this.state.activeSquad;
-    const idx = Math.max(0, order.indexOf(cur));
-    const nextIdx = (idx + dir + order.length) % order.length;
-    this.selectSquad(order[nextIdx]);
+    this.selectSquad(this.state.cameraAnchor === "hq" ? 1 : 0);
   }
 
   centerOnActiveFocus(): void {
     if (this.state.playerId === null) return;
-    if (this.state.cameraAnchor === "drones" && this.state.activeSquad > 0) {
+    this.renderer.resumeFollow();
+    if (this.state.cameraAnchor === "drones") {
       const focus = this.state.getDroneFocusTarget(1, false);
       if (focus) {
         this.renderer.flyTo(focus.x, focus.y);
         return;
       }
     }
-    const ownZone = this.state.zones.get(this.state.playerId);
+    const ownZone =
+      this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
   }
 
   centerOnBase(): void {
-    if (this.state.playerId === null) return;
-    if (this.state.cameraAnchor === "hq") {
-      const summaries = this.state.getSquadSummaries();
-      const combat = summaries.filter((s) => s.squad > 0 && s.count > 0);
-      if (combat.length > 0) {
-        this.selectSquad(combat[0].squad);
-        return;
-      }
-      const garrison = summaries.find((s) => s.squad === 0)?.count ?? 0;
-      const focus = this.state.getDroneFocusTarget(1, false);
-      if (garrison > 0 || focus !== null) {
-        this.state.buildKind = null;
-        this.state.actionMode = null;
-        this.state.teleportSelectMode = false;
-        this.state.pendingTeleport = null;
-        this.state.cameraAnchor = "drones";
-        this.state.rallySelectMode = true;
-        if (focus) this.renderer.flyTo(focus.x, focus.y);
-      } else {
-        this.callbacks.onToast("Нет активных дронов");
-      }
-    } else {
-      this.state.activeSquad = 0;
-      this.state.droneFreezeHold = null;
-      this.state.pendingNewSquadTarget = null;
-      this.state.pendingNewSquadPrevIds = null;
-      this.state.armyMode = 0;
-      this.state.squadOrders.delete(0);
-      this.state.cameraAnchor = "hq";
-      this.state.rallySelectMode = false;
-      this.transport.send(encodeArmyCommand(0, 0, 0, 0));
-      const ownZone = this.state.zones.get(this.state.playerId);
-      if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
-    }
-    this.callbacks.onUiChange();
+    this.selectSquad(0);
   }
 
-  recallSquadHome(squadId: number): void {
-    if (this.state.playerId === null || squadId <= 0) return;
-    const ownZone = this.state.zones.get(this.state.playerId);
+  recallSquadHome(_squadId: number): void {
+    if (this.state.playerId === null) return;
+    const ownZone =
+      this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     const baseX = ownZone?.x ?? 0;
     const baseY = ownZone?.y ?? 0;
-    this.transport.send(encodeArmyCommand(squadId, 0, baseX, baseY));
-    this.state.squadOrders.delete(squadId);
+    this.transport.send(encodeArmyCommand(1, 0, baseX, baseY));
+    this.state.squadOrders.clear();
     this.state.pendingNewSquadTarget = null;
     this.state.pendingNewSquadPrevIds = null;
     this.state.armyMode = 0;
-    if (this.state.reinforceSquad === squadId) {
-      this.state.reinforceSquad = 0;
-    }
-    if (this.state.droneFreezeHold?.squad === squadId) {
-      this.state.droneFreezeHold = null;
-    }
+    this.state.droneFreezeHold = null;
     this.state.activeSquad = 0;
+    this.state.lastSquadCentroid = null;
+    this.state.lastSquadCentroidSquad = 0;
     this.state.cameraAnchor = "hq";
     this.state.rallySelectMode = false;
+    this.renderer.resumeFollow();
     if (ownZone) this.renderer.flyTo(ownZone.x, ownZone.y);
-    this.callbacks.onToast(`Отряд #${squadId} возвращается на базу`);
+    this.callbacks.onToast("Дроны возвращаются на базу в режим патруля");
     this.callbacks.onUiChange();
   }
 
-  toggleReinforce(squadId: number): void {
+  toggleReinforce(_squadId: number): void {
     if (this.state.playerId === null) return;
-    if (squadId <= 0) {
-      this.state.reinforceSquad = 0;
-      this.transport.send(encodeArmyCommand(0, 2, 0, 0));
-    } else {
-      const next = this.state.reinforceSquad === squadId ? 0 : squadId;
-      this.state.reinforceSquad = next;
-      this.transport.send(encodeArmyCommand(squadId, 2, 0, 0));
-      this.callbacks.onToast(
-        next > 0 ? `Автоподкрепление → отряд #${next}` : "Автоподкрепление выключено",
-      );
-    }
+    const next = this.state.reinforceSquad > 0 ? 0 : 1;
+    this.state.reinforceSquad = next;
+    this.transport.send(encodeArmyCommand(next, 2, 0, 0));
+    this.callbacks.onToast(
+      next > 0 ? "Автоподкрепление включено" : "Автоподкрепление выключено",
+    );
     this.callbacks.onUiChange();
   }
 

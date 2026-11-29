@@ -18,23 +18,10 @@ export function findOwnBuildingAt(
   isTouch: boolean,
 ): number | null {
   if (ctrl.state.playerId === null) return null;
-  const zone = ctrl.state.zones.get(ctrl.state.playerId);
+  const zone =
+    ctrl.renderer.getZonePosition(ctrl.state.playerId) ?? ctrl.state.zones.get(ctrl.state.playerId);
   if (!zone) return null;
-  const pad = isTouch ? 4 : 2;
-  let foundId: number | null = null;
-  let bestDist = Infinity;
-  for (const b of ctrl.state.buildings.values()) {
-    if (b.ownerId !== ctrl.state.playerId || b.hp <= 0) continue;
-    const r = getBuildingRadius(ctrl.state.balance, b.kind);
-    const bx = zone.x + b.relX;
-    const by = zone.y + b.relY;
-    const d = Math.hypot(wx - bx, wy - by);
-    if (d <= r + pad && d < bestDist) {
-      bestDist = d;
-      foundId = b.id;
-    }
-  }
-  return foundId;
+  return ctrl.state.hitTestOwnBuilding(zone, wx, wy, isTouch);
 }
 
 export function findEnemyBuildingAt(
@@ -49,7 +36,7 @@ export function findEnemyBuildingAt(
   let bestDist = Infinity;
   for (const b of ctrl.state.buildings.values()) {
     if (b.ownerId === ctrl.state.playerId || b.hp <= 0) continue;
-    const z = ctrl.state.zones.get(b.ownerId);
+    const z = ctrl.renderer.getZonePosition(b.ownerId) ?? ctrl.state.zones.get(b.ownerId);
     if (!z) continue;
     const r = getBuildingRadius(ctrl.state.balance, b.kind);
     const d = Math.hypot(wx - (z.x + b.relX), wy - (z.y + b.relY));
@@ -90,7 +77,9 @@ export function tryActionOnBuildingAtWorld(
       if (isDirectClick) ctrl.callbacks.onToast("Ядро нельзя снести");
       return;
     }
+    if (ctrl.state.isBuildingPendingSold(hitId)) return;
     ctrl.lastActedBuildingId = hitId;
+    ctrl.state.markBuildingPendingSold(hitId);
     ctrl.transport.send(encodeSellBuilding(hitId));
     return;
   }
@@ -138,7 +127,8 @@ export function tryPaintBuildAtWorld(
   showFeedbackToast: boolean,
 ): void {
   if (ctrl.state.playerId === null || ctrl.state.buildKind === null) return;
-  const zone = ctrl.state.zones.get(ctrl.state.playerId);
+  const zone =
+    ctrl.renderer.getZonePosition(ctrl.state.playerId) ?? ctrl.state.zones.get(ctrl.state.playerId);
   if (!zone) return;
 
   const rawRelX = wx - zone.x;
@@ -158,7 +148,7 @@ export function tryPaintBuildAtWorld(
   const relX = preview.centerRel.x;
   const relY = preview.centerRel.y;
   const slotKey = `${ctrl.state.buildKind}:${relX.toFixed(1)},${relY.toFixed(1)}`;
-  if (slotKey === ctrl.lastPaintedSlotKey) return;
+  if (slotKey === ctrl.lastPaintedSlotKey || ctrl.state.isBuildSlotPending(slotKey)) return;
 
   if (!preview.affordable) {
     if (showFeedbackToast) {
@@ -171,6 +161,7 @@ export function tryPaintBuildAtWorld(
   }
 
   ctrl.lastPaintedSlotKey = slotKey;
+  ctrl.state.markBuildSlotPending(slotKey);
   ctrl.transport.send(encodeBuild(ctrl.state.buildKind, relX, relY));
 }
 
@@ -178,52 +169,64 @@ export function issueSquadOrder(
   ctrl: InputController,
   wx: number,
   wy: number,
-  fallbackToCombat: boolean,
+  _fallbackToCombat: boolean,
 ): void {
-  const summaries = ctrl.state.getSquadSummaries();
-  let targetSquad = ctrl.state.activeSquad;
-  const garrison = summaries.find((s) => s.squad === 0)?.count ?? 0;
-  const combat = summaries.filter((s) => s.squad > 0 && s.count > 0);
-
-  if (targetSquad === 0 && garrison === 0) {
-    if (fallbackToCombat && combat.length > 0) {
-      targetSquad = combat[0].squad;
-      ctrl.state.activeSquad = targetSquad;
-    } else {
-      ctrl.callbacks.onToast(
-        combat.length > 0
-          ? "На базе нет свободных дронов — выберите отряд"
-          : "Нет дронов — постройте казарму",
-      );
-      return;
-    }
+  if (ctrl.state.playerId === null) return;
+  let totalDrones = 0;
+  for (const u of ctrl.state.units.values()) {
+    if (u.ownerId === ctrl.state.playerId) totalDrones++;
+  }
+  if (totalDrones === 0) {
+    ctrl.callbacks.onToast("Нет дронов — постройте казарму");
+    return;
   }
 
   const focusId = findEnemyBuildingAt(ctrl, wx, wy, false) ?? 0;
-  if (targetSquad === 0) {
-    ctrl.state.pendingNewSquadTarget = {
-      x: wx,
-      y: wy,
-      focusBuildingId: focusId !== 0 ? focusId : undefined,
-    };
-    ctrl.state.pendingNewSquadPrevIds = new Set(combat.map((c) => c.squad));
+  const ownZone =
+    ctrl.renderer.getZonePosition(ctrl.state.playerId) ?? ctrl.state.zones.get(ctrl.state.playerId);
+  const nearBase =
+    focusId === 0 &&
+    ownZone !== undefined &&
+    Math.hypot(wx - ownZone.x, wy - ownZone.y) <= ownZone.radius + 120;
+
+  if (nearBase && ownZone) {
+    // Dropping drones near the base immediately returns them to patrol, clears target, and switches to Base
+    ctrl.state.squadOrders.clear();
+    ctrl.state.pendingNewSquadTarget = null;
+    ctrl.state.pendingNewSquadPrevIds = null;
+    ctrl.state.armyMode = 0;
+    ctrl.state.droneFreezeHold = null;
+    ctrl.state.activeSquad = 0;
+    ctrl.state.lastSquadCentroid = null;
+    ctrl.state.lastSquadCentroidSquad = 0;
+    ctrl.state.cameraAnchor = "hq";
+    ctrl.state.rallySelectMode = false;
+    ctrl.renderer.resumeFollow();
+    ctrl.renderer.flyTo(ownZone.x, ownZone.y);
+    ctrl.transport.send(encodeArmyCommand(1, 0, ownZone.x, ownZone.y));
+    return;
+  }
+
+  const wasOnBase = ctrl.state.cameraAnchor === "hq";
+  if (wasOnBase) {
+    // Dispatching drones while on Base automatically switches control to Drones and commits all current drones
+    ctrl.state.cameraAnchor = "drones";
+    ctrl.state.activeSquad = 1;
+    ctrl.state.rallySelectMode = true;
   }
 
   ctrl.state.armyMode = 1;
   ctrl.state.rallyPoint = { x: wx, y: wy };
-  if (targetSquad > 0) {
-    ctrl.state.squadOrders.set(targetSquad, {
-      x: wx,
-      y: wy,
-      focusBuildingId: focusId !== 0 ? focusId : undefined,
-    });
-    ctrl.renderer.resumeFollow();
-  }
-  if (focusId !== 0 || targetSquad > 0) {
-    ctrl.transport.send(encodeSetSquadTarget(targetSquad, wx, wy, focusId));
-  } else {
-    ctrl.transport.send(encodeArmyCommand(targetSquad, 1, wx, wy));
-  }
+  ctrl.state.pendingNewSquadTarget = null;
+  ctrl.state.pendingNewSquadPrevIds = null;
+  ctrl.state.squadOrders.set(1, {
+    x: wx,
+    y: wy,
+    focusBuildingId: focusId !== 0 ? focusId : undefined,
+  });
+  ctrl.renderer.resumeFollow();
+  // squad=0 from Base pulls all current drones into squad 1; squad=1 while on Drones retargets only squad 1
+  ctrl.transport.send(encodeSetSquadTarget(wasOnBase ? 0 : 1, wx, wy, focusId));
 }
 
 export function handlePrimaryAction(
@@ -320,12 +323,13 @@ export function handlePrimaryAction(
     return false;
   }
 
-  // Base selected (squad 0): click on specific enemy building focuses turrets + moves Engines;
+  // Base selected: click on specific enemy building focuses turrets + moves Engines;
   // click on empty ground moves base (if Engines exist) and clears base focus.
   const enemyBid = findEnemyBuildingAt(ctrl, w.x, w.y, isTouch);
   if (enemyBid !== null) {
     ctrl.state.baseFocusBuildingId = enemyBid;
     ctrl.state.baseMoveTarget = null;
+    ctrl.renderer.resumeFollow();
     ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, enemyBid));
   } else {
     const hadFocus = ctrl.state.baseFocusBuildingId !== null;
@@ -335,6 +339,7 @@ export function handlePrimaryAction(
     );
     if (hasEngine) {
       ctrl.state.baseMoveTarget = { x: w.x, y: w.y };
+      ctrl.renderer.resumeFollow();
       ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
     } else if (hadFocus) {
       ctrl.state.baseMoveTarget = null;

@@ -60,6 +60,7 @@ pub struct SnapshotZone {
     pub team_id: u8,
     pub skin_id: u16,
     pub flags: u8,
+    pub shield_u8: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -316,7 +317,7 @@ impl ClientMessage {
 }
 
 pub const SNAPSHOT_HEADER_BYTES: usize = 26;
-pub const SNAPSHOT_ZONE_BYTES: usize = 20;
+pub const SNAPSHOT_ZONE_BYTES: usize = 21;
 pub const SNAPSHOT_BUILDING_BYTES: usize = 26;
 pub const SNAPSHOT_UNIT_BYTES: usize = 22;
 pub const SNAPSHOT_PROJECTILE_BYTES: usize = 17;
@@ -443,6 +444,7 @@ impl ServerMessage {
                     out.push(z.team_id);
                     out.extend_from_slice(&z.skin_id.to_le_bytes());
                     out.push(z.flags);
+                    out.push(z.shield_u8);
                 }
 
                 out.extend_from_slice(&(buildings.len() as u16).to_le_bytes());

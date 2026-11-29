@@ -9,7 +9,7 @@ import {
   drawUnits,
 } from "./render/entities.ts";
 import { drawMinimap, hitTestMinimap } from "./render/minimap.ts";
-import { drawOverlays } from "./render/overlays.ts";
+import { drawBuildingHighlights, drawOverlays } from "./render/overlays.ts";
 import type { ZonePosition } from "./render/primitives.ts";
 import {
   drawArenaBorder,
@@ -113,15 +113,20 @@ export class CanvasRenderer {
     return hitTestMinimap(sx, sy, this.width, this.height, mapRadius);
   }
 
+  getZonePosition(playerId: number): ZonePosition | undefined {
+    return this.zonePositionsBuf.get(playerId);
+  }
+
   render(state: ClientGameState, now: number): void {
     const ctx = this.ctx;
     ctx.fillStyle = "#121316";
     ctx.fillRect(0, 0, this.width, this.height);
 
-    const alpha = Math.max(
-      0,
-      Math.min(1, (now - state.snapshotTime) / Math.max(1, state.tickIntervalMs)),
-    );
+    const elapsedMs = Math.max(0, now - state.snapshotTime);
+    const intervalMs = Math.max(1, state.tickIntervalMs);
+    const alpha = Math.max(0, Math.min(1, elapsedMs / intervalMs));
+    state.snapElapsedSec = Math.min(0.6, elapsedMs / 1000);
+    state.snapExtraSec = elapsedMs > intervalMs ? (elapsedMs - intervalMs) / 1000 : 0;
 
     const zonePositions = this.collectZonePositions(state, alpha);
     const visionCircles = state.getVisionCircles(alpha, zonePositions);
@@ -152,6 +157,7 @@ export class CanvasRenderer {
     drawProjectiles(ctx, state, alpha, visionCircles);
     drawHpBars(ctx, state, zonePositions, alpha, visionCircles);
     drawEffects(ctx, state);
+    drawBuildingHighlights(ctx, state, zonePositions);
 
     ctx.restore();
 
@@ -199,10 +205,12 @@ export class CanvasRenderer {
     const positions = this.zonePositionsBuf;
     positions.clear();
     for (const z of state.zones.values()) {
-      const prev = state.prevZones.get(z.playerId);
-      const x = prev ? prev.x + (z.x - prev.x) * alpha : z.x;
-      const y = prev ? prev.y + (z.y - prev.y) * alpha : z.y;
-      positions.set(z.playerId, { x, y, radius: z.radius });
+      const pos = state.getZoneRenderPos(z.playerId, alpha);
+      positions.set(z.playerId, {
+        x: pos ? pos.x : z.x,
+        y: pos ? pos.y : z.y,
+        radius: z.radius,
+      });
     }
     return positions;
   }

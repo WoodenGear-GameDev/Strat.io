@@ -73,7 +73,11 @@ impl World {
         self.config
             .unit_by_kind(ukind)
             .map(|c| c.supply_cost.max(1))
-            .unwrap_or_else(|| if ukind == 2 { 3 } else { 1 })
+            .unwrap_or_else(|| match ukind {
+                1 => 2,
+                2 => 3,
+                _ => 1,
+            })
     }
 
     pub(super) fn unit_energy_cost(&self, ukind: u8) -> f32 {

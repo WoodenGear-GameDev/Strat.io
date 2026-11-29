@@ -162,28 +162,43 @@ export function drawZones(
     }
     ctx.stroke();
 
-    // Spawn protection dashed hex outer halo
-    if ((z.flags & 1) !== 0) {
-      const pulse = 0.4 + 0.2 * Math.sin(now * 0.005);
+    // Circular shield barrier styled like countdown timers (shows remaining shield duration)
+    if ((z.flags & 1) !== 0 && z.shieldU8 > 0) {
+      const isUpgradeShield = (z.flags & 4) !== 0;
+      const totalSec = isUpgradeShield
+        ? Math.max(1, state.balance.world.hq_upgrade_shield_sec ?? 15)
+        : Math.max(1, state.balance.world.spawn_protection_sec ?? 40);
+      const ratio = Math.max(0, Math.min(1, z.shieldU8 / 255 - state.snapElapsedSec / totalSec));
+      const shieldR = z.radius + 18;
+      const pulse = 0.85 + 0.15 * Math.sin(now * 0.006);
       ctx.save();
-      ctx.strokeStyle = `rgba(194, 199, 207, ${pulse.toFixed(2)})`;
-      ctx.lineWidth = 2;
-      ctx.setLineDash([8, 6]);
+      // Subtle barrier dome tint
+      ctx.fillStyle = isUpgradeShield
+        ? "rgba(232, 197, 132, 0.06)"
+        : isOwn
+          ? "rgba(168, 199, 250, 0.06)"
+          : "rgba(194, 199, 207, 0.06)";
       ctx.beginPath();
-      const haloR = HEX_SIZE + 6;
-      for (const hex of openLarge.values()) {
-        const p = hexToRel(hex.q, hex.r);
-        const cx = x + p.x;
-        const cy = y + p.y;
-        for (let i = 0; i < 6; i++) {
-          const [dq, dr] = HEX_EDGE_DIRS[i];
-          if (openLarge.has(hexKey(hex.q + dq, hex.r + dr))) continue;
-          const a0 = (Math.PI / 3) * i - Math.PI / 6;
-          const a1 = (Math.PI / 3) * (i + 1) - Math.PI / 6;
-          ctx.moveTo(cx + Math.cos(a0) * haloR, cy + Math.sin(a0) * haloR);
-          ctx.lineTo(cx + Math.cos(a1) * haloR, cy + Math.sin(a1) * haloR);
-        }
-      }
+      ctx.arc(x, y, shieldR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Timer backing track (matching ruin / repair countdown rings)
+      ctx.strokeStyle = "rgba(14, 16, 20, 0.58)";
+      ctx.lineWidth = 4.6;
+      ctx.beginPath();
+      ctx.arc(x, y, shieldR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Remaining shield countdown arc
+      ctx.strokeStyle = isUpgradeShield
+        ? `rgba(232, 197, 132, ${(0.9 * pulse).toFixed(2)})`
+        : isOwn
+          ? `rgba(168, 199, 250, ${(0.9 * pulse).toFixed(2)})`
+          : `rgba(210, 216, 224, ${(0.88 * pulse).toFixed(2)})`;
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(x, y, shieldR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
       ctx.stroke();
       ctx.restore();
     }

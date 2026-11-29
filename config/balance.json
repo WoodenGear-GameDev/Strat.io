@@ -279,7 +279,7 @@
       "speed": 175.0,
       "range": 265.0,
       "aggro_range": 330.0,
-      "supply_cost": 1
+      "supply_cost": 2
     },
     "titan": {
       "kind_id": 2,

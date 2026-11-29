@@ -438,6 +438,18 @@ impl World {
         let mut unit_damage_events: Vec<(usize, u16, PlayerId, u8)> = Vec::new();
         let mut building_damage_events: Vec<(usize, u16, PlayerId, u8)> = Vec::new();
         let mut new_projectiles: Vec<Projectile> = Vec::new();
+
+        // Precompute circular shields for all currently protected zones so enemy drones physically bounce off them
+        let shielded_zones: Vec<(PlayerId, f32, f32, f32)> = self
+            .zones
+            .iter()
+            .filter_map(|(&z_pid, z)| {
+                self.players
+                    .get(&z_pid)
+                    .filter(|p| p.spawn_protection_left > 0.0)
+                    .map(|_| (z_pid, z.x, z.y, z.radius + 18.0))
+            })
+            .collect();
         let mut pressure_field_deaths: u32 = 0;
         let mut pressure_deaths_by_src: [u32; 3] = [0; 3];
         let mut pressure_deaths_by_profile: [u32; 2] = [0; 2];
@@ -709,21 +721,52 @@ impl World {
                     my_r * 2.0 + 4.5
                 };
 
-                let target = Self::find_unit_target_cached(
-                    cur_tick,
-                    i,
-                    u,
-                    &ctx,
-                    raw_order,
-                    squad_order,
-                    strict_manual,
-                    at_manual_target,
-                    hold_course,
-                    is_ranged,
-                    attack_range,
-                    my_r,
-                    unit_hit_r,
-                );
+                // Drones ordered to return to base (squad 0 far outside patrol orbit) must fly straight home
+                // without stopping to re-aggro on enemies along the way.
+                let returning_home = !owner_is_bot
+                    && !owner_is_hive
+                    && u.squad == 0
+                    && raw_order.is_none()
+                    && base_patrol_circles.get(&u.owner_id).is_some_and(|&(bcx, bcy, br)| {
+                        let dx = u.x - bcx;
+                        let dy = u.y - bcy;
+                        let home_r = br + 95.0;
+                        dx * dx + dy * dy > home_r * home_r
+                    });
+                let en_route_manual =
+                    strict_manual && !at_manual_target && raw_order.is_none_or(|o| o.focus_building_id == 0);
+
+                let target = if returning_home {
+                    u.target_id = 0;
+                    super::UnitTarget {
+                        unit: None,
+                        building: None,
+                        hold_course: false,
+                    }
+                } else if en_route_manual {
+                    u.target_id = 0;
+                    super::UnitTarget {
+                        unit: None,
+                        building: None,
+                        hold_course: true,
+                    }
+                } else {
+                    Self::find_unit_target_cached(
+                        cur_tick,
+                        i,
+                        u,
+                        &ctx,
+                        raw_order,
+                        squad_order,
+                        strict_manual,
+                        at_manual_target,
+                        hold_course,
+                        is_ranged,
+                        attack_range,
+                        my_r,
+                        unit_hit_r,
+                    )
+                };
 
                 let (mut vx, mut vy) = Self::resolve_unit_combat(
                     u,
@@ -793,7 +836,16 @@ impl World {
                                 .is_some_and(|p| p.pending_teleport.is_some());
                         if !charging_tp {
                             if u.squad == 0 {
-                                if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
+                                if returning_home {
+                                    let (pcx, pcy, _) = base_patrol_circles
+                                        .get(&u.owner_id)
+                                        .copied()
+                                        .unwrap_or((z.x, z.y, z.radius));
+                                    let (dir_x, dir_y) =
+                                        Self::polar_move_dir(u.x, u.y, pcx, pcy, min_safe_r);
+                                    vx = dir_x * speed;
+                                    vy = dir_y * speed;
+                                } else if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
                                     let (dir_x, dir_y) =
                                         Self::polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
                                     vx = dir_x * speed;
@@ -928,6 +980,37 @@ impl World {
                     max_b_coll_r,
                     strict_manual,
                 );
+
+                // Physical circular shield barrier: enemy non-Hive drones bump & bounce off protected bases
+                if !shielded_zones.is_empty() && !owner_is_hive {
+                    for &(sz_owner, sx, sy, sr) in &shielded_zones {
+                        if sz_owner == u.owner_id {
+                            continue;
+                        }
+                        let min_d = sr + my_r + 2.0;
+                        let dx = u.x - sx;
+                        let dy = u.y - sy;
+                        let d2 = dx * dx + dy * dy;
+                        if d2 < min_d * min_d {
+                            let d = d2.sqrt();
+                            let (nx, ny) = if d > 0.001 {
+                                (dx / d, dy / d)
+                            } else {
+                                (1.0, 0.0)
+                            };
+                            u.x = sx + nx * min_d;
+                            u.y = sy + ny * min_d;
+                            // Elastic outward bounce + cancel inward velocity so drones visibly impact the barrier
+                            let vn = u.vx * nx + u.vy * ny;
+                            if vn < 0.0 {
+                                u.vx -= nx * vn * 1.4;
+                                u.vy -= ny * vn * 1.4;
+                            }
+                            u.knockback_vx += nx * 165.0;
+                            u.knockback_vy += ny * 165.0;
+                        }
+                    }
+                }
 
                 u.knockback_vx *= kb_damp;
                 u.knockback_vy *= kb_damp;

@@ -52,7 +52,8 @@ export function drawBuildings(
 
     if (b.hp <= 0) {
       const ruinSec = Math.max(0.5, state.balance.world.ruin_block_sec ?? 3.0);
-      const ruinRatio = Math.max(0, Math.min(1, (b.meta * 0.1) / ruinSec));
+      const remRuinSec = Math.max(0, b.meta * 0.1 - state.snapElapsedSec);
+      const ruinRatio = Math.max(0, Math.min(1, remRuinSec / ruinSec));
       const fade = 0.78 + 0.22 * ruinRatio;
       const pulse = 0.72 + 0.28 * Math.sin(now * 0.012 + b.id);
       const seed = (b.id * 2654435761) >>> 0;
@@ -142,12 +143,6 @@ export function drawBuildings(
     }
 
     if (b.id === state.selectedBuildingId) {
-      if (isLargeBuilding(b.kind) || !rhVerts) {
-        drawHexPolygon(ctx, x, y, HEX_SIZE + 2, undefined, "#e8c584", 2);
-      } else {
-        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 1.04, undefined, "#e8c584", 2);
-      }
-
       const range = cfg?.levels[b.level - 1]?.range ?? 0;
       if (range > 0) {
         ctx.strokeStyle = "rgba(232, 197, 132, 0.30)";
@@ -252,8 +247,17 @@ export function drawBuildings(
         ctx.restore();
         break;
       case 2: {
-        // Турель
-        const rad = (b.angle / 255) * Math.PI * 2;
+        // Турель (smooth shortest-arc angle interpolation to prevent stutter under packet loss)
+        const targetRad = (b.angle / 255) * Math.PI * 2;
+        const prevRad = state.turretRenderAngles.get(b.id);
+        let rad = targetRad;
+        if (prevRad !== undefined) {
+          let diff = targetRad - prevRad;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          rad = prevRad + diff * 0.35;
+        }
+        state.turretRenderAngles.set(b.id, rad);
         ctx.fillStyle = isOwn ? "#385b96" : isHive ? "#1b5e3a" : "#a6454c";
         ctx.beginPath();
         ctx.arc(x, y, 16, 0, Math.PI * 2);
@@ -362,8 +366,9 @@ export function drawBuildings(
     }
 
     if (b.repairDs > 0) {
-      const totalDs = Math.max(b.repairDs, b.repairTotalDs, 1);
-      const prog = Math.max(0, Math.min(1, 1 - b.repairDs / totalDs));
+      const totalSec = Math.max(b.repairDs, b.repairTotalDs, 1) * 0.1;
+      const remSec = Math.max(0, b.repairDs * 0.1 - state.snapElapsedSec);
+      const prog = Math.max(0, Math.min(1, 1 - remSec / totalSec));
       const arcR = isLargeBuilding(b.kind) ? 21 : 12.5;
       ctx.save();
       ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
@@ -392,9 +397,9 @@ export function drawEssenceOrbs(
   if (state.essence.size === 0) return;
 
   for (const e of state.essence.values()) {
-    const prev = state.prevEssence.get(e.id);
-    const x = prev ? prev.x + (e.x - prev.x) * alpha : e.x;
-    const y = prev ? prev.y + (e.y - prev.y) * alpha : e.y;
+    const pos = state.getEssenceRenderPos(e.id, alpha);
+    const x = pos ? pos.x : e.x;
+    const y = pos ? pos.y : e.y;
     if (!isPointInVision(x, y, visionCircles)) continue;
 
     // Slither.io-style size scaling + gentle organic pulse
@@ -444,23 +449,15 @@ export function drawUnits(
     }
   }
 
-  const squadCenters = new Map<number, { sx: number; sy: number; cnt: number }>();
-
   for (const u of state.units.values()) {
     if (u.ownerId === 0) continue;
     const prev = state.prevUnits.get(u.id);
-    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+    const pos = state.getUnitRenderPos(u.id, alpha);
+    const x = pos ? pos.x : u.x;
+    const y = pos ? pos.y : u.y;
     const isOwn = u.ownerId === state.playerId;
     const isHive = state.isHivePlayer(u.ownerId);
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
-    if (isOwn && u.kind !== 4 && u.squad > 0) {
-      const sc = squadCenters.get(u.squad) ?? { sx: 0, sy: 0, cnt: 0 };
-      sc.sx += x;
-      sc.sy += y;
-      sc.cnt += 1;
-      squadCenters.set(u.squad, sc);
-    }
     if (prev) {
       const dx = u.x - prev.x;
       const dy = u.y - prev.y;
@@ -563,16 +560,6 @@ export function drawUnits(
       }
     }
   }
-
-  for (const [sid, sc] of squadCenters) {
-    const cx = sc.sx / sc.cnt;
-    const cy = sc.sy / sc.cnt - 24;
-    const active = state.activeSquad === sid;
-    ctx.fillStyle = active ? "#ffd166" : "rgba(227, 229, 232, 0.86)";
-    ctx.font = "700 12px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText(`#${sid} (${sc.cnt})`, cx, cy);
-  }
 }
 
 export function drawProjectiles(
@@ -582,9 +569,9 @@ export function drawProjectiles(
   visionCircles: VisionCircle[],
 ): void {
   for (const p of state.projectiles.values()) {
-    const prev = state.prevProjectiles.get(p.id);
-    const x = prev ? prev.x + (p.x - prev.x) * alpha : p.x;
-    const y = prev ? prev.y + (p.y - prev.y) * alpha : p.y;
+    const pos = state.getProjectileRenderPos(p.id, alpha);
+    const x = pos ? pos.x : p.x;
+    const y = pos ? pos.y : p.y;
     const isOwn = p.ownerId === state.playerId;
     const isHive = state.isHivePlayer(p.ownerId);
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
@@ -633,9 +620,9 @@ export function drawHpBars(
 
   for (const u of state.units.values()) {
     if (u.hp >= u.maxHp) continue;
-    const prev = state.prevUnits.get(u.id);
-    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+    const pos = state.getUnitRenderPos(u.id, alpha);
+    const x = pos ? pos.x : u.x;
+    const y = pos ? pos.y : u.y;
     if (u.ownerId !== state.playerId && !isPointInVision(x, y, visionCircles)) continue;
     drawBar(ctx, x, y - 16, 20, 3, u.hp / Math.max(1, u.maxHp));
   }

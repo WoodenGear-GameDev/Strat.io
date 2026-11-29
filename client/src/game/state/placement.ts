@@ -87,6 +87,65 @@ export function getOccupiedTrisForState(
   return occupied;
 }
 
+function pointInQuad(px: number, py: number, verts: Array<{ x: number; y: number }>): boolean {
+  if (verts.length < 3) return false;
+  let sign = 0;
+  for (let i = 0; i < verts.length; i++) {
+    const a = verts[i];
+    const b = verts[(i + 1) % verts.length];
+    const cross = (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
+    if (Math.abs(cross) < 1e-4) continue;
+    const s = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = s;
+    else if (sign !== s) return false;
+  }
+  return true;
+}
+
+export function hitTestOwnBuildingForState(
+  state: ClientGameState,
+  zonePos: { x: number; y: number },
+  wx: number,
+  wy: number,
+  isTouch: boolean,
+): number | null {
+  if (state.playerId === null) return null;
+  const relX = wx - zonePos.x;
+  const relY = wy - zonePos.y;
+  const cursorHex = relToHexRound(relX, relY);
+
+  // Pass 1: Exact geometric hit (exact hex for large buildings, exact rhombus polygon for generators)
+  for (const b of state.buildings.values()) {
+    if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+    if (isLargeBuilding(b.kind)) {
+      const bh = relToHexRound(b.relX, b.relY);
+      if (bh.q === cursorHex.q && bh.r === cursorHex.r) {
+        return b.id;
+      }
+    } else {
+      const verts = findLocalRhombusVerts(b.relX, b.relY);
+      if (verts && pointInQuad(relX, relY, verts)) {
+        return b.id;
+      }
+    }
+  }
+
+  // Pass 2: Small radius fallback for touch screens or exact border clicks
+  const pad = isTouch ? 6 : 1.5;
+  let foundId: number | null = null;
+  let bestDist = Infinity;
+  for (const b of state.buildings.values()) {
+    if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+    const r = isLargeBuilding(b.kind) ? 28 : 16;
+    const d = Math.hypot(relX - b.relX, relY - b.relY);
+    if (d <= r + pad && d < bestDist) {
+      bestDist = d;
+      foundId = b.id;
+    }
+  }
+  return foundId;
+}
+
 export function resolveBuildPreviewForState(
   state: ClientGameState,
   kind: number,
@@ -133,30 +192,8 @@ export function resolveBuildPreviewForState(
   };
 
   if (isLargeBuilding(kind)) {
-    const direct = relToHexRound(relX, relY);
-    let chosenHex = direct;
-    if (!useExistingSnap) {
-      const directFree =
-        openHexes.has(hexKey(direct.q, direct.r)) &&
-        ![0, 1, 2, 3, 4, 5].some((s) => occupiedTris.has(triKey(direct.q, direct.r, s))) &&
-        isHexAdjacent(direct.q, direct.r);
-      if (!directFree) {
-        let bestHex: HexCoord | null = null;
-        let bestD = 50;
-        for (const h of openHexes.values()) {
-          const busy = [0, 1, 2, 3, 4, 5].some((s) => occupiedTris.has(triKey(h.q, h.r, s)));
-          if (busy || !isHexAdjacent(h.q, h.r)) continue;
-          const c = hexToRel(h.q, h.r);
-          const d = Math.hypot(c.x - relX, c.y - relY);
-          if (d <= bestD) {
-            bestD = d;
-            bestHex = h;
-          }
-        }
-        if (bestHex) chosenHex = bestHex;
-      }
-    }
-
+    // Strictly select the exact hex under the cursor — never jump 50px to a neighbor hex.
+    const chosenHex = relToHexRound(relX, relY);
     const centerRel = hexToRel(chosenHex.q, chosenHex.r);
     const insideTerritory = openHexes.has(hexKey(chosenHex.q, chosenHex.r));
     const overlapsExisting = [0, 1, 2, 3, 4, 5].some((s) =>
@@ -177,28 +214,26 @@ export function resolveBuildPreviewForState(
     };
   }
 
-  // Small building (Rhombus = 2 triangles inside a single hex)
-  let freeRh: Rhombus | null = null;
-  let freeDist = useExistingSnap ? 6 : 55;
-  let anyRh: Rhombus | null = null;
-  let anyDist = Infinity;
-
+  // Small building (Rhombus = 2 triangles inside a single hex):
+  // Pick ONLY the exact rhombus containing the cursor (or tightest nearest <= 20px), never jumping to another cell.
+  let picked: Rhombus | null = null;
   for (const rh of rhombuses) {
-    const d = Math.hypot(rh.center.x - relX, rh.center.y - relY);
-    if (d < anyDist) {
-      anyDist = d;
-      anyRh = rh;
+    if (pointInQuad(relX, relY, rh.verts)) {
+      picked = rh;
+      break;
     }
-    const busy =
-      occupiedTris.has(triKey(rh.tris[0].q, rh.tris[0].r, rh.tris[0].s)) ||
-      occupiedTris.has(triKey(rh.tris[1].q, rh.tris[1].r, rh.tris[1].s));
-    if (!busy && isRhombusAdjacent(rh) && d <= freeDist) {
-      freeDist = d;
-      freeRh = rh;
+  }
+  if (!picked) {
+    let bestDist = useExistingSnap ? 6 : 20;
+    for (const rh of rhombuses) {
+      const d = Math.hypot(rh.center.x - relX, rh.center.y - relY);
+      if (d <= bestDist) {
+        bestDist = d;
+        picked = rh;
+      }
     }
   }
 
-  const picked = freeRh ?? (anyDist <= 42 ? anyRh : null);
   if (!picked) {
     const fallbackVerts = findLocalRhombusVerts(relX, relY);
     return {

@@ -15,8 +15,10 @@ import type {
 import {
   getOccupiedTrisForState,
   getOpenLargeHexesForState,
+  hitTestOwnBuildingForState,
   resolveBuildPreviewForState,
 } from "./placement.ts";
+import { EntityMotionTracker } from "./net.ts";
 import {
   canUpgradeHqOf,
   collectBuildingsByKindOf,
@@ -62,7 +64,7 @@ export class ClientGameState {
   armyMode: 0 | 1 = 0;
   rallyPoint: Point2D = { x: 0, y: 0 };
   activeSquad = 0;
-  reinforceSquad = 0;
+  reinforceSquad = 1;
   squadOrders = new Map<number, { x: number; y: number; focusBuildingId?: number }>();
   lastSquadCentroid: Point2D | null = null;
   lastSquadCentroidSquad = 0;
@@ -87,6 +89,17 @@ export class ClientGameState {
   snapshotTime = performance.now();
   lastSnapArrivalMs = 0;
   tickIntervalMs = 1000 / Math.max(1, DEFAULT_BALANCE.world.tick_rate);
+  snapExtraSec = 0;
+  snapElapsedSec = 0;
+  packetLossJitterMs = 0;
+
+  zoneMotion = new EntityMotionTracker();
+  unitMotion = new EntityMotionTracker();
+  projectileMotion = new EntityMotionTracker();
+  essenceMotion = new EntityMotionTracker();
+  turretRenderAngles = new Map<number, number>();
+  pendingBuildSlots = new Map<string, number>();
+  pendingSoldIds = new Map<number, number>();
 
   playerNames = new Map<number, string>();
   hivePlayerIds = new Set<number>();
@@ -138,6 +151,87 @@ export class ClientGameState {
 
   getOccupiedTris(ownerId: number | null = this.playerId, rhombuses?: Rhombus[]): Set<string> {
     return getOccupiedTrisForState(this, ownerId, rhombuses);
+  }
+
+  hitTestOwnBuilding(
+    zonePos: { x: number; y: number },
+    wx: number,
+    wy: number,
+    isTouch: boolean,
+  ): number | null {
+    return hitTestOwnBuildingForState(this, zonePos, wx, wy, isTouch);
+  }
+
+  markBuildSlotPending(slotKey: string, ttlMs = 350): void {
+    this.pendingBuildSlots.set(slotKey, performance.now() + ttlMs);
+  }
+
+  isBuildSlotPending(slotKey: string): boolean {
+    const until = this.pendingBuildSlots.get(slotKey);
+    if (until === undefined) return false;
+    if (performance.now() >= until) {
+      this.pendingBuildSlots.delete(slotKey);
+      return false;
+    }
+    return true;
+  }
+
+  markBuildingPendingSold(buildingId: number, ttlMs = 350): void {
+    this.pendingSoldIds.set(buildingId, performance.now() + ttlMs);
+  }
+
+  isBuildingPendingSold(buildingId: number): boolean {
+    const until = this.pendingSoldIds.get(buildingId);
+    if (until === undefined) return false;
+    if (performance.now() >= until) {
+      this.pendingSoldIds.delete(buildingId);
+      return false;
+    }
+    return true;
+  }
+
+  getZoneRenderPos(playerId: number, alpha: number): Point2D | null {
+    const tracked = this.zoneMotion.sample(playerId, alpha, this.snapExtraSec);
+    if (tracked) return tracked;
+    const z = this.zones.get(playerId);
+    if (!z) return null;
+    const prev = this.prevZones.get(playerId);
+    return prev
+      ? { x: prev.x + (z.x - prev.x) * alpha, y: prev.y + (z.y - prev.y) * alpha }
+      : { x: z.x, y: z.y };
+  }
+
+  getUnitRenderPos(unitId: number, alpha: number): Point2D | null {
+    const tracked = this.unitMotion.sample(unitId, alpha, this.snapExtraSec);
+    if (tracked) return tracked;
+    const u = this.units.get(unitId);
+    if (!u) return null;
+    const prev = this.prevUnits.get(unitId);
+    return prev
+      ? { x: prev.x + (u.x - prev.x) * alpha, y: prev.y + (u.y - prev.y) * alpha }
+      : { x: u.x, y: u.y };
+  }
+
+  getProjectileRenderPos(projId: number, alpha: number): Point2D | null {
+    const tracked = this.projectileMotion.sample(projId, alpha, this.snapExtraSec);
+    if (tracked) return tracked;
+    const p = this.projectiles.get(projId);
+    if (!p) return null;
+    const prev = this.prevProjectiles.get(projId);
+    return prev
+      ? { x: prev.x + (p.x - prev.x) * alpha, y: prev.y + (p.y - prev.y) * alpha }
+      : { x: p.x, y: p.y };
+  }
+
+  getEssenceRenderPos(orbId: number, alpha: number): Point2D | null {
+    const tracked = this.essenceMotion.sample(orbId, alpha, this.snapExtraSec);
+    if (tracked) return tracked;
+    const e = this.essence.get(orbId);
+    if (!e) return null;
+    const prev = this.prevEssence.get(orbId);
+    return prev
+      ? { x: prev.x + (e.x - prev.x) * alpha, y: prev.y + (e.y - prev.y) * alpha }
+      : { x: e.x, y: e.y };
   }
 
   resolveBuildPreview(
@@ -237,6 +331,7 @@ export class ClientGameState {
     this.armyMode = 0;
     this.rallyPoint = { x: 0, y: 0 };
     this.activeSquad = 0;
+    this.reinforceSquad = 1;
     this.squadOrders.clear();
     this.lastSquadCentroid = null;
     this.lastSquadCentroidSquad = 0;
@@ -254,6 +349,16 @@ export class ClientGameState {
     this.cameraAnchor = "hq";
     this.lastSnapArrivalMs = 0;
     this.tickIntervalMs = 1000 / Math.max(1, this.tickRate);
+    this.snapExtraSec = 0;
+    this.snapElapsedSec = 0;
+    this.packetLossJitterMs = 0;
+    this.zoneMotion.clear();
+    this.unitMotion.clear();
+    this.projectileMotion.clear();
+    this.essenceMotion.clear();
+    this.turretRenderAngles.clear();
+    this.pendingBuildSlots.clear();
+    this.pendingSoldIds.clear();
     this.playerNames.clear();
     this.hivePlayerIds.clear();
     this.leaderboard = [];

@@ -107,7 +107,7 @@ impl BalanceConfig {
                     range: 175.0,
                     aggro_range: 300.0,
                     cost: 24.0,
-                    supply_cost: 1,
+                    supply_cost: 2,
                 },
                 2 => UnitFastStats {
                     radius: 14.0,

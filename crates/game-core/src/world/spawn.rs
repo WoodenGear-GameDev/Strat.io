@@ -130,7 +130,7 @@ impl World {
             squads: HashMap::new(),
             next_squad_id: 1,
             base_rally: None,
-            reinforce_squad: None,
+            reinforce_squad: if bot_tier == 0 { Some(1) } else { None },
             hq_drone_dmg_taken: 0,
             hq_turret_dmg_taken: 0,
             repair_save_deadline: 0.0,

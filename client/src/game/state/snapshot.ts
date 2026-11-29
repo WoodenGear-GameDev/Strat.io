@@ -32,24 +32,37 @@ export function applySnapshotToState(
 ): void {
   const now = performance.now();
   const baseInterval = 1000 / Math.max(1, state.tickRate);
+  const tickDelta =
+    state.tick > 0 && msg.tick > state.tick ? Math.min(20, msg.tick - state.tick) : 1;
+  const serverDtSec = Math.max(0.02, tickDelta / Math.max(1, state.tickRate));
   if (state.lastSnapArrivalMs > 0) {
     const rawInterval = now - state.lastSnapArrivalMs;
-    if (rawInterval >= 15 && rawInterval <= 500) {
-      const minInterval = Math.max(30, baseInterval * 0.8);
-      const smoothed = state.tickIntervalMs * 0.75 + rawInterval * 0.25;
-      state.tickIntervalMs = Math.max(minInterval, Math.min(400, smoothed));
+    if (rawInterval >= 12 && rawInterval <= 900) {
+      const expectedMs = baseInterval * tickDelta;
+      const jitter = Math.abs(rawInterval - expectedMs);
+      state.packetLossJitterMs = state.packetLossJitterMs * 0.8 + jitter * 0.2;
+      // Adaptive interpolation window: stays crisp on clean LAN, absorbs spikes smoothly on unstable links
+      const targetInterval = Math.min(
+        260,
+        Math.max(baseInterval * 0.9, Math.min(rawInterval, expectedMs) + state.packetLossJitterMs * 0.35),
+      );
+      state.tickIntervalMs = state.tickIntervalMs * 0.72 + targetInterval * 0.28;
     }
   } else {
-    state.tickIntervalMs = Math.max(30, Math.min(400, baseInterval));
+    state.tickIntervalMs = Math.max(30, Math.min(260, baseInterval));
   }
   state.lastSnapArrivalMs = now;
   state.snapshotTime = now;
+  state.snapExtraSec = 0;
+  state.snapElapsedSec = 0;
 
-  // Double-buffer units
+  // Double-buffer units + feed packet-loss motion compensator
   const nextUnits = state.prevUnits;
   nextUnits.clear();
+  state.unitMotion.beginSnapshot();
   for (const u of msg.units) {
     nextUnits.set(u.id, u);
+    state.unitMotion.push(u.id, u.x, u.y, serverDtSec, 750);
     if (u.ownerId === state.playerId) {
       const oldU = state.units.get(u.id);
       if (oldU && u.hp < oldU.hp) {
@@ -57,6 +70,7 @@ export function applySnapshotToState(
       }
     }
   }
+  state.unitMotion.endSnapshot();
 
   let activeSquadUnitDied = false;
   for (const [id, oldU] of state.units) {
@@ -79,17 +93,20 @@ export function applySnapshotToState(
     }
   }
 
-  // Double-buffer zones
+  // Double-buffer zones + feed packet-loss motion compensator
   const nextZones = state.prevZones;
   nextZones.clear();
+  state.zoneMotion.beginSnapshot();
   for (const z of msg.zones) {
     nextZones.set(z.playerId, z);
+    state.zoneMotion.push(z.playerId, z.x, z.y, serverDtSec, 650);
     const oldZ = state.zones.get(z.playerId);
     if (oldZ && Math.hypot(z.x - oldZ.x, z.y - oldZ.y) > 220) {
       state.teleportFlashes.push({ x: oldZ.x, y: oldZ.y, startMs: now, untilMs: now + 6500 });
       state.teleportFlashes.push({ x: z.x, y: z.y, startMs: now, untilMs: now + 6500 });
     }
   }
+  state.zoneMotion.endSnapshot();
 
   // Double-buffer buildings
   const nextBuildings = state.buildingBuf;
@@ -165,9 +182,12 @@ export function applySnapshotToState(
           if (oldB.kind === 0) {
             const zoneGone = !nextZones.has(oldB.ownerId);
             const wasTeleporting = state.teleports.some((t) => t.ownerId === oldB.ownerId);
-            if (zoneGone && !wasTeleporting) {
+            const isOwnHq = oldB.ownerId === state.playerId;
+            // Only explode HQ if it vanished inside active vision (genuinely destroyed, not Fog-of-War exit)
+            const destroyedInView =
+              zoneGone && !wasTeleporting && (isOwnHq || state.hasVisionAt(bx, by));
+            if (destroyedInView) {
               recordCombatHeat(state, bx, by, 5.0, now);
-              const isOwnHq = oldB.ownerId === state.playerId;
               const isHiveHq = state.isHivePlayer(oldB.ownerId);
               const mainColor = isOwnHq ? "#a8c7fa" : isHiveHq ? "#4ade80" : "#ff6b6b";
               const accentColor = isOwnHq ? "#ffd166" : isHiveHq ? "#bbf7d0" : "#ffb454";
@@ -232,17 +252,9 @@ export function applySnapshotToState(
                 });
               }
             }
-          } else {
-            recordCombatHeat(state, bx, by, 2.5, now);
-            state.effects.push({
-              x: bx,
-              y: by,
-              radius: 10,
-              maxRadius: 50,
-              color: "#ffb454",
-              alpha: 0.98,
-            });
           }
+          // Non-HQ buildings trigger their destruction explosion on hp > 0 -> hp === 0 (ruin transition) above;
+          // vanishing from snapshot while hp > 0 means Fog-of-War exit or sell, so never spawn a fake explosion.
         }
       }
     }
@@ -349,20 +361,23 @@ export function applySnapshotToState(
       cur.cnt += 1;
       liveSquads.set(u.squad, cur);
     }
-    for (const [sid, ord] of state.squadOrders) {
-      if (ord.focusBuildingId) {
-        const fb = state.buildings.get(ord.focusBuildingId);
+    // Single-squad continuity: keep active order only while combat drones exist (or reinforce is active),
+    // and clear stale targets once drones return to patrol.
+    const combatInfo = liveSquads.get(1);
+    const hasCombatDrones = combatInfo !== undefined && combatInfo.cnt > 0;
+    const droneOrd = state.squadOrders.get(1);
+    if (droneOrd) {
+      if (droneOrd.focusBuildingId) {
+        const fb = state.buildings.get(droneOrd.focusBuildingId);
         const alive =
           (fb !== undefined && fb.hp > 0) ||
-          state.attractors.some((a) => a.id === ord.focusBuildingId && a.hp > 0);
+          state.attractors.some((a) => a.id === droneOrd.focusBuildingId && a.hp > 0);
         if (!alive) {
-          ord.focusBuildingId = undefined;
+          droneOrd.focusBuildingId = undefined;
         }
       }
-      const keepFrozen =
-        sid === state.activeSquad && state.cameraAnchor === "drones" && state.lastSquadCentroid !== null;
-      if (!liveSquads.has(sid) && sid !== state.reinforceSquad && !keepFrozen) {
-        state.squadOrders.delete(sid);
+      if (!hasCombatDrones && state.reinforceSquad === 0) {
+        state.squadOrders.delete(1);
       }
     }
     if (state.baseFocusBuildingId !== null) {
@@ -376,126 +391,67 @@ export function applySnapshotToState(
     }
     if (state.baseMoveTarget !== null) {
       const ownZ = state.zones.get(state.playerId);
-      if (!ownZ || Math.hypot(ownZ.x - state.baseMoveTarget.x, ownZ.y - state.baseMoveTarget.y) <= 16) {
+      if (!ownZ || Math.hypot(ownZ.x - state.baseMoveTarget.x, ownZ.y - state.baseMoveTarget.y) <= 18) {
         state.baseMoveTarget = null;
       }
     }
-    if (state.pendingNewSquadTarget) {
-      let newSid: number | null = null;
-      for (const [sid, info] of liveSquads) {
-        if (sid <= 0 || info.cnt === 0) continue;
-        if (!state.pendingNewSquadPrevIds?.has(sid)) {
-          if (newSid === null || sid > newSid) newSid = sid;
+
+    if (state.cameraAnchor === "drones") {
+      if (hasCombatDrones) {
+        if (state.droneFreezeHold && state.droneFreezeHold.squad === 1) {
+          let caughtUp = false;
+          for (const u of nextUnits.values()) {
+            if (u.ownerId !== state.playerId || u.squad !== 1) continue;
+            if (Math.hypot(u.x - state.droneFreezeHold.x, u.y - state.droneFreezeHold.y) <= 180) {
+              caughtUp = true;
+              break;
+            }
+          }
+          if (caughtUp) state.droneFreezeHold = null;
+        } else if (activeSquadUnitDied && state.lastSquadCentroid) {
+          let minDist = Infinity;
+          for (const u of nextUnits.values()) {
+            if (u.ownerId !== state.playerId || u.squad !== 1) continue;
+            const d = Math.hypot(u.x - state.lastSquadCentroid.x, u.y - state.lastSquadCentroid.y);
+            if (d < minDist) minDist = d;
+          }
+          if (minDist > 160) {
+            state.droneFreezeHold = {
+              squad: 1,
+              x: state.lastSquadCentroid.x,
+              y: state.lastSquadCentroid.y,
+            };
+          }
         }
-      }
-      if (newSid !== null) {
-        state.activeSquad = newSid;
-        state.squadOrders.set(newSid, state.pendingNewSquadTarget);
-        state.pendingNewSquadTarget = null;
-        state.pendingNewSquadPrevIds = null;
+      } else {
         state.droneFreezeHold = null;
       }
-    }
-    if (state.activeSquad > 0) {
-      const cur = liveSquads.get(state.activeSquad);
-      const hasOrder = state.squadOrders.has(state.activeSquad);
-      if (cur && cur.cnt > 0) {
-        if (hasOrder && state.cameraAnchor === "drones") {
-          if (state.droneFreezeHold && state.droneFreezeHold.squad === state.activeSquad) {
-            let caughtUp = false;
-            for (const u of nextUnits.values()) {
-              if (u.ownerId !== state.playerId || u.squad !== state.activeSquad) continue;
-              if (
-                Math.hypot(u.x - state.droneFreezeHold.x, u.y - state.droneFreezeHold.y) <= 180
-              ) {
-                caughtUp = true;
-                break;
-              }
-            }
-            if (caughtUp) state.droneFreezeHold = null;
-          } else if (activeSquadUnitDied && state.lastSquadCentroid) {
-            let minDist = Infinity;
-            for (const u of nextUnits.values()) {
-              if (u.ownerId !== state.playerId || u.squad !== state.activeSquad) continue;
-              const d = Math.hypot(
-                u.x - state.lastSquadCentroid.x,
-                u.y - state.lastSquadCentroid.y,
-              );
-              if (d < minDist) minDist = d;
-            }
-            if (minDist > 160) {
-              state.droneFreezeHold = {
-                squad: state.activeSquad,
-                x: state.lastSquadCentroid.x,
-                y: state.lastSquadCentroid.y,
-              };
-            }
-          }
-        } else {
-          state.droneFreezeHold = null;
-        }
-      } else if (state.lastSquadCentroid) {
-        let mergedId: number | null = null;
-        let bestDist = 230;
-        for (const [sid, info] of liveSquads) {
-          if (sid <= 0 || info.cnt === 0) continue;
-          const d = Math.hypot(
-            info.sx / info.cnt - state.lastSquadCentroid.x,
-            info.sy / info.cnt - state.lastSquadCentroid.y,
-          );
-          if (d < bestDist) {
-            bestDist = d;
-            mergedId = sid;
-          }
-        }
-        if (mergedId !== null) {
-          state.activeSquad = mergedId;
-          state.lastSquadCentroidSquad = mergedId;
-          state.droneFreezeHold = null;
-        } else {
-          const ownZone = state.zones.get(state.playerId);
-          const returnedToBase =
-            ownZone !== undefined &&
-            Math.hypot(
-              state.lastSquadCentroid.x - ownZone.x,
-              state.lastSquadCentroid.y - ownZone.y,
-            ) <=
-              ownZone.radius + 390;
-          if (!returnedToBase && state.cameraAnchor === "drones" && (hasOrder || state.activeSquad === state.reinforceSquad)) {
-            if (!state.droneFreezeHold || state.droneFreezeHold.squad !== state.activeSquad) {
-              state.droneFreezeHold = {
-                squad: state.activeSquad,
-                x: state.lastSquadCentroid.x,
-                y: state.lastSquadCentroid.y,
-              };
-            }
-          } else {
-            state.squadOrders.delete(state.activeSquad);
-            state.droneFreezeHold = null;
-            state.activeSquad = 0;
-            state.lastSquadCentroid = null;
-            state.lastSquadCentroidSquad = 0;
-          }
-        }
-      } else if (state.activeSquad !== state.reinforceSquad) {
-        state.squadOrders.delete(state.activeSquad);
-        state.droneFreezeHold = null;
-        state.activeSquad = 0;
-      }
+    } else {
+      state.droneFreezeHold = null;
     }
   }
 
-  // Double-buffer projectiles
+  // Double-buffer projectiles + feed packet-loss motion compensator
   const nextProjectiles = state.prevProjectiles;
   nextProjectiles.clear();
-  for (const p of msg.projectiles) nextProjectiles.set(p.id, p);
+  state.projectileMotion.beginSnapshot();
+  for (const p of msg.projectiles) {
+    nextProjectiles.set(p.id, p);
+    state.projectileMotion.push(p.id, p.x, p.y, serverDtSec, 1500);
+  }
+  state.projectileMotion.endSnapshot();
   state.prevProjectiles = state.projectiles;
   state.projectiles = nextProjectiles;
 
   // Double-buffer dropped Essence orbs with subtle golden absorption sparkle
   const nextEssence = state.prevEssence;
   nextEssence.clear();
-  for (const e of msg.essence) nextEssence.set(e.id, e);
+  state.essenceMotion.beginSnapshot();
+  for (const e of msg.essence) {
+    nextEssence.set(e.id, e);
+    state.essenceMotion.push(e.id, e.x, e.y, serverDtSec, 900);
+  }
+  state.essenceMotion.endSnapshot();
   for (const [id, oldE] of state.essence) {
     if (!nextEssence.has(id)) {
       state.effects.push({
@@ -511,6 +467,18 @@ export function applySnapshotToState(
   state.prevEssence = state.essence;
   state.essence = nextEssence;
 
+  // Clear confirmed pending sold IDs & expired pending build slots
+  for (const [bid, until] of state.pendingSoldIds) {
+    if (!state.buildings.has(bid) || now >= until) {
+      state.pendingSoldIds.delete(bid);
+    }
+  }
+  for (const [slotKey, until] of state.pendingBuildSlots) {
+    if (now >= until) {
+      state.pendingBuildSlots.delete(slotKey);
+    }
+  }
+
   const selB = state.selectedBuildingId !== null ? state.buildings.get(state.selectedBuildingId) : undefined;
   if (state.selectedBuildingId !== null && (!selB || selB.hp <= 0)) {
     state.selectedBuildingId = null;
@@ -519,6 +487,11 @@ export function applySnapshotToState(
 
 export function stepStateEffects(state: ClientGameState, dt: number): void {
   const now = performance.now();
+  state.zoneMotion.decayErrors(dt);
+  state.unitMotion.decayErrors(dt);
+  state.projectileMotion.decayErrors(dt);
+  state.essenceMotion.decayErrors(dt);
+
   for (const [id, hit] of state.buildingHitEffects) {
     if (now >= hit.untilMs) {
       state.buildingHitEffects.delete(id);

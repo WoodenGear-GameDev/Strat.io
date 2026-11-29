@@ -127,19 +127,20 @@ export class CameraController {
     const ownZone = state.zones.get(state.playerId);
     if (!ownZone) return;
 
-    const prev = state.prevZones.get(state.playerId);
-    const ownX = prev ? prev.x + (ownZone.x - prev.x) * alpha : ownZone.x;
-    const ownY = prev ? prev.y + (ownZone.y - prev.y) * alpha : ownZone.y;
+    const ownRenderPos = state.getZoneRenderPos(state.playerId, alpha);
+    const ownX = ownRenderPos ? ownRenderPos.x : ownZone.x;
+    const ownY = ownRenderPos ? ownRenderPos.y : ownZone.y;
     const transferring = (ownZone.flags & 4) !== 0;
 
+    const prevOwnPos = this.lastOwnZonePos;
     if (!this.camInitialized) {
       this.camX = ownX;
       this.camY = ownY;
       this.camInitialized = true;
     } else if (
       !transferring &&
-      this.lastOwnZonePos &&
-      Math.hypot(ownX - this.lastOwnZonePos.x, ownY - this.lastOwnZonePos.y) > 420
+      prevOwnPos &&
+      Math.hypot(ownX - prevOwnPos.x, ownY - prevOwnPos.y) > 420
     ) {
       // Zone teleported — snap/fly camera to new HQ location
       this.camX = ownX;
@@ -152,6 +153,20 @@ export class CameraController {
       this.droneTargetY = null;
       this.droneVelX = 0;
       this.droneVelY = 0;
+    } else if (
+      prevOwnPos &&
+      state.cameraAnchor === "hq" &&
+      !this.camFollowPaused &&
+      !this.transferFollowActive &&
+      this.camFlyTarget === null
+    ) {
+      // Ride smoothly along with the base whenever Engines (or gravity/repulsion) move it
+      const bdx = ownX - prevOwnPos.x;
+      const bdy = ownY - prevOwnPos.y;
+      if (Math.abs(bdx) > 1e-4 || Math.abs(bdy) > 1e-4) {
+        this.camX += bdx;
+        this.camY += bdy;
+      }
     }
     this.lastOwnZonePos = { x: ownX, y: ownY };
 
@@ -185,8 +200,7 @@ export class CameraController {
       }
     }
 
-    const followingDrones =
-      !this.camFollowPaused && state.cameraAnchor === "drones" && state.activeSquad > 0;
+    const followingDrones = !this.camFollowPaused && state.cameraAnchor === "drones";
 
     if (this.transferFollowActive) {
       if (transferring) {

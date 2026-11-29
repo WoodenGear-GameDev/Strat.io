@@ -23,6 +23,73 @@ impl World {
     ) -> UnitTarget {
         let should_rescan = ((cur_tick.wrapping_add(u.id)) & 3) == 0;
         let los_pad = if is_ranged { 0.0 } else { my_r * 0.5 };
+        let owner_is_hive = ctx.players.get(&u.owner_id).is_some_and(|p| p.is_hive);
+
+        // Hives ONLY attack enemy Generators (kind == 1) and nothing else (no units, no HQ, no other buildings).
+        if owner_is_hive {
+            // Priority 1: explicit focused generator if still alive
+            if let Some(ro) = raw_order {
+                if ro.focus_building_id != 0 {
+                    if let Some((bi, (fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind))) = ctx
+                        .building_snapshot
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, s)| s.map(|b| (idx, b)))
+                        .find(|(_, b)| {
+                            b.0 == ro.focus_building_id
+                                && b.5 > 0
+                                && b.1 != 0
+                                && b.1 != u.owner_id
+                                && b.6 == 1
+                        })
+                    {
+                        u.target_id = fb_id;
+                        u.target_idx = bi;
+                        u.target_is_building = true;
+                        return UnitTarget {
+                            unit: None,
+                            building: Some((fb_id, bi, f_owner, fx, fy, f_br, f_kind)),
+                            hold_course: false,
+                        };
+                    }
+                }
+            }
+            // Priority 2: nearest enemy generator within aggro range (or near order point)
+            let mut best_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
+                None;
+            let mut best_edge = ctx.aggro_r;
+            ctx.b_grid
+                .for_each_in_radius(u.x, u.y, ctx.aggro_r, |bi, bx, by, d2| {
+                    let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
+                    else {
+                        return;
+                    };
+                    if b_owner == 0 || b_owner == u.owner_id || bhp == 0 || bkind != 1 {
+                        return;
+                    }
+                    let edge_d = (d2.sqrt() - br).max(0.0);
+                    if edge_d <= best_edge {
+                        best_edge = edge_d;
+                        best_gen = Some((bid, bi, b_owner, bx, by, br, bkind));
+                    }
+                });
+            if let Some((bid, bi, b_owner, bx, by, br, bkind)) = best_gen {
+                u.target_id = bid;
+                u.target_idx = bi;
+                u.target_is_building = true;
+                return UnitTarget {
+                    unit: None,
+                    building: Some((bid, bi, b_owner, bx, by, br, bkind)),
+                    hold_course: false,
+                };
+            }
+            u.target_id = 0;
+            return UnitTarget {
+                unit: None,
+                building: None,
+                hold_course,
+            };
+        }
 
         // 0. Squad focus_building_id (SetSquadTarget): break through to the focused enemy building,
         // ignoring enemy drones; if blocked by another enemy module on the ray, chew through the blocker first.

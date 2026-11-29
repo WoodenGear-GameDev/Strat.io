@@ -61,7 +61,7 @@ impl World {
         };
 
         let Some((final_x, final_y)) =
-            self.find_valid_placement(player_id, building_kind, rel_x, rel_y, 75.0)
+            self.find_valid_placement(player_id, building_kind, rel_x, rel_y, 14.0)
         else {
             return Some(3);
         };

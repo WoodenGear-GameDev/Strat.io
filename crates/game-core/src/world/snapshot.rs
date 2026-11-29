@@ -129,6 +129,22 @@ impl World {
         flags
     }
 
+    fn zone_shield_u8(&self, pid: PlayerId) -> u8 {
+        let Some(p) = self.players.get(&pid) else {
+            return 0;
+        };
+        if p.spawn_protection_left <= 0.0 {
+            return 0;
+        }
+        let total = if p.hq_upgrade_shield {
+            self.config.world.hq_upgrade_shield_sec.max(1.0)
+        } else {
+            self.config.world.spawn_protection_sec.max(1.0)
+        };
+        let ratio = (p.spawn_protection_left / total).clamp(0.0, 1.0);
+        (ratio * 255.0).round().clamp(1.0, 255.0) as u8
+    }
+
     /// Server-side Fog-of-War snapshot encoder for a single player (Anti-MapHack).
     pub fn encode_snapshot_for_player(
         &self,
@@ -155,6 +171,7 @@ impl World {
                 team_id: z.team_id,
                 skin_id: z.skin_id,
                 flags: self.zone_flags(z.player_id, meta.leader_id),
+                shield_u8: self.zone_shield_u8(z.player_id),
             });
         }
 
@@ -399,6 +416,7 @@ impl World {
             out.push(z.team_id);
             out.extend_from_slice(&z.skin_id.to_le_bytes());
             out.push(z.flags);
+            out.push(z.shield_u8);
         }
 
         out.extend_from_slice(&(buildings.len() as u16).to_le_bytes());

@@ -864,7 +864,8 @@ mod iter13_tests {
             remaining_sec: 0.0,
             total_sec: 20.0,
         });
-        // Spawn 3 Raiders adjacent to Generator, Engine, and Beacon
+        // Spawn 3 Raiders adjacent to Generator, Engine, and Beacon (use multi-squad bot flag for simultaneous 3-target check)
+        w.players.get_mut(&p1).unwrap().is_bot = true;
         for (sq, ux, uy, target_bid, tx, ty) in [
             (1_u8, 1000.0, 62.0, gen_id, 1000.0, 40.0),
             (2_u8, 1000.0, -70.0, eng_id, 1000.0, -40.0),
@@ -1522,6 +1523,199 @@ mod iter13_tests {
             wb.ring_for_radius(new_z.x.hypot(new_z.y)),
             1,
             "Respawned bot must spawn in Ring 1 center"
+        );
+    }
+
+    #[test]
+    fn archer_costs_2_supply_single_squad_patrol_and_strict_placement() {
+        let mut w = test_world();
+        assert_eq!(w.unit_supply_cost(0), 1, "Raider must weigh 1 slot");
+        assert_eq!(w.unit_supply_cost(1), 2, "Archer must weigh 2 slots");
+        assert_eq!(w.unit_supply_cost(2), 3, "Titan must weigh 3 slots");
+
+        let p = w.add_player("Commander".into(), None, 0, 0);
+        assert_eq!(
+            w.players[&p].reinforce_squad,
+            Some(1),
+            "Reinforce must be enabled by default for players"
+        );
+        w.players.get_mut(&p).unwrap().energy = 2000.0;
+
+        // Strict placement: building twice on the exact same hex must fail with code 3 instead of snapping 60px away
+        let (hx, hy) = super::hex_to_rel(1, 0);
+        assert_eq!(
+            w.apply_command(p, ClientMessage::Build { building_kind: 2, rel_x: hx, rel_y: hy }),
+            None
+        );
+        assert_eq!(
+            w.apply_command(p, ClientMessage::Build { building_kind: 2, rel_x: hx, rel_y: hy }),
+            Some(3),
+            "Duplicate build on occupied hex must be rejected instead of snapping to neighbor"
+        );
+
+        // Single-squad control: sending drones far puts them in squad 1; dropping near base returns them to patrol (squad 0)
+        let pz = w.zones[&p].clone();
+        let uid = w.alloc_entity_id();
+        w.units.push(Unit {
+            id: uid,
+            owner_id: p,
+            kind: 0,
+            squad: 0,
+            x: pz.x + 120.0,
+            y: pz.y,
+            vx: 0.0,
+            vy: 0.0,
+            hp: 125,
+            max_hp: 125,
+            attack_cooldown_left: 0.0,
+            last_hit_by: None,
+            last_hit_src: SRC_UNKNOWN,
+            regen_accum: 0.0,
+            home_id: 0,
+            knockback_vx: 0.0,
+            knockback_vy: 0.0,
+            target_id: 0,
+            target_idx: 0,
+            target_is_building: false,
+            is_reinforce: false,
+        });
+        let _ = w.apply_command(
+            p,
+            ClientMessage::SetSquadTarget {
+                squad: 1,
+                target_x: pz.x + 900.0,
+                target_y: pz.y,
+                focus_building_id: 0,
+            },
+        );
+        assert_eq!(w.units.iter().find(|u| u.id == uid).unwrap().squad, 1);
+        assert!(w.players[&p].squads.contains_key(&1));
+
+        // Drop drones near base -> automatically returns to patrol mode (squad 0) and clears order
+        let _ = w.apply_command(
+            p,
+            ClientMessage::SetSquadTarget {
+                squad: 1,
+                target_x: pz.x + 50.0,
+                target_y: pz.y,
+                focus_building_id: 0,
+            },
+        );
+        assert_eq!(w.units.iter().find(|u| u.id == uid).unwrap().squad, 0);
+        assert!(w.players[&p].squads.is_empty());
+        assert_eq!(w.players[&p].reinforce_squad, Some(1));
+
+        // Turn reinforce OFF: retargeting squad 1 must NOT pull newly spawned squad 0 base drones
+        let _ = w.apply_command(
+            p,
+            ClientMessage::ArmyCommand {
+                squad: 0,
+                mode: 2,
+                target_x: 0.0,
+                target_y: 0.0,
+            },
+        );
+        assert_eq!(w.players[&p].reinforce_squad, None);
+        // Dispatch uid from Base (squad=0) -> enters squad 1
+        let _ = w.apply_command(
+            p,
+            ClientMessage::SetSquadTarget {
+                squad: 0,
+                target_x: pz.x + 800.0,
+                target_y: pz.y,
+                focus_building_id: 0,
+            },
+        );
+        assert_eq!(w.units.iter().find(|u| u.id == uid).unwrap().squad, 1);
+        // Add a fresh base drone (squad 0) while reinforce is OFF
+        let base_uid = w.alloc_entity_id();
+        w.units.push(Unit {
+            id: base_uid,
+            owner_id: p,
+            kind: 0,
+            squad: 0,
+            x: pz.x + 110.0,
+            y: pz.y,
+            vx: 0.0,
+            vy: 0.0,
+            hp: 125,
+            max_hp: 125,
+            attack_cooldown_left: 0.0,
+            last_hit_by: None,
+            last_hit_src: SRC_UNKNOWN,
+            regen_accum: 0.0,
+            home_id: 0,
+            knockback_vx: 0.0,
+            knockback_vy: 0.0,
+            target_id: 0,
+            target_idx: 0,
+            target_is_building: false,
+            is_reinforce: false,
+        });
+        // Retarget squad 1 -> base_uid MUST stay on base (squad 0)
+        let _ = w.apply_command(
+            p,
+            ClientMessage::SetSquadTarget {
+                squad: 1,
+                target_x: pz.x + 1000.0,
+                target_y: pz.y + 200.0,
+                focus_building_id: 0,
+            },
+        );
+        assert_eq!(w.units.iter().find(|u| u.id == uid).unwrap().squad, 1);
+        assert_eq!(
+            w.units.iter().find(|u| u.id == base_uid).unwrap().squad,
+            0,
+            "With reinforce OFF, retargeting squad 1 must leave base drones in squad 0"
+        );
+        // Dispatching from Base (squad 0) commits all current drones (including base_uid) into squad 1
+        let _ = w.apply_command(
+            p,
+            ClientMessage::SetSquadTarget {
+                squad: 0,
+                target_x: pz.x + 1100.0,
+                target_y: pz.y,
+                focus_building_id: 0,
+            },
+        );
+        assert_eq!(w.units.iter().find(|u| u.id == base_uid).unwrap().squad, 1);
+
+        // Shield physical bounce: enemy drone flying into a shielded base gets pushed & bounced outside shield_r
+        let defender = w.add_player("Shielded".into(), None, 0, 0);
+        w.zones.get_mut(&defender).unwrap().x = 2000.0;
+        w.zones.get_mut(&defender).unwrap().y = 0.0;
+        w.players.get_mut(&defender).unwrap().spawn_protection_left = 20.0;
+        let dz = w.zones[&defender].clone();
+        let intruder_id = w.alloc_entity_id();
+        w.units.push(Unit {
+            id: intruder_id,
+            owner_id: p,
+            kind: 0,
+            squad: 1,
+            x: dz.x + dz.radius, // inside shield radius (dz.radius + 18)
+            y: dz.y,
+            vx: -100.0,
+            vy: 0.0,
+            hp: 125,
+            max_hp: 125,
+            attack_cooldown_left: 0.0,
+            last_hit_by: None,
+            last_hit_src: SRC_UNKNOWN,
+            regen_accum: 0.0,
+            home_id: 0,
+            knockback_vx: 0.0,
+            knockback_vy: 0.0,
+            target_id: 0,
+            target_idx: 0,
+            target_is_building: false,
+            is_reinforce: false,
+        });
+        let _ = w.step(0.05);
+        let intruder = w.units.iter().find(|u| u.id == intruder_id).unwrap();
+        let dist_after = (intruder.x - dz.x).hypot(intruder.y - dz.y);
+        assert!(
+            dist_after >= dz.radius + 18.0 + 8.5,
+            "Enemy drone must bounce outside circular shield, got dist={dist_after}"
         );
     }
 }

@@ -134,24 +134,25 @@ export function getDroneFocusTargetOf(
 ): Point2D | null {
   if (state.playerId === null) return null;
 
-  let targetSquad = state.activeSquad;
-  if (targetSquad === 0) {
-    let firstCombat: number | null = null;
-    for (const u of state.units.values()) {
-      if (u.ownerId === state.playerId && u.squad > 0) {
-        if (firstCombat === null || u.squad < firstCombat) firstCombat = u.squad;
-      }
+  // Single-squad mode: track combat squad (squad === 1) if any exist, otherwise track patrolling drones (squad === 0)
+  let targetSquad = 1;
+  let hasCombat = false;
+  for (const u of state.units.values()) {
+    if (u.ownerId === state.playerId && u.squad > 0) {
+      hasCombat = true;
+      targetSquad = u.squad;
+      break;
     }
-    if (firstCombat !== null) targetSquad = firstCombat;
+  }
+  if (!hasCombat) {
+    targetSquad = 0;
   }
 
   const pts: Point2D[] = [];
   for (const u of state.units.values()) {
     if (u.ownerId !== state.playerId || u.squad !== targetSquad) continue;
-    const prev = state.prevUnits.get(u.id);
-    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
-    pts.push({ x, y });
+    const pos = state.getUnitRenderPos(u.id, alpha);
+    pts.push(pos ?? { x: u.x, y: u.y });
   }
 
   // If frozen at leader's death spot, hold until a drone of this squad catches up
@@ -298,9 +299,9 @@ export function getVisionCirclesOf(
 
   for (const u of state.units.values()) {
     if (u.ownerId !== state.playerId) continue;
-    const prev = state.prevUnits.get(u.id);
-    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
+    const pos = state.getUnitRenderPos(u.id, alpha);
+    const x = pos ? pos.x : u.x;
+    const y = pos ? pos.y : u.y;
     circles.push({ x, y, r: 290 });
   }
 

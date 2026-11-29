@@ -19,7 +19,14 @@ impl World {
         }
         if mode == 2 {
             if let Some(player) = self.players.get_mut(&player_id) {
-                if squad == 0 || player.reinforce_squad == Some(squad) {
+                if !player.is_hive && !player.is_bot {
+                    // Single-squad mode for players: toggle auto-reinforce for squad 1 on/off
+                    player.reinforce_squad = if squad == 0 || player.reinforce_squad.is_some() {
+                        None
+                    } else {
+                        Some(1)
+                    };
+                } else if squad == 0 || player.reinforce_squad == Some(squad) {
                     player.reinforce_squad = None;
                 } else if player.squads.contains_key(&squad) {
                     player.reinforce_squad = Some(squad);
@@ -28,23 +35,86 @@ impl World {
             return None;
         }
         if let Some(m) = ArmyMode::from_u8(mode) {
-            let (outside_zone, in_base_vision, zone_ring) = self
+            let is_single_squad_player = self
+                .players
+                .get(&player_id)
+                .is_some_and(|p| !p.is_hive && !p.is_bot);
+            let (near_base, outside_zone, in_base_vision, zone_ring) = self
                 .zones
                 .get(&player_id)
                 .map(|z| {
                     let d = (target_x - z.x).hypot(target_y - z.y);
                     (
+                        d <= z.radius + 120.0,
                         d > z.radius,
                         d <= z.radius + 360.0,
                         self.ring_for_radius(z.x.hypot(z.y)),
                     )
                 })
-                .unwrap_or((false, false, 1));
+                .unwrap_or((false, false, false, 1));
             let mut changed = false;
             let mut is_bot = false;
             let mut assigned_squad: Option<u8> = None;
 
-            if m == ArmyMode::Defend {
+            if is_single_squad_player {
+                // Single-squad player control: either patrol around base (squad 0) or single combat squad (squad 1).
+                if m == ArmyMode::Defend || near_base {
+                    if let Some(player) = self.players.get_mut(&player_id) {
+                        if !player.squads.is_empty() || player.base_rally.is_some() || player.army_mode != ArmyMode::Defend {
+                            changed = true;
+                        }
+                        player.squads.clear();
+                        player.base_rally = None;
+                        player.army_mode = ArmyMode::Defend;
+                    }
+                    for u in &mut self.units {
+                        if u.owner_id == player_id && u.hp > 0 && u.squad != 0 {
+                            u.squad = 0;
+                            u.target_id = 0;
+                        }
+                    }
+                } else {
+                    let has_squad_1 = self
+                        .units
+                        .iter()
+                        .any(|u| u.owner_id == player_id && u.hp > 0 && u.squad == 1);
+                    let has_any_unit = has_squad_1
+                        || self
+                            .units
+                            .iter()
+                            .any(|u| u.owner_id == player_id && u.hp > 0);
+                    if has_any_unit {
+                        // squad == 0 (dispatched from Base) or no active combat drones yet -> commit all drones to squad 1.
+                        // squad == 1 when squad 1 already exists -> retarget ONLY squad 1 (keep base garrison when reinforce is OFF).
+                        let pull_base_garrison = squad == 0 || !has_squad_1;
+                        if let Some(player) = self.players.get_mut(&player_id) {
+                            changed = true;
+                            player.army_mode = ArmyMode::Rally;
+                            player.rally_x = target_x;
+                            player.rally_y = target_y;
+                            player.base_rally = None;
+                            player.next_squad_id = 1;
+                            player.squads.clear();
+                            player.squads.insert(
+                                1,
+                                SquadOrder {
+                                    target_x,
+                                    target_y,
+                                    focus_building_id: 0,
+                                },
+                            );
+                        }
+                        for u in &mut self.units {
+                            if u.owner_id == player_id && u.hp > 0 {
+                                if pull_base_garrison || u.squad == 1 {
+                                    u.squad = 1;
+                                    u.target_id = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if m == ArmyMode::Defend {
                 if let Some(player) = self.players.get_mut(&player_id) {
                     is_bot = player.is_bot;
                     if squad == 0 {
@@ -249,6 +319,64 @@ impl World {
             target_y,
             focus_building_id: resolved_focus,
         };
+        let is_single_squad_player = self
+            .players
+            .get(&player_id)
+            .is_some_and(|p| !p.is_hive && !p.is_bot);
+        if is_single_squad_player {
+            let near_base = resolved_focus == 0
+                && self
+                    .zones
+                    .get(&player_id)
+                    .is_some_and(|z| (target_x - z.x).hypot(target_y - z.y) <= z.radius + 120.0);
+            if near_base {
+                if let Some(player) = self.players.get_mut(&player_id) {
+                    player.squads.clear();
+                    player.base_rally = None;
+                    player.army_mode = ArmyMode::Defend;
+                }
+                for u in &mut self.units {
+                    if u.owner_id == player_id && u.hp > 0 && u.squad != 0 {
+                        u.squad = 0;
+                        u.target_id = 0;
+                    }
+                }
+                return None;
+            }
+            let has_squad_1 = self
+                .units
+                .iter()
+                .any(|u| u.owner_id == player_id && u.hp > 0 && u.squad == 1);
+            let has_any_unit = has_squad_1
+                || self
+                    .units
+                    .iter()
+                    .any(|u| u.owner_id == player_id && u.hp > 0);
+            if !has_any_unit {
+                return None;
+            }
+            // squad == 0 (dispatched from Base) or no active squad 1 yet -> transfer all current drones to squad 1.
+            // squad == 1 when squad 1 already exists -> retarget ONLY squad 1 so base garrison stays put when reinforce is OFF.
+            let pull_base_garrison = squad == 0 || !has_squad_1;
+            if let Some(player) = self.players.get_mut(&player_id) {
+                player.army_mode = ArmyMode::Rally;
+                player.rally_x = target_x;
+                player.rally_y = target_y;
+                player.base_rally = None;
+                player.next_squad_id = 1;
+                player.squads.clear();
+                player.squads.insert(1, order);
+            }
+            for u in &mut self.units {
+                if u.owner_id == player_id && u.hp > 0 {
+                    if pull_base_garrison || u.squad == 1 {
+                        u.squad = 1;
+                        u.target_id = 0;
+                    }
+                }
+            }
+            return None;
+        }
         if squad == 0 {
             let has_base_units = self
                 .units

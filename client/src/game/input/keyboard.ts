@@ -27,26 +27,16 @@ export function bindKeyboardEvents(ctrl: InputController): void {
     else if (e.code === "Digit3") ctrl.toggleBuild(3);
     else if (e.code === "Digit4") ctrl.toggleBuild(5);
     else if (e.code === "Digit5") ctrl.toggleBuild(6);
-    else if (
-      e.code === "Digit6" ||
-      e.code === "Digit7" ||
-      e.code === "Digit8" ||
-      e.code === "Digit9"
-    ) {
-      const idx = Number(e.code.slice(-1)) - 6;
-      const combat = ctrl.state.getSquadSummaries().filter((s) => s.squad > 0 && s.count > 0);
-      if (combat[idx]) {
-        ctrl.selectSquad(combat[idx].squad);
-      } else {
-        ctrl.callbacks.onToast(`Нет отряда #${idx + 1}`);
-      }
-    } else if (e.code === "Backquote") {
+    else if (e.code === "Backquote") {
       e.preventDefault();
       ctrl.selectSquad(0);
     } else if (e.code === "KeyQ") {
       e.preventDefault();
-      ctrl.cycleSquad(-1);
-    } else if (e.code === "KeyE" || e.code === "Tab") {
+      ctrl.selectSquad(0);
+    } else if (e.code === "KeyE") {
+      e.preventDefault();
+      ctrl.selectSquad(1);
+    } else if (e.code === "Tab") {
       e.preventDefault();
       ctrl.cycleSquad(1);
     } else if (e.code === "KeyU") ctrl.toggleActionMode("upgrade");
