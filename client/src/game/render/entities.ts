@@ -53,71 +53,86 @@ export function drawBuildings(
     if (b.hp <= 0) {
       const ruinSec = Math.max(0.5, state.balance.world.ruin_block_sec ?? 3.0);
       const ruinRatio = Math.max(0, Math.min(1, (b.meta * 0.1) / ruinSec));
-      const fade = 0.45 + 0.55 * ruinRatio;
+      const fade = 0.78 + 0.22 * ruinRatio;
+      const pulse = 0.72 + 0.28 * Math.sin(now * 0.012 + b.id);
       const seed = (b.id * 2654435761) >>> 0;
       const baseAngle = ((seed % 360) * Math.PI) / 180;
-      const scorchedFill = `rgba(26, 29, 36, ${(0.88 * fade).toFixed(2)})`;
-      const scorchedStroke = `rgba(68, 74, 86, ${(0.75 * fade).toFixed(2)})`;
+      const scorchedFill = `rgba(54, 58, 68, ${(0.92 * fade).toFixed(2)})`;
+      const scorchedStroke = isOwn
+        ? `rgba(255, 152, 82, ${(0.92 * fade).toFixed(2)})`
+        : `rgba(224, 122, 98, ${(0.85 * fade).toFixed(2)})`;
       const debrisFill = isOwn
-        ? `rgba(54, 76, 110, ${(0.72 * fade).toFixed(2)})`
+        ? `rgba(92, 126, 176, ${(0.90 * fade).toFixed(2)})`
         : isHive
-          ? `rgba(38, 86, 62, ${(0.72 * fade).toFixed(2)})`
-          : `rgba(110, 56, 62, ${(0.72 * fade).toFixed(2)})`;
+          ? `rgba(64, 138, 98, ${(0.90 * fade).toFixed(2)})`
+          : `rgba(176, 86, 94, ${(0.90 * fade).toFixed(2)})`;
+      const chipStroke = `rgba(226, 232, 240, ${(0.55 * fade).toFixed(2)})`;
 
       ctx.save();
       if (isLargeBuilding(b.kind) || !rhVerts) {
-        drawHexPolygon(ctx, x, y, 28, scorchedFill, scorchedStroke, 1.8);
-        // Shattered hull fragments
+        drawHexPolygon(ctx, x, y, 29, scorchedFill, undefined, 0);
+        ctx.setLineDash([6, 4]);
+        drawHexPolygon(ctx, x, y, 29, undefined, scorchedStroke, 2.2);
+        ctx.setLineDash([]);
+
+        // Shattered hull fragments with bright chipped edges
         for (let i = 0; i < 4; i++) {
           const a = baseAngle + i * 1.55 + ((seed >> (i * 3)) & 3) * 0.14;
-          const dist = 9 + ((seed >> (i * 5)) & 7);
+          const dist = 10 + ((seed >> (i * 5)) & 6);
           const fx = x + Math.cos(a) * dist;
           const fy = y + Math.sin(a) * dist;
           ctx.fillStyle = debrisFill;
-          ctx.strokeStyle = `rgba(14, 16, 19, ${(0.8 * fade).toFixed(2)})`;
-          ctx.lineWidth = 1.2;
-          drawPolygon(ctx, fx, fy, 6.5 + (i % 2) * 2.5, 4);
+          ctx.strokeStyle = chipStroke;
+          ctx.lineWidth = 1.4;
+          drawPolygon(ctx, fx, fy, 7.5 + (i % 2) * 2.5, 4);
         }
-        // Cracks radiating from crater
-        ctx.strokeStyle = `rgba(12, 14, 18, ${(0.9 * fade).toFixed(2)})`;
-        ctx.lineWidth = 1.6;
+
+        // Glowing hot fracture lines radiating from crater
+        ctx.strokeStyle = `rgba(255, 140, 66, ${(0.85 * fade * pulse).toFixed(2)})`;
+        ctx.lineWidth = 2.0;
         ctx.beginPath();
         for (let i = 0; i < 5; i++) {
           const a = baseAngle + i * 1.25;
-          const len = 13 + ((seed >> (i * 2)) & 7);
+          const len = 15 + ((seed >> (i * 2)) & 7);
           ctx.moveTo(x, y);
           ctx.lineTo(x + Math.cos(a) * (len * 0.55), y + Math.sin(a) * (len * 0.55));
           ctx.lineTo(x + Math.cos(a + 0.18) * len, y + Math.sin(a + 0.18) * len);
         }
         ctx.stroke();
       } else {
-        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.84, scorchedFill, scorchedStroke, 1.6);
+        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.88, scorchedFill, undefined, 0);
+        ctx.setLineDash([5, 3]);
+        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.88, undefined, scorchedStroke, 2.0);
+        ctx.setLineDash([]);
         ctx.fillStyle = debrisFill;
-        ctx.strokeStyle = `rgba(14, 16, 19, ${(0.8 * fade).toFixed(2)})`;
-        ctx.lineWidth = 1.1;
-        drawPolygon(ctx, x - 4, y + 2, 5, 4);
-        drawPolygon(ctx, x + 5, y - 3, 4.5, 3);
+        ctx.strokeStyle = chipStroke;
+        ctx.lineWidth = 1.3;
+        drawPolygon(ctx, x - 4.5, y + 2, 5.8, 4);
+        drawPolygon(ctx, x + 5.5, y - 3, 5.2, 3);
       }
 
-      // Smoldering ember core
-      if (ruinRatio > 0.08) {
-        const pulse = 0.65 + 0.35 * Math.sin(now * 0.012 + b.id);
-        const emberR = (isLargeBuilding(b.kind) ? 10 : 6.5) * ruinRatio;
-        const grad = ctx.createRadialGradient(x, y, 0, x, y, Math.max(2, emberR));
-        grad.addColorStop(0, `rgba(255, 160, 72, ${(0.65 * ruinRatio * pulse).toFixed(2)})`);
-        grad.addColorStop(0.55, `rgba(220, 72, 48, ${(0.35 * ruinRatio * pulse).toFixed(2)})`);
-        grad.addColorStop(1, "rgba(220, 72, 48, 0)");
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(x, y, Math.max(2, emberR), 0, Math.PI * 2);
-        ctx.fill();
-      }
+      // Bright smoldering ember core
+      const emberR = (isLargeBuilding(b.kind) ? 14 : 9) * (0.55 + 0.45 * ruinRatio);
+      const grad = ctx.createRadialGradient(x, y, 0, x, y, Math.max(3, emberR));
+      grad.addColorStop(0, `rgba(255, 224, 130, ${(0.92 * pulse).toFixed(2)})`);
+      grad.addColorStop(0.45, `rgba(255, 118, 52, ${(0.68 * pulse).toFixed(2)})`);
+      grad.addColorStop(1, "rgba(220, 62, 40, 0)");
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(3, emberR), 0, Math.PI * 2);
+      ctx.fill();
 
-      // Subtle build-lock countdown arc on own ruins
+      // Clear build-lock countdown ring on own ruins
       if (isOwn && ruinRatio > 0) {
-        const arcR = isLargeBuilding(b.kind) ? 19 : 11.5;
-        ctx.strokeStyle = "rgba(255, 168, 96, 0.55)";
-        ctx.lineWidth = 2;
+        const arcR = isLargeBuilding(b.kind) ? 21 : 12.5;
+        ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
+        ctx.lineWidth = 3.4;
+        ctx.beginPath();
+        ctx.arc(x, y, arcR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = "#ff9f43";
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ruinRatio);
         ctx.stroke();

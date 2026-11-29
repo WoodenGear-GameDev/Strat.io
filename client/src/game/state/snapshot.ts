@@ -98,6 +98,10 @@ export function applySnapshotToState(
     nextBuildings.set(b.id, b);
     const oldB = state.buildings.get(b.id);
     if (oldB && oldB.hp > 0 && b.hp === 0) {
+      if (b.ownerId === state.playerId) {
+        state.lastDamagedAtMs = now;
+        state.lastBaseDamagedAtMs = now;
+      }
       state.buildingHitEffects.delete(b.id);
       const z = nextZones.get(b.ownerId) ?? state.zones.get(b.ownerId);
       if (z) {
@@ -114,6 +118,7 @@ export function applySnapshotToState(
     } else if (oldB && b.hp < oldB.hp) {
       if (b.ownerId === state.playerId) {
         state.lastDamagedAtMs = now;
+        state.lastBaseDamagedAtMs = now;
       }
       state.buildingHitEffects.set(b.id, { startMs: now, untilMs: now + 220 });
       const z = nextZones.get(b.ownerId) ?? state.zones.get(b.ownerId);

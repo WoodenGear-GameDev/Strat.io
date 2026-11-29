@@ -18,6 +18,9 @@ export class HudController {
   private trophyChip = document.querySelector(".trophy-chip") as HTMLElement | null;
   private hudHqBtn = document.getElementById("hud-hq-btn") as HTMLButtonElement;
   private hudHqLevel = document.getElementById("hud-hq-level") as HTMLElement;
+  private hudIntegrityBtn = document.getElementById("hud-base-integrity") as HTMLButtonElement | null;
+  private hudIntegrityFill = document.getElementById("hud-integrity-fill") as HTMLElement | null;
+  private hudIntegrityPct = document.getElementById("hud-integrity-pct") as HTMLElement | null;
   private hudUnits = document.getElementById("hud-units") as HTMLElement;
   private hudLeaderboard = document.getElementById("hud-leaderboard") as HTMLOListElement;
   private debugToggleBtn = document.getElementById("debug-toggle-btn") as HTMLButtonElement;
@@ -96,6 +99,10 @@ export class HudController {
         this.state.selectedBuildingId = hq.id;
         this.updateToolbarUi();
       }
+    });
+
+    this.hudIntegrityBtn?.addEventListener("click", () => {
+      input.centerOnBase();
     });
 
     for (const btn of document.querySelectorAll<HTMLButtonElement>(".build-btn")) {
@@ -443,9 +450,14 @@ export class HudController {
   updateSnapshotStats(): void {
     const eCap = this.state.getEnergyCap();
     let income = 0;
+    let totalHp = 0;
+    let totalMaxHp = 0;
     if (this.state.playerId !== null) {
       for (const b of this.state.buildings.values()) {
         if (b.ownerId !== this.state.playerId) continue;
+        totalMaxHp += Math.max(0, b.maxHp);
+        if (b.hp <= 0) continue;
+        totalHp += b.hp;
         const cfg = getBuildingConfigByKind(this.state.balance, b.kind);
         income += cfg?.levels[b.level - 1]?.income_per_sec ?? 0;
       }
@@ -455,6 +467,16 @@ export class HudController {
     this.hudTrophies.textContent = `${Math.floor(this.state.trophies)}`;
     this.trophyChip?.classList.remove("at-cap");
     this.updateHqStatusUi();
+    if (this.hudIntegrityBtn && this.hudIntegrityFill && this.hudIntegrityPct) {
+      const ratio = totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0;
+      const pct = Math.round(ratio * 100);
+      const underAttack = performance.now() - this.state.lastBaseDamagedAtMs < 3500;
+      this.hudIntegrityFill.style.width = `${pct}%`;
+      this.hudIntegrityPct.textContent = `${pct}%`;
+      this.hudIntegrityBtn.classList.toggle("under-attack", underAttack);
+      this.hudIntegrityBtn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
+      this.hudIntegrityBtn.classList.toggle("state-crit", !underAttack && pct < 35);
+    }
     this.hudUnits.textContent = `${this.state.unitCount} / ${this.state.unitCap}`;
     this.hudTick.textContent = this.state.tick.toString();
     this.hudEntities.textContent = String(

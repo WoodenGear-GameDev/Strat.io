@@ -110,6 +110,7 @@ export class ClientGameState {
   teleportFlashes: MinimapFlash[] = [];
   combatHeats: CombatHeat[] = [];
   lastDamagedAtMs = -100_000;
+  lastBaseDamagedAtMs = -100_000;
 
   applySnapshot(msg: Extract<ServerMessage, { type: "Snapshot" }>): void {
     applySnapshotToState(this, msg);
@@ -267,5 +268,6 @@ export class ClientGameState {
     this.teleportFlashes = [];
     this.combatHeats = [];
     this.lastDamagedAtMs = -100_000;
+    this.lastBaseDamagedAtMs = -100_000;
   }
 }
