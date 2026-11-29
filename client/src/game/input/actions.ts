@@ -162,7 +162,70 @@ export function tryPaintBuildAtWorld(
 
   ctrl.lastPaintedSlotKey = slotKey;
   ctrl.state.markBuildSlotPending(slotKey);
+  if (ctrl.state.buildKind === 6 && !ctrl.state.engineHintShown) {
+    const hasEngine = Array.from(ctrl.state.buildings.values()).some(
+      (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
+    );
+    if (!hasEngine) {
+      ctrl.state.engineHintShown = true;
+      ctrl.callbacks.onToast(
+        "Движок установлен! ПКМ — движение и фокус базы, ЛКМ — таргет дронов",
+        5500,
+      );
+    }
+  } else if (
+    ctrl.state.buildKind === 1 &&
+    ctrl.state.getHqLevel() === 1 &&
+    !ctrl.state.hiveHintShown
+  ) {
+    const genLimit = ctrl.state.balance.pve?.hive_greedy_lv1_gen_limit ?? 3;
+    if (genLimit > 0) {
+      let ownGens = 0;
+      for (const b of ctrl.state.buildings.values()) {
+        if (b.ownerId === ctrl.state.playerId && b.kind === 1 && b.hp > 0) {
+          ownGens += 1;
+        }
+      }
+      if (ownGens >= genLimit) {
+        ctrl.state.hiveHintShown = true;
+        ctrl.callbacks.onToast(
+          "Построен 4-й генератор на Lv1 — Улей атакует (дроны Улья проходят сквозь щит!)",
+          5500,
+        );
+      }
+    }
+  }
   ctrl.transport.send(encodeBuild(ctrl.state.buildKind, relX, relY));
+}
+
+export function issueBaseOrderAtWorld(
+  ctrl: InputController,
+  wx: number,
+  wy: number,
+  isTouch: boolean,
+): void {
+  if (ctrl.state.playerId === null) return;
+  const enemyBid = findEnemyBuildingAt(ctrl, wx, wy, isTouch);
+  if (enemyBid !== null) {
+    ctrl.state.baseFocusBuildingId = enemyBid;
+    ctrl.state.baseMoveTarget = null;
+    if (ctrl.state.cameraAnchor === "hq") ctrl.renderer.resumeFollow();
+    ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, enemyBid));
+    return;
+  }
+  const hadFocus = ctrl.state.baseFocusBuildingId !== null;
+  ctrl.state.baseFocusBuildingId = null;
+  const hasEngine = Array.from(ctrl.state.buildings.values()).some(
+    (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
+  );
+  if (hasEngine) {
+    ctrl.state.baseMoveTarget = { x: wx, y: wy };
+    if (ctrl.state.cameraAnchor === "hq") ctrl.renderer.resumeFollow();
+    ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0));
+  } else if (hadFocus) {
+    ctrl.state.baseMoveTarget = null;
+    ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0));
+  }
 }
 
 export function issueSquadOrder(
@@ -173,8 +236,12 @@ export function issueSquadOrder(
 ): void {
   if (ctrl.state.playerId === null) return;
   let totalDrones = 0;
+  let hasCombatSquad = false;
   for (const u of ctrl.state.units.values()) {
-    if (u.ownerId === ctrl.state.playerId) totalDrones++;
+    if (u.ownerId === ctrl.state.playerId) {
+      totalDrones++;
+      if (u.squad === 1) hasCombatSquad = true;
+    }
   }
   if (totalDrones === 0) {
     ctrl.callbacks.onToast("Нет дронов — постройте казарму");
@@ -190,7 +257,7 @@ export function issueSquadOrder(
     Math.hypot(wx - ownZone.x, wy - ownZone.y) <= ownZone.radius + 120;
 
   if (nearBase && ownZone) {
-    // Dropping drones near the base immediately returns them to patrol, clears target, and switches to Base
+    // Dropping drones near the base immediately returns them to patrol and clears target
     ctrl.state.squadOrders.clear();
     ctrl.state.pendingNewSquadTarget = null;
     ctrl.state.pendingNewSquadPrevIds = null;
@@ -199,22 +266,19 @@ export function issueSquadOrder(
     ctrl.state.activeSquad = 0;
     ctrl.state.lastSquadCentroid = null;
     ctrl.state.lastSquadCentroidSquad = 0;
-    ctrl.state.cameraAnchor = "hq";
+    ctrl.state.dronesWereNearBase = true;
+    if (ctrl.state.cameraAnchor === "drones") {
+      ctrl.state.cameraAnchor = "hq";
+      ctrl.renderer.resumeFollow();
+      ctrl.renderer.flyTo(ownZone.x, ownZone.y);
+    }
     ctrl.state.rallySelectMode = false;
-    ctrl.renderer.resumeFollow();
-    ctrl.renderer.flyTo(ownZone.x, ownZone.y);
     ctrl.transport.send(encodeArmyCommand(1, 0, ownZone.x, ownZone.y));
     return;
   }
 
-  const wasOnBase = ctrl.state.cameraAnchor === "hq";
-  if (wasOnBase) {
-    // Dispatching drones while on Base automatically switches control to Drones and commits all current drones
-    ctrl.state.cameraAnchor = "drones";
-    ctrl.state.activeSquad = 1;
-    ctrl.state.rallySelectMode = true;
-  }
-
+  // Keep cameraAnchor unchanged on click; camera auto-switches to Drones only when drones travel far from Base
+  ctrl.state.activeSquad = 1;
   ctrl.state.armyMode = 1;
   ctrl.state.rallyPoint = { x: wx, y: wy };
   ctrl.state.pendingNewSquadTarget = null;
@@ -224,9 +288,11 @@ export function issueSquadOrder(
     y: wy,
     focusBuildingId: focusId !== 0 ? focusId : undefined,
   });
-  ctrl.renderer.resumeFollow();
-  // squad=0 from Base pulls all current drones into squad 1; squad=1 while on Drones retargets only squad 1
-  ctrl.transport.send(encodeSetSquadTarget(wasOnBase ? 0 : 1, wx, wy, focusId));
+  if (ctrl.state.cameraAnchor === "drones") {
+    ctrl.renderer.resumeFollow();
+  }
+  // squad=0 pulls all garrison drones into squad 1 when no combat squad is out; squad=1 retargets active squad 1
+  ctrl.transport.send(encodeSetSquadTarget(hasCombatSquad ? 1 : 0, wx, wy, focusId));
 }
 
 export function handlePrimaryAction(
@@ -318,35 +384,14 @@ export function handlePrimaryAction(
     return true;
   }
 
-  if (ctrl.state.rallySelectMode) {
+  // On PC (!isTouch): LMB always commands drones (RMB handles base move & turret focus).
+  // On touch: rallySelectMode commands drones, otherwise tap commands base move/focus.
+  if (!isTouch || ctrl.state.rallySelectMode) {
     ctrl.sendRally(screenX, screenY);
     return false;
   }
 
-  // Base selected: click on specific enemy building focuses turrets + moves Engines;
-  // click on empty ground moves base (if Engines exist) and clears base focus.
-  const enemyBid = findEnemyBuildingAt(ctrl, w.x, w.y, isTouch);
-  if (enemyBid !== null) {
-    ctrl.state.baseFocusBuildingId = enemyBid;
-    ctrl.state.baseMoveTarget = null;
-    ctrl.renderer.resumeFollow();
-    ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, enemyBid));
-  } else {
-    const hadFocus = ctrl.state.baseFocusBuildingId !== null;
-    ctrl.state.baseFocusBuildingId = null;
-    const hasEngine = Array.from(ctrl.state.buildings.values()).some(
-      (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
-    );
-    if (hasEngine) {
-      ctrl.state.baseMoveTarget = { x: w.x, y: w.y };
-      ctrl.renderer.resumeFollow();
-      ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
-    } else if (hadFocus) {
-      ctrl.state.baseMoveTarget = null;
-      ctrl.transport.send(encodeSetBaseMoveOrFocus(w.x, w.y, 0));
-    }
-  }
-
+  issueBaseOrderAtWorld(ctrl, w.x, w.y, isTouch);
   ctrl.callbacks.onUiChange();
   return false;
 }

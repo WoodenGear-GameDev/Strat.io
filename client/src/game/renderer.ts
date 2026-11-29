@@ -184,6 +184,7 @@ export class CanvasRenderer {
         this.height,
         now,
       );
+      this.drawBaseDamageVignette(ctx, state, now);
       drawMinimap(
         ctx,
         this.width,
@@ -196,6 +197,35 @@ export class CanvasRenderer {
         now,
       );
     }
+  }
+
+  private drawBaseDamageVignette(
+    ctx: CanvasRenderingContext2D,
+    state: ClientGameState,
+    now: number,
+  ): void {
+    const elapsed = now - state.lastBaseDamagedAtMs;
+    const durationMs = 1350;
+    if (elapsed < 0 || elapsed >= durationMs) return;
+
+    const t = 1 - elapsed / durationMs;
+    const pulse = 0.84 + 0.16 * Math.sin(now * 0.02);
+    const edgeAlpha = 0.42 * t * t * pulse;
+    const midAlpha = 0.14 * t * t * pulse;
+
+    const cx = this.width * 0.5;
+    const cy = this.height * 0.5;
+    const innerR = Math.min(this.width, this.height) * 0.30;
+    const outerR = Math.hypot(cx, cy) * 1.06;
+
+    ctx.save();
+    const grad = ctx.createRadialGradient(cx, cy, innerR, cx, cy, outerR);
+    grad.addColorStop(0, "rgba(220, 38, 38, 0)");
+    grad.addColorStop(0.62, `rgba(220, 38, 38, ${midAlpha.toFixed(3)})`);
+    grad.addColorStop(1, `rgba(185, 28, 28, ${edgeAlpha.toFixed(3)})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, this.width, this.height);
+    ctx.restore();
   }
 
   private collectZonePositions(

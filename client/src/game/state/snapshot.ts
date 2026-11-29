@@ -122,6 +122,10 @@ export function applySnapshotToState(
       state.buildingHitEffects.delete(b.id);
       const z = nextZones.get(b.ownerId) ?? state.zones.get(b.ownerId);
       if (z) {
+        if (b.ownerId === state.playerId) {
+          state.lastDamagedAtMs = now;
+          state.lastBaseDamagedAtMs = now;
+        }
         recordCombatHeat(state, z.x + b.relX, z.y + b.relY, 2.5, now);
         state.effects.push({
           x: z.x + b.relX,
@@ -171,6 +175,41 @@ export function applySnapshotToState(
     }
   }
 
+  // Precompute current-snapshot vision check (using nextZones & nextUnits, NOT stale previous snapshot)
+  // so bases exiting Fog-of-War when our scout dies or moves away NEVER trigger fake HQ explosions.
+  const isInsideCurrentVision = (wx: number, wy: number, margin: number): boolean => {
+    if (state.playerId === null) return false;
+    const ownZ = nextZones.get(state.playerId);
+    if (ownZ) {
+      let turretCount = 0;
+      for (const b of nextBuildings.values()) {
+        if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+        if (b.kind === 2) turretCount++;
+        if (b.kind === 5) {
+          const extR = (b.level === 1 ? 105 : b.level === 2 ? 140 : 175) + 220 - margin;
+          if (extR > 0 && Math.hypot(wx - (ownZ.x + b.relX), wy - (ownZ.y + b.relY)) <= extR) {
+            return true;
+          }
+        }
+      }
+      const perTurret = state.balance.world.turret_vision_per_turret ?? 20;
+      const turretCap = state.balance.world.turret_vision_cap ?? 240;
+      const baseR = ownZ.radius + 360 + Math.min(turretCap, turretCount * perTurret) - margin;
+      if (baseR > 0 && Math.hypot(wx - ownZ.x, wy - ownZ.y) <= baseR) {
+        return true;
+      }
+    }
+    const unitR = 290 - margin;
+    if (unitR > 0) {
+      for (const u of nextUnits.values()) {
+        if (u.ownerId === state.playerId && Math.hypot(wx - u.x, wy - u.y) <= unitR) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
   for (const [id, oldB] of state.buildings) {
     if (!nextBuildings.has(id)) {
       state.buildingHitEffects.delete(id);
@@ -183,9 +222,13 @@ export function applySnapshotToState(
             const zoneGone = !nextZones.has(oldB.ownerId);
             const wasTeleporting = state.teleports.some((t) => t.ownerId === oldB.ownerId);
             const isOwnHq = oldB.ownerId === state.playerId;
-            // Only explode HQ if it vanished inside active vision (genuinely destroyed, not Fog-of-War exit)
+            // Only explode HQ if genuinely destroyed: must be inside CURRENT vision (with margin) AND damaged
+            // (a full-HP HQ vanishing from snapshot is always Fog-of-War exit or teleport, never a 1-tick kill).
+            const wasDamaged = oldB.hp < oldB.maxHp;
             const destroyedInView =
-              zoneGone && !wasTeleporting && (isOwnHq || state.hasVisionAt(bx, by));
+              zoneGone &&
+              !wasTeleporting &&
+              (isOwnHq || (wasDamaged && isInsideCurrentVision(bx, by, 42)));
             if (destroyedInView) {
               recordCombatHeat(state, bx, by, 5.0, now);
               const isHiveHq = state.isHivePlayer(oldB.ownerId);
@@ -453,9 +496,33 @@ export function applySnapshotToState(
         }
       } else {
         state.droneFreezeHold = null;
+        // Auto-return camera from Drones to Base ONLY when squad is completely destroyed AND AutoReinforce is OFF
+        if (state.reinforceSquad === 0) {
+          state.cameraAnchor = "hq";
+          state.activeSquad = 0;
+          state.rallySelectMode = false;
+          state.dronesWereNearBase = true;
+        }
       }
     } else {
       state.droneFreezeHold = null;
+      // Auto-switch camera from Base to Drones ONLY when combat drones travel too far from the base
+      const ownZ = state.zones.get(state.playerId);
+      if (hasCombatDrones && combatInfo && ownZ) {
+        const cx = combatInfo.sx / combatInfo.cnt;
+        const cy = combatInfo.sy / combatInfo.cnt;
+        const distFromBase = Math.hypot(cx - ownZ.x, cy - ownZ.y);
+        const farThreshold = ownZ.radius + 460;
+        if (distFromBase <= ownZ.radius + 260) {
+          state.dronesWereNearBase = true;
+        } else if (distFromBase > farThreshold && state.dronesWereNearBase) {
+          state.dronesWereNearBase = false;
+          state.cameraAnchor = "drones";
+          state.activeSquad = 1;
+        }
+      } else {
+        state.dronesWereNearBase = true;
+      }
     }
   }
 

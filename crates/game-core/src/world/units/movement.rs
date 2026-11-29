@@ -699,12 +699,19 @@ impl World {
                     }
                 });
                 let strict_manual = squad_order.is_some() && !owner_is_bot;
+                let has_focus_building = raw_order.is_some_and(|o| o.focus_building_id != 0);
+                // When a player gives a clear ground target point (focus_building_id == 0),
+                // drones MUST fly strictly to that point without aggroing on anything along the way.
+                // Only once they actually arrive at the target point (<= 44 px) do they engage nearby enemies
+                // (and once engaged, `u.target_id != 0` keeps them fighting without ping-ponging back).
                 let at_manual_target = strict_manual
-                    && raw_order.is_some_and(|o| {
-                        let dx = o.target_x - u.x;
-                        let dy = o.target_y - u.y;
-                        dx * dx + dy * dy <= 150.0 * 150.0
-                    });
+                    && !has_focus_building
+                    && (u.target_id != 0
+                        || raw_order.is_some_and(|o| {
+                            let dx = o.target_x - u.x;
+                            let dy = o.target_y - u.y;
+                            dx * dx + dy * dy <= 44.0 * 44.0
+                        }));
                 let dist_to_order_sq = squad_order.map(|o| {
                     let dx = o.target_x - u.x;
                     let dy = o.target_y - u.y;
@@ -713,8 +720,11 @@ impl World {
                 if u.is_reinforce && dist_to_order_sq.is_some_and(|d2| d2 <= 160.0 * 160.0) {
                     u.is_reinforce = false;
                 }
-                let hold_course =
-                    strict_manual || dist_to_order_sq.is_some_and(|d2| d2 > 85.0 * 85.0);
+                let hold_course = if u.target_id != 0 {
+                    false
+                } else {
+                    strict_manual || dist_to_order_sq.is_some_and(|d2| d2 > 85.0 * 85.0)
+                };
 
                 let unit_hit_r = if is_ranged {
                     attack_range
@@ -722,11 +732,13 @@ impl World {
                     my_r * 2.0 + 4.5
                 };
 
-                // Drones ordered to return to base (squad 0 far outside patrol orbit) must fly straight home
-                // without stopping to re-aggro on enemies along the way.
+                // Drones explicitly recalled to base (u.target_id == 0, squad 0 far outside patrol orbit)
+                // fly straight home without stopping. Once a patrolling drone aggros onto an enemy
+                // (u.target_id != 0), it NEVER flips into returning_home (eliminates patrol/aggro ping-pong).
                 let returning_home = !owner_is_bot
                     && !owner_is_hive
                     && u.squad == 0
+                    && u.target_id == 0
                     && raw_order.is_none()
                     && base_patrol_circles.get(&u.owner_id).is_some_and(|&(bcx, bcy, br)| {
                         let dx = u.x - bcx;
@@ -734,8 +746,10 @@ impl World {
                         let home_r = br + 95.0;
                         dx * dx + dy * dy > home_r * home_r
                     });
-                let en_route_manual =
-                    strict_manual && !at_manual_target && raw_order.is_none_or(|o| o.focus_building_id == 0);
+                let en_route_manual = strict_manual
+                    && !has_focus_building
+                    && u.target_id == 0
+                    && !at_manual_target;
 
                 let target = if returning_home {
                     u.target_id = 0;

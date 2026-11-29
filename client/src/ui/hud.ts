@@ -180,11 +180,11 @@ export class HudController {
     });
   }
 
-  showToast(text: string): void {
+  showToast(text: string, durationMs = 2300): void {
     this.toastEl.textContent = text;
     this.toastEl.classList.remove("hidden");
     window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add("hidden"), 2300);
+    this.toastTimer = window.setTimeout(() => this.toastEl.classList.add("hidden"), durationMs);
   }
 
   updateHqStatusUi(): void {

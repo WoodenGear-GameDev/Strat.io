@@ -128,6 +128,9 @@ export class ClientGameState {
   combatHeats: CombatHeat[] = [];
   lastDamagedAtMs = -100_000;
   lastBaseDamagedAtMs = -100_000;
+  engineHintShown = false;
+  hiveHintShown = false;
+  dronesWereNearBase = true;
 
   applySnapshot(msg: Extract<ServerMessage, { type: "Snapshot" }>): void {
     applySnapshotToState(this, msg);

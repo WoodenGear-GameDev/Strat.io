@@ -4,6 +4,7 @@ import { beaconExtRadius, type ClientGameState } from "../state.ts";
 import type { Transport } from "../../transport/transport.ts";
 import {
   handlePrimaryAction as runPrimaryAction,
+  issueBaseOrderAtWorld,
   issueSquadOrder,
   tryActionOnBuildingAtWorld,
   tryPaintBuildAtWorld,
@@ -14,7 +15,7 @@ import { bindTouchEvents } from "./touch.ts";
 
 export interface InputCallbacks {
   onUiChange: () => void;
-  onToast: (text: string) => void;
+  onToast: (text: string, durationMs?: number) => void;
 }
 
 export class InputController {
@@ -265,6 +266,12 @@ export class InputController {
   sendRally(screenX: number, screenY: number): void {
     const w = this.renderer.screenToWorld(screenX, screenY);
     issueSquadOrder(this, w.x, w.y, false);
+    this.callbacks.onUiChange();
+  }
+
+  issueBaseOrder(screenX: number, screenY: number): void {
+    const w = this.renderer.screenToWorld(screenX, screenY);
+    issueBaseOrderAtWorld(this, w.x, w.y, false);
     this.callbacks.onUiChange();
   }
 }

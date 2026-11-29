@@ -83,7 +83,8 @@ export function bindPointerEvents(ctrl: InputController): void {
       ) {
         ctrl.cancelModes();
       } else {
-        ctrl.sendRally(e.clientX, e.clientY);
+        // PC split controls: RMB = Base movement & turret focus, LMB = Drone target
+        ctrl.issueBaseOrder(e.clientX, e.clientY);
       }
     }
   });

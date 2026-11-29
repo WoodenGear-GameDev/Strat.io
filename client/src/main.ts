@@ -46,7 +46,7 @@ const hud = new HudController(state, transport, renderer);
 
 const input = new InputController(canvas, state, renderer, transport, {
   onUiChange: () => hud.updateToolbarUi(),
-  onToast: (text) => hud.showToast(text),
+  onToast: (text, durationMs) => hud.showToast(text, durationMs),
 });
 hud.bindControls(input);
 
