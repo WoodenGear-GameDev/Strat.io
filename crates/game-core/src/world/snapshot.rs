@@ -221,7 +221,7 @@ impl World {
             let tier_diff = if !is_own {
                 self.players
                     .get(&u.owner_id)
-                    .filter(|op| !op.is_hive && op.hq_level >= 2)
+                    .filter(|op| !op.is_hive && !op.hq_upgrade_shield && op.hq_level >= 2)
                     .map(|op| {
                         let dr = Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r);
                         op.hq_level.saturating_sub(dr)

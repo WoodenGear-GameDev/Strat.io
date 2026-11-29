@@ -225,7 +225,7 @@ fn default_ring2_radius() -> f32 {
     3300.0
 }
 fn default_gravity_pull() -> f32 {
-    140.0
+    900.0
 }
 fn default_hq_upgrade_shield_sec() -> f32 {
     12.0

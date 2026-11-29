@@ -207,6 +207,7 @@ impl World {
         }
 
         let mut reached_ring: Vec<PlayerId> = Vec::new();
+        let mut pushed_deltas: HashMap<PlayerId, (f32, f32)> = HashMap::new();
         {
             let players = &self.players;
             for (&pid, z) in &mut self.zones {
@@ -252,13 +253,29 @@ impl World {
                         (a.cos(), a.sin())
                     };
                     let step = deficit.min(push_speed * dt);
-                    z.x += nx * step;
-                    z.y += ny * step;
+                    let dx = nx * step;
+                    let dy = ny * step;
+                    z.x += dx;
+                    z.y += dy;
+                    if p.hq_upgrade_shield {
+                        pushed_deltas.insert(pid, (dx, dy));
+                    }
                     if p.hq_upgrade_shield && (d + step) >= min_r - 1.0 {
                         reached_ring.push(pid);
                     }
                 } else if p.hq_upgrade_shield {
                     reached_ring.push(pid);
+                }
+            }
+        }
+        if !pushed_deltas.is_empty() {
+            for u in &mut self.units {
+                if u.hp == 0 || u.squad != 0 {
+                    continue;
+                }
+                if let Some(&(dx, dy)) = pushed_deltas.get(&u.owner_id) {
+                    u.x += dx;
+                    u.y += dy;
                 }
             }
         }
@@ -443,7 +460,7 @@ impl World {
                     u.attack_cooldown_left = (u.attack_cooldown_left - dt).max(0.0);
                 }
 
-                let (owner_is_bot, owner_is_hive, owner_hq_lvl, owner_arch, raw_order) =
+                let (owner_is_bot, owner_is_hive, owner_hq_lvl, owner_arch, owner_in_transfer, raw_order) =
                     if u.owner_id != 0 {
                         ctx.players
                             .get(&u.owner_id)
@@ -453,19 +470,26 @@ impl World {
                                 } else {
                                     p.base_rally
                                 };
-                                (p.is_bot, p.is_hive, p.hq_level, p.bot_archetype, ord)
+                                (
+                                    p.is_bot,
+                                    p.is_hive,
+                                    p.hq_level,
+                                    p.bot_archetype,
+                                    p.hq_upgrade_shield,
+                                    ord,
+                                )
                             })
-                            .unwrap_or((false, false, 1, 0, None))
+                            .unwrap_or((false, false, 1, 0, false, None))
                     } else {
-                        (false, false, 1, 0, None)
+                        (false, false, 1, 0, false, None)
                     };
 
                 if u.is_reinforce && u.squad == 0 {
                     u.is_reinforce = false;
                 }
 
-                // Gradient cross-ring pressure field: tier_diff = owner_hq_level - drone_ring
-                let tier_diff = if !owner_is_hive && owner_hq_lvl >= 2 {
+                // Gradient cross-ring pressure field: disabled while owner's base is transferring rings after HQ upgrade
+                let tier_diff = if !owner_is_hive && !owner_in_transfer && owner_hq_lvl >= 2 {
                     let drone_ring = Self::ring_for_radius_with(u.x.hypot(u.y), ring1_r, ring2_r);
                     owner_hq_lvl.saturating_sub(drone_ring)
                 } else {

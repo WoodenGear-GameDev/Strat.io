@@ -302,7 +302,9 @@ export function drawUnits(
       let tierDiff = 0;
       if (isOwn) {
         const ownHq = state.getHqLevel();
-        if (ownHq >= 2) {
+        const ownZone = state.zones.get(state.playerId ?? -1);
+        const transferring = ownZone !== undefined && (ownZone.flags & 1) !== 0;
+        if (ownHq >= 2 && !transferring) {
           const r = Math.hypot(x, y);
           const droneRing =
             r < state.balance.world.ring1_radius
