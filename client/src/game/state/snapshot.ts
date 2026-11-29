@@ -97,7 +97,21 @@ export function applySnapshotToState(
   for (const b of msg.buildings) {
     nextBuildings.set(b.id, b);
     const oldB = state.buildings.get(b.id);
-    if (oldB && b.hp < oldB.hp) {
+    if (oldB && oldB.hp > 0 && b.hp === 0) {
+      state.buildingHitEffects.delete(b.id);
+      const z = nextZones.get(b.ownerId) ?? state.zones.get(b.ownerId);
+      if (z) {
+        recordCombatHeat(state, z.x + b.relX, z.y + b.relY, 2.5, now);
+        state.effects.push({
+          x: z.x + b.relX,
+          y: z.y + b.relY,
+          radius: 10,
+          maxRadius: 50,
+          color: "#ffb454",
+          alpha: 0.98,
+        });
+      }
+    } else if (oldB && b.hp < oldB.hp) {
       if (b.ownerId === state.playerId) {
         state.lastDamagedAtMs = now;
       }
@@ -126,17 +140,19 @@ export function applySnapshotToState(
   for (const [id, oldB] of state.buildings) {
     if (!nextBuildings.has(id)) {
       state.buildingHitEffects.delete(id);
-      const z = state.zones.get(oldB.ownerId);
-      if (z) {
-        recordCombatHeat(state, z.x + oldB.relX, z.y + oldB.relY, 2.5, now);
-        state.effects.push({
-          x: z.x + oldB.relX,
-          y: z.y + oldB.relY,
-          radius: 10,
-          maxRadius: 50,
-          color: "#ffb454",
-          alpha: 0.98,
-        });
+      if (oldB.hp > 0) {
+        const z = state.zones.get(oldB.ownerId);
+        if (z) {
+          recordCombatHeat(state, z.x + oldB.relX, z.y + oldB.relY, 2.5, now);
+          state.effects.push({
+            x: z.x + oldB.relX,
+            y: z.y + oldB.relY,
+            radius: 10,
+            maxRadius: 50,
+            color: "#ffb454",
+            alpha: 0.98,
+          });
+        }
       }
     }
   }
@@ -176,8 +192,9 @@ export function applySnapshotToState(
     }
     for (const [sid, ord] of state.squadOrders) {
       if (ord.focusBuildingId) {
+        const fb = state.buildings.get(ord.focusBuildingId);
         const alive =
-          state.buildings.has(ord.focusBuildingId) ||
+          (fb !== undefined && fb.hp > 0) ||
           state.attractors.some((a) => a.id === ord.focusBuildingId && a.hp > 0);
         if (!alive) {
           ord.focusBuildingId = undefined;
@@ -190,8 +207,9 @@ export function applySnapshotToState(
       }
     }
     if (state.baseFocusBuildingId !== null) {
+      const fb = state.buildings.get(state.baseFocusBuildingId);
       const alive =
-        state.buildings.has(state.baseFocusBuildingId) ||
+        (fb !== undefined && fb.hp > 0) ||
         state.attractors.some((a) => a.id === state.baseFocusBuildingId && a.hp > 0);
       if (!alive) {
         state.baseFocusBuildingId = null;
@@ -313,7 +331,8 @@ export function applySnapshotToState(
   state.prevProjectiles = state.projectiles;
   state.projectiles = nextProjectiles;
 
-  if (state.selectedBuildingId !== null && !state.buildings.has(state.selectedBuildingId)) {
+  const selB = state.selectedBuildingId !== null ? state.buildings.get(state.selectedBuildingId) : undefined;
+  if (state.selectedBuildingId !== null && (!selB || selB.hp <= 0)) {
     state.selectedBuildingId = null;
   }
 }

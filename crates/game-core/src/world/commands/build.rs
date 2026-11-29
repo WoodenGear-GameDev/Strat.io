@@ -35,7 +35,7 @@ impl World {
             let count = self
                 .buildings
                 .iter()
-                .filter(|b| b.owner_id == player_id && b.kind == building_kind)
+                .filter(|b| b.owner_id == player_id && b.kind == building_kind && b.hp > 0)
                 .count() as u32;
             if count >= max_count {
                 return Some(5);
@@ -45,7 +45,7 @@ impl World {
         let existing_beacons = if building_kind == 5 {
             self.buildings
                 .iter()
-                .filter(|b| b.owner_id == player_id && b.kind == 5)
+                .filter(|b| b.owner_id == player_id && b.kind == 5 && b.hp > 0)
                 .count() as i32
         } else {
             0
@@ -98,6 +98,7 @@ impl World {
             invested_trophies: trophy_cost,
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
         });
         let ring = self
             .zones
@@ -129,7 +130,7 @@ impl World {
         let Some(idx) = self
             .buildings
             .iter()
-            .position(|b| b.id == building_id && b.owner_id == player_id)
+            .position(|b| b.id == building_id && b.owner_id == player_id && b.hp > 0)
         else {
             return Some(7);
         };
@@ -235,7 +236,7 @@ impl World {
         let Some(idx) = self
             .buildings
             .iter()
-            .position(|b| b.id == building_id && b.owner_id == player_id)
+            .position(|b| b.id == building_id && b.owner_id == player_id && b.hp > 0)
         else {
             return Some(7);
         };
@@ -308,7 +309,7 @@ impl World {
         let Some(b) = self
             .buildings
             .iter_mut()
-            .find(|b| b.id == building_id && b.owner_id == player_id)
+            .find(|b| b.id == building_id && b.owner_id == player_id && b.hp > 0)
         else {
             return Some(7);
         };

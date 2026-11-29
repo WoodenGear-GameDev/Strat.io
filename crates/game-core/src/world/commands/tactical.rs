@@ -346,7 +346,7 @@ impl World {
         }
         let node_clearance = self.config.world.teleport_node_clearance;
         for b in &self.buildings {
-            if b.owner_id != player_id && b.kind == 5 {
+            if b.owner_id != player_id && b.kind == 5 && b.hp > 0 {
                 if let Some(other) = self.zones.get(&b.owner_id) {
                     let ext_r = beacon_ext_radius(b.level);
                     if (target_x - (other.x + b.rel_x)).hypot(target_y - (other.y + b.rel_y))

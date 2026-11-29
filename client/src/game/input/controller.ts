@@ -58,7 +58,7 @@ export class InputController {
       return true;
     }
     for (const b of this.state.buildings.values()) {
-      if (b.ownerId === this.state.playerId && b.kind === 5) {
+      if (b.ownerId === this.state.playerId && b.kind === 5 && b.hp > 0) {
         const bx = ownZone.x + b.relX;
         const by = ownZone.y + b.relY;
         if (Math.hypot(wx - bx, wy - by) <= beaconExtRadius(b.level) + 28) {

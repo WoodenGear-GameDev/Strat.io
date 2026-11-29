@@ -168,6 +168,8 @@ pub struct WorldConfig {
     pub gravity_pull_strength: f32,
     #[serde(default = "default_hq_upgrade_shield_sec")]
     pub hq_upgrade_shield_sec: f32,
+    #[serde(default = "default_ruin_block_sec")]
+    pub ruin_block_sec: f32,
     #[serde(default = "default_repair_energy_per_hp")]
     pub repair_energy_per_hp: f32,
     #[serde(default = "default_tp_base")]
@@ -229,6 +231,9 @@ fn default_gravity_pull() -> f32 {
 }
 fn default_hq_upgrade_shield_sec() -> f32 {
     15.0
+}
+fn default_ruin_block_sec() -> f32 {
+    3.0
 }
 fn default_repair_energy_per_hp() -> f32 {
     0.35

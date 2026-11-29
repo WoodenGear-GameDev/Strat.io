@@ -287,7 +287,7 @@ export function drawOverlays(
       }
       if (valid) {
         for (const b of state.buildings.values()) {
-          if (b.ownerId === state.playerId || b.kind !== 5) continue;
+          if (b.ownerId === state.playerId || b.kind !== 5 || b.hp <= 0) continue;
           const other = zonePositions.get(b.ownerId);
           if (!other) continue;
           const beaconSubR = beaconExtRadius(b.level);
@@ -327,7 +327,7 @@ export function drawOverlays(
       let hoveredPos: { x: number; y: number; r: number } | null = null;
       let bestDist = Infinity;
       for (const b of state.buildings.values()) {
-        if (b.ownerId !== state.playerId) continue;
+        if (b.ownerId !== state.playerId || b.hp <= 0) continue;
         const r = getBuildingRadius(state.balance, b.kind);
         const bx = zone.x + b.relX;
         const by = zone.y + b.relY;

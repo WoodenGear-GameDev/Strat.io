@@ -50,6 +50,82 @@ export function drawBuildings(
     const cfg = getBuildingConfigByKind(state.balance, b.kind);
     const rhVerts = !isLargeBuilding(b.kind) ? findLocalRhombusVerts(b.relX, b.relY) : null;
 
+    if (b.hp <= 0) {
+      const ruinSec = Math.max(0.5, state.balance.world.ruin_block_sec ?? 3.0);
+      const ruinRatio = Math.max(0, Math.min(1, (b.meta * 0.1) / ruinSec));
+      const fade = 0.45 + 0.55 * ruinRatio;
+      const seed = (b.id * 2654435761) >>> 0;
+      const baseAngle = ((seed % 360) * Math.PI) / 180;
+      const scorchedFill = `rgba(26, 29, 36, ${(0.88 * fade).toFixed(2)})`;
+      const scorchedStroke = `rgba(68, 74, 86, ${(0.75 * fade).toFixed(2)})`;
+      const debrisFill = isOwn
+        ? `rgba(54, 76, 110, ${(0.72 * fade).toFixed(2)})`
+        : isHive
+          ? `rgba(38, 86, 62, ${(0.72 * fade).toFixed(2)})`
+          : `rgba(110, 56, 62, ${(0.72 * fade).toFixed(2)})`;
+
+      ctx.save();
+      if (isLargeBuilding(b.kind) || !rhVerts) {
+        drawHexPolygon(ctx, x, y, 28, scorchedFill, scorchedStroke, 1.8);
+        // Shattered hull fragments
+        for (let i = 0; i < 4; i++) {
+          const a = baseAngle + i * 1.55 + ((seed >> (i * 3)) & 3) * 0.14;
+          const dist = 9 + ((seed >> (i * 5)) & 7);
+          const fx = x + Math.cos(a) * dist;
+          const fy = y + Math.sin(a) * dist;
+          ctx.fillStyle = debrisFill;
+          ctx.strokeStyle = `rgba(14, 16, 19, ${(0.8 * fade).toFixed(2)})`;
+          ctx.lineWidth = 1.2;
+          drawPolygon(ctx, fx, fy, 6.5 + (i % 2) * 2.5, 4);
+        }
+        // Cracks radiating from crater
+        ctx.strokeStyle = `rgba(12, 14, 18, ${(0.9 * fade).toFixed(2)})`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let i = 0; i < 5; i++) {
+          const a = baseAngle + i * 1.25;
+          const len = 13 + ((seed >> (i * 2)) & 7);
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + Math.cos(a) * (len * 0.55), y + Math.sin(a) * (len * 0.55));
+          ctx.lineTo(x + Math.cos(a + 0.18) * len, y + Math.sin(a + 0.18) * len);
+        }
+        ctx.stroke();
+      } else {
+        drawRhombusPoly(ctx, zx, zy, b.relX, b.relY, rhVerts, 0.84, scorchedFill, scorchedStroke, 1.6);
+        ctx.fillStyle = debrisFill;
+        ctx.strokeStyle = `rgba(14, 16, 19, ${(0.8 * fade).toFixed(2)})`;
+        ctx.lineWidth = 1.1;
+        drawPolygon(ctx, x - 4, y + 2, 5, 4);
+        drawPolygon(ctx, x + 5, y - 3, 4.5, 3);
+      }
+
+      // Smoldering ember core
+      if (ruinRatio > 0.08) {
+        const pulse = 0.65 + 0.35 * Math.sin(now * 0.012 + b.id);
+        const emberR = (isLargeBuilding(b.kind) ? 10 : 6.5) * ruinRatio;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, Math.max(2, emberR));
+        grad.addColorStop(0, `rgba(255, 160, 72, ${(0.65 * ruinRatio * pulse).toFixed(2)})`);
+        grad.addColorStop(0.55, `rgba(220, 72, 48, ${(0.35 * ruinRatio * pulse).toFixed(2)})`);
+        grad.addColorStop(1, "rgba(220, 72, 48, 0)");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(2, emberR), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Subtle build-lock countdown arc on own ruins
+      if (isOwn && ruinRatio > 0) {
+        const arcR = isLargeBuilding(b.kind) ? 19 : 11.5;
+        ctx.strokeStyle = "rgba(255, 168, 96, 0.55)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ruinRatio);
+        ctx.stroke();
+      }
+      ctx.restore();
+      continue;
+    }
+
     if (b.id === state.selectedBuildingId) {
       if (isLargeBuilding(b.kind) || !rhVerts) {
         drawHexPolygon(ctx, x, y, HEX_SIZE + 2, undefined, "#e8c584", 2);
@@ -398,7 +474,7 @@ export function drawHpBars(
   visionCircles: VisionCircle[],
 ): void {
   for (const b of state.buildings.values()) {
-    if (b.hp >= b.maxHp) continue;
+    if (b.hp <= 0 || b.hp >= b.maxHp) continue;
     const zone = zonePositions.get(b.ownerId);
     if (!zone) continue;
     const r = getBuildingRadius(state.balance, b.kind);

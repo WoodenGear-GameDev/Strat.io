@@ -162,7 +162,7 @@ impl World {
         let mut attractors: Vec<SnapshotAttractor> = Vec::with_capacity(4);
         let attr_r = self.config.pve.attractor_radius.max(20.0);
         for b in &self.buildings {
-            if b.hp == 0 {
+            if b.hp == 0 && b.ruin_left <= 0.0 {
                 continue;
             }
             if b.owner_id == 0 && b.kind == 6 {
@@ -190,12 +190,17 @@ impl World {
                     continue;
                 }
             }
+            let meta = if b.hp == 0 {
+                (b.ruin_left * 10.0).ceil().clamp(1.0, 255.0) as u8
+            } else {
+                b.meta
+            };
             buildings.push(SnapshotBuilding {
                 id: b.id,
                 owner_id: b.owner_id,
                 kind: b.kind,
                 level: b.level,
-                meta: b.meta,
+                meta,
                 rel_x: b.rel_x,
                 rel_y: b.rel_y,
                 hp: b.hp,

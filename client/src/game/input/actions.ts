@@ -23,7 +23,7 @@ export function findOwnBuildingAt(
   let foundId: number | null = null;
   let bestDist = Infinity;
   for (const b of ctrl.state.buildings.values()) {
-    if (b.ownerId !== ctrl.state.playerId) continue;
+    if (b.ownerId !== ctrl.state.playerId || b.hp <= 0) continue;
     const r = getBuildingRadius(ctrl.state.balance, b.kind);
     const bx = zone.x + b.relX;
     const by = zone.y + b.relY;

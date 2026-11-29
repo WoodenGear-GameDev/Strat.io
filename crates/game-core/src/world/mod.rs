@@ -192,6 +192,26 @@ impl World {
         id
     }
 
+    fn step_ruins(&mut self, dt: f32) {
+        let mut expired_owners: Vec<PlayerId> = Vec::new();
+        for b in &mut self.buildings {
+            if b.hp == 0 && b.ruin_left > 0.0 {
+                b.ruin_left = (b.ruin_left - dt).max(0.0);
+                if b.ruin_left <= 0.0 {
+                    expired_owners.push(b.owner_id);
+                }
+            }
+        }
+        if !expired_owners.is_empty() {
+            self.buildings.retain(|b| b.hp > 0 || b.ruin_left > 0.0);
+            expired_owners.sort_unstable();
+            expired_owners.dedup();
+            for pid in expired_owners {
+                self.invalidate_base_grid(pid);
+            }
+        }
+    }
+
     pub fn step(&mut self, dt: f32) -> Vec<GameOverEvent> {
         self.tick = self.tick.wrapping_add(1);
         self.elapsed_sec += dt;
@@ -201,6 +221,7 @@ impl World {
                 player.spawn_protection_left = (player.spawn_protection_left - dt).max(0.0);
             }
         }
+        self.step_ruins(dt);
 
         self.step_bots(dt);
         self.step_pve(dt);
@@ -346,6 +367,7 @@ impl World {
                 player.spawn_protection_left = (player.spawn_protection_left - dt).max(0.0);
             }
         }
+        self.step_ruins(dt);
 
         let t0 = Instant::now();
         self.step_bots(dt);

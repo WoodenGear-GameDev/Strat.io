@@ -90,6 +90,7 @@ impl World {
             invested_trophies: 0.0,
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
         });
     }
 }

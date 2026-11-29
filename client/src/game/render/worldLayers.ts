@@ -106,6 +106,7 @@ export function drawZones(
   // Precompute which owners currently have at least one visible building
   const ownersWithVisibleBuildings = new Set<number>();
   for (const b of state.buildings.values()) {
+    if (b.hp <= 0) continue;
     const zPos = positions.get(b.ownerId);
     if (!zPos) continue;
     if (b.ownerId === state.playerId || isCircleInVision(zPos.x + b.relX, zPos.y + b.relY, 24, visionCircles)) {
@@ -199,7 +200,7 @@ export function drawZones(
 
   // Beacon link lines only for visible bases
   for (const b of state.buildings.values()) {
-    if (b.kind !== 5) continue;
+    if (b.kind !== 5 || b.hp <= 0) continue;
     const zone = positions.get(b.ownerId);
     if (!zone) continue;
     const isOwn = b.ownerId === state.playerId;
@@ -212,7 +213,7 @@ export function drawZones(
     let parentY = 0;
     let bestDist = Infinity;
     for (const ob of state.buildings.values()) {
-      if (ob.ownerId !== b.ownerId || ob.kind !== 5 || ob.id === b.id) continue;
+      if (ob.ownerId !== b.ownerId || ob.kind !== 5 || ob.hp <= 0 || ob.id === b.id) continue;
       if (Math.hypot(ob.relX, ob.relY) >= myDist) continue;
       const d = Math.hypot(b.relX - ob.relX, b.relY - ob.relY);
       if (d < bestDist) {

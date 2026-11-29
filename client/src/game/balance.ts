@@ -57,6 +57,7 @@ export interface WorldBalanceConfig {
   ring2_radius: number;
   gravity_pull_strength: number;
   hq_upgrade_shield_sec: number;
+  ruin_block_sec?: number;
   repair_energy_per_hp: number;
   teleport_base_cost: number;
   teleport_module_cost: number;

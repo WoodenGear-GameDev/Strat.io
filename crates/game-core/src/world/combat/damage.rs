@@ -11,7 +11,10 @@ use super::los::find_next_focus_toward_hq;
 impl World {
     pub(in super::super) fn step_cleanup(&mut self) -> Vec<GameOverEvent> {
         let any_dead_unit = self.units.iter().any(|u| u.hp == 0);
-        let any_dead_building = self.buildings.iter().any(|b| b.hp == 0);
+        let any_dead_building = self
+            .buildings
+            .iter()
+            .any(|b| b.hp == 0 && b.ruin_left <= 0.0);
         if !any_dead_unit && !any_dead_building {
             return Vec::new();
         }
@@ -134,13 +137,14 @@ impl World {
             HashMap::new();
         let mut b_heat_events: Vec<(f32, f32, f32)> = Vec::new();
 
+        let ruin_block_sec = self.config.world.ruin_block_sec.max(0.0);
         {
             let zones = &self.zones;
             let players = &self.players;
             let buildings = &mut self.buildings;
 
-            buildings.retain(|b| {
-                if b.hp == 0 {
+            buildings.retain_mut(|b| {
+                if b.hp == 0 && b.ruin_left <= 0.0 {
                     if b.owner_id == 0 {
                         // Neutral Attractor (kind == 6): 60% damage share (>=15% max_hp) + 40% last-hit
                         b_heat_events.push((b.rel_x, b.rel_y, 5.0));
@@ -203,6 +207,10 @@ impl World {
                                 }
                             })
                             .or_insert((b.last_hit_by, ring, is_hive_owner, victim_hq));
+                    }
+                    if b.kind != 0 && ruin_block_sec > 0.0 {
+                        b.ruin_left = ruin_block_sec;
+                        return true;
                     }
                     false
                 } else {

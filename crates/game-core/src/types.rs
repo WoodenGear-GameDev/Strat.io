@@ -127,6 +127,7 @@ pub struct Building {
     pub invested_trophies: f32,
     pub last_hit_by: Option<PlayerId>,
     pub last_hit_src: u8,
+    pub ruin_left: f32,
 }
 
 #[derive(Debug, Clone)]

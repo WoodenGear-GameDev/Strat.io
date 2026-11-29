@@ -19,7 +19,7 @@ export function collectBuildingsByKindOf(
   if (state.playerId === null) return [];
   const list: SnapshotBuilding[] = [];
   for (const b of state.buildings.values()) {
-    if (b.ownerId === state.playerId && b.kind === kind) list.push(b);
+    if (b.ownerId === state.playerId && b.kind === kind && b.hp > 0) list.push(b);
   }
   return list;
 }
@@ -237,7 +237,7 @@ export function getVisionCirclesOf(
     );
     circles.push({ x: zx, y: zy, r: ownZone.radius + 360 + turretBonus });
     for (const b of state.buildings.values()) {
-      if (b.ownerId === state.playerId && b.kind === 5) {
+      if (b.ownerId === state.playerId && b.kind === 5 && b.hp > 0) {
         circles.push({
           x: zx + b.relX,
           y: zy + b.relY,

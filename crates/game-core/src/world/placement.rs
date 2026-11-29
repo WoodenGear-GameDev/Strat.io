@@ -42,16 +42,31 @@ impl World {
         occupied
     }
 
+    pub(super) fn collect_player_blocked_tris(&self, player_id: PlayerId) -> HashSet<TriCoord> {
+        let mut blocked = HashSet::new();
+        for b in &self.buildings {
+            if b.owner_id != player_id || (b.hp == 0 && b.ruin_left <= 0.0) {
+                continue;
+            }
+            let (_, _, tris) = building_triangles(b.kind, b.rel_x, b.rel_y);
+            for t in tris {
+                blocked.insert(t);
+            }
+        }
+        blocked
+    }
+
     pub(super) fn ensure_base_grid(&mut self, player_id: PlayerId) -> &BaseGridCache {
         if !self.base_grid_cache.contains_key(&player_id) {
             let open_hexes = self.collect_player_open_large_hexes(player_id);
             let rhombuses = collect_rhombuses(&open_hexes);
             let occupied_tris = self.collect_player_occupied_tris(player_id);
+            let blocked_tris = self.collect_player_blocked_tris(player_id);
             let mut free_hexes: Vec<(i32, i32)> = open_hexes
                 .iter()
                 .copied()
                 .filter(|&(q, r)| {
-                    !(0..6_u8).any(|s| occupied_tris.contains(&(q, r, s)))
+                    !(0..6_u8).any(|s| blocked_tris.contains(&(q, r, s)))
                         && (0..6_u8).any(|s| {
                             tri_neighbors((q, r, s))
                                 .iter()
@@ -64,8 +79,8 @@ impl World {
                 .iter()
                 .copied()
                 .filter(|&(tris, _)| {
-                    !occupied_tris.contains(&tris[0])
-                        && !occupied_tris.contains(&tris[1])
+                    !blocked_tris.contains(&tris[0])
+                        && !blocked_tris.contains(&tris[1])
                         && tris.iter().any(|&t| {
                             tri_neighbors(t)
                                 .iter()

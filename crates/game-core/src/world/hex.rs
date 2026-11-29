@@ -295,7 +295,7 @@ impl World {
                 return true;
             }
             for b in &self.buildings {
-                if b.owner_id == player_id && b.kind == 5 {
+                if b.owner_id == player_id && b.kind == 5 && b.hp > 0 {
                     let vr = beacon_ext_radius(b.level) + 220.0;
                     let bdx = tx - (z.x + b.rel_x);
                     let bdy = ty - (z.y + b.rel_y);

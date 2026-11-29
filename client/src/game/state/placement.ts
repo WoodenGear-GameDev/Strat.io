@@ -39,7 +39,7 @@ export function getOpenLargeHexesForState(
   if (hqLevel >= 3 || isHive) {
     const nodeHexR = getNodeHexRadius(state.balance);
     for (const b of state.buildings.values()) {
-      if (b.ownerId === ownerId && b.kind === 5) {
+      if (b.ownerId === ownerId && b.kind === 5 && b.hp > 0) {
         const centerAnchor = relToHexRound(b.relX, b.relY);
         insertHexDisk(centerAnchor.q, centerAnchor.r, nodeHexR, open);
       }
@@ -53,6 +53,7 @@ export function getOccupiedTrisForState(
   state: ClientGameState,
   ownerId: number | null = state.playerId,
   rhombuses?: Rhombus[],
+  includeRuins = true,
 ): Set<string> {
   const occupied = new Set<string>();
   if (ownerId === null) return occupied;
@@ -61,6 +62,7 @@ export function getOccupiedTrisForState(
 
   for (const b of state.buildings.values()) {
     if (b.ownerId !== ownerId) continue;
+    if (!includeRuins && b.hp <= 0) continue;
     if (isLargeBuilding(b.kind)) {
       const h = relToHexRound(b.relX, b.relY);
       for (let s = 0; s < 6; s++) {
@@ -95,14 +97,15 @@ export function resolveBuildPreviewForState(
   if (state.playerId === null || kind === 0) return null;
   const openHexes = getOpenLargeHexesForState(state);
   const rhombuses = collectRhombuses(openHexes);
-  const occupiedTris = getOccupiedTrisForState(state, state.playerId, rhombuses);
+  const occupiedTris = getOccupiedTrisForState(state, state.playerId, rhombuses, true);
+  const liveTris = getOccupiedTrisForState(state, state.playerId, rhombuses, false);
   const cfg = getBuildingConfigByKind(state.balance, kind);
 
   let withinLimit = !(kind === 5 && state.getHqLevel() < 3);
   if (withinLimit && cfg?.max_per_player !== undefined) {
     let count = 0;
     for (const b of state.buildings.values()) {
-      if (b.ownerId === state.playerId && b.kind === kind) count++;
+      if (b.ownerId === state.playerId && b.kind === kind && b.hp > 0) count++;
     }
     withinLimit = count < cfg.max_per_player;
   }
@@ -114,7 +117,7 @@ export function resolveBuildPreviewForState(
   const isHexAdjacent = (q: number, r: number): boolean => {
     for (let s = 0; s < 6; s++) {
       for (const nt of triNeighbors(q, r, s)) {
-        if (occupiedTris.has(triKey(nt.q, nt.r, nt.s))) return true;
+        if (liveTris.has(triKey(nt.q, nt.r, nt.s))) return true;
       }
     }
     return false;
@@ -123,7 +126,7 @@ export function resolveBuildPreviewForState(
   const isRhombusAdjacent = (rh: Rhombus): boolean => {
     for (const t of rh.tris) {
       for (const nt of triNeighbors(t.q, t.r, t.s)) {
-        if (occupiedTris.has(triKey(nt.q, nt.r, nt.s))) return true;
+        if (liveTris.has(triKey(nt.q, nt.r, nt.s))) return true;
       }
     }
     return false;

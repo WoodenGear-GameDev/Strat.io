@@ -190,6 +190,7 @@ mod tests {
                 invested_trophies: 0.0,
                 last_hit_by: None,
                 last_hit_src: SRC_UNKNOWN,
+                ruin_left: 0.0,
             });
         }
 
@@ -211,6 +212,7 @@ mod tests {
             invested_trophies: 0.0,
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
         });
 
         // Give Attacker an Archer (ranged) and a Raider (melee)

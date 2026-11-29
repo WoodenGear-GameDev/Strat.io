@@ -11,6 +11,7 @@
     "ring2_radius": 3300.0,
     "gravity_pull_strength": 900.0,
     "hq_upgrade_shield_sec": 15.0,
+    "ruin_block_sec": 3.0,
     "repair_energy_per_hp": 0.35,
     "teleport_base_cost": 80.0,
     "teleport_module_cost": 25.0,

@@ -12,7 +12,7 @@ impl World {
     pub(super) fn recompute_unit_cap(&mut self, player_id: PlayerId) {
         let mut cap: u16 = 0;
         for b in &self.buildings {
-            if b.owner_id == player_id {
+            if b.owner_id == player_id && b.hp > 0 {
                 if let Some(cfg) = self.config.building_by_kind(b.kind) {
                     if let Some(lvl) = cfg.levels.get((b.level as usize).saturating_sub(1)) {
                         cap = cap.saturating_add(lvl.unit_cap_bonus);
@@ -142,6 +142,9 @@ impl World {
             let players = &mut self.players;
             let telemetry = &mut self.telemetry;
             for b in &self.buildings {
+                if b.hp == 0 {
+                    continue;
+                }
                 let (cfg_opt, src_slot) = match b.kind {
                     0 => (hq_cfg, 0_usize),
                     1 => (gen_cfg, 1_usize),

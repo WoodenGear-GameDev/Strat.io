@@ -202,6 +202,7 @@ impl World {
             invested_trophies: 0.0,
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
         };
 
         self.players.insert(player_id, player);
@@ -310,6 +311,7 @@ impl World {
             invested_trophies: 0.0,
             last_hit_by: None,
             last_hit_src: SRC_UNKNOWN,
+            ruin_left: 0.0,
         });
         self.invalidate_base_grid(pid);
         self.recompute_unit_cap(pid);
