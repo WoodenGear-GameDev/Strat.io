@@ -42,6 +42,7 @@ pub(super) struct UnitStepCtx<'a> {
     pub b_grid: &'a SpatialGrid,
     pub unit_snapshot: &'a [UnitSnap],
     pub building_snapshot: &'a [BuildingSnap],
+    pub base_patrol_circles: &'a HashMap<PlayerId, (f32, f32, f32)>,
 }
 
 impl UnitStepCtx<'_> {

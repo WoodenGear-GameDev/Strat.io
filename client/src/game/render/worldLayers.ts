@@ -8,7 +8,7 @@ import {
   triKey,
   type ClientGameState,
   type VisionCircle,
-} from "../state.ts";
+} from "../state/index.ts";
 import { drawHexPolygon, isCircleInVision, type ZonePosition } from "./primitives.ts";
 
 export function drawGrid(
@@ -63,7 +63,7 @@ export function drawCoreAndRings(ctx: CanvasRenderingContext2D, state: ClientGam
 
   // Subtle equilibrium radius ring for own player
   if (state.playerId !== null) {
-    const rEq = state.equilibriumRadius();
+    const rEq = state.rEq;
     ctx.strokeStyle = "rgba(168, 199, 250, 0.14)";
     ctx.lineWidth = 1.5;
     ctx.setLineDash([12, 12]);
@@ -304,7 +304,7 @@ export function drawOwnHexGrid(
   const hexSize = getHexSize(state.balance);
   const openLarge = state.getOpenLargeHexes();
   const occupiedTris = state.getOccupiedTris(state.playerId);
-  const buildKind = state.buildKind;
+  const buildKind = state.interaction.kind === "build" ? state.interaction.buildKind : null;
 
   if (buildKind === null) {
     for (const hex of openLarge.values()) {

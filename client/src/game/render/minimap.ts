@@ -1,36 +1,18 @@
-import type { ClientGameState, VisionCircle } from "../state.ts";
+import type { ClientGameState, VisionCircle } from "../state/index.ts";
 import { isCircleInVision, type ZonePosition } from "./primitives.ts";
 
 export function getMinimapGeometry(
   width: number,
   height: number,
 ): { cx: number; cy: number; r: number } {
-  const r = 58;
-  const cx = width - r - 16;
-  const cy = height - r - 86;
+  const compact = width <= 760;
+  const r = compact ? 44 : 58;
+  const cx = width - r - (compact ? 12 : 16);
+  const cy = height - r - (compact ? 126 : 86);
   return { cx, cy, r };
 }
 
 const topRanksBuf = new Map<number, number>();
-
-export function hitTestMinimap(
-  sx: number,
-  sy: number,
-  width: number,
-  height: number,
-  mapRadius: number,
-): { x: number; y: number } | null {
-  const { cx, cy, r } = getMinimapGeometry(width, height);
-  const dx = sx - cx;
-  const dy = sy - cy;
-  if (dx * dx + dy * dy <= r * r) {
-    return {
-      x: (dx / r) * mapRadius,
-      y: (dy / r) * mapRadius,
-    };
-  }
-  return null;
-}
 
 export function drawMinimap(
   ctx: CanvasRenderingContext2D,

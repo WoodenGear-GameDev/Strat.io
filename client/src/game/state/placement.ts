@@ -15,7 +15,7 @@ import {
   type Rhombus,
 } from "../hex.ts";
 import type { ClientGameState } from "./index.ts";
-import type { BuildPreview } from "./types.ts";
+import type { BuildPreview } from "./fsm.ts";
 
 export function getOpenLargeHexesForState(
   state: ClientGameState,

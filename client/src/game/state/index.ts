@@ -29,22 +29,26 @@ import {
   getDroneFocusTargetOf,
   getEnergyCapOf,
   getHqBuildingOf,
-  getSquadSummariesOf,
   getVisionCirclesOf,
   minRadiusForHqOf,
+  validateTeleportTargetOf,
 } from "./queries.ts";
 import { applySnapshotToState, stepStateEffects } from "./snapshot.ts";
-import type { AppScreenState, CameraMode, CommandTarget, InteractionMode } from "./fsm.ts";
 import type {
+  AppScreenState,
   BuildPreview,
+  CameraMode,
+  CommandTarget,
+  DroneOrder,
+  InteractionMode,
   MinimapFlash,
+  TeleportValidation,
   VisionCircle,
   VisualEffect,
-} from "./types.ts";
+} from "./fsm.ts";
 
 export * from "../hex.ts";
 export * from "./fsm.ts";
-export * from "./types.ts";
 
 export class ClientGameState {
   balance: BalanceConfig = DEFAULT_BALANCE;
@@ -63,65 +67,19 @@ export class ClientGameState {
   teleportCdSec = 0;
   pingMs = 0;
 
-  armyMode: 0 | 1 = 0;
-  rallyPoint: Point2D = { x: 0, y: 0 };
-  activeSquad = 0;
+  focus: CommandTarget = "base";
   reinforceSquad = 1;
-  squadOrders = new Map<number, { x: number; y: number; focusBuildingId?: number }>();
-  lastSquadCentroid: Point2D | null = null;
-  lastSquadCentroidSquad = 0;
-  droneFreezeHold: { squad: number; x: number; y: number } | null = null;
+  droneOrder: DroneOrder | null = null;
   baseMoveTarget: Point2D | null = null;
   baseFocusBuildingId: number | null = null;
 
-  interaction: InteractionMode = { kind: "command", touchTarget: "base" };
+  interaction: InteractionMode = { kind: "command" };
   camera: CameraMode = { kind: "follow_hq" };
-
-  get cameraAnchor(): "hq" | "drones" {
-    if (this.camera.kind === "follow_drones") return "drones";
-    if (this.camera.kind === "fly_to" && this.camera.next === "follow_drones") return "drones";
-    return "hq";
-  }
-
-  get buildKind(): number | null {
-    return this.interaction.kind === "build" ? this.interaction.buildKind : null;
-  }
-
-  get actionMode(): "upgrade" | "repair" | "sell" | null {
-    return this.interaction.kind === "action" ? this.interaction.action : null;
-  }
-
-  get rallySelectMode(): boolean {
-    return this.interaction.kind === "command" && this.interaction.touchTarget === "drones";
-  }
-
-  get teleportSelectMode(): boolean {
-    return this.interaction.kind === "teleport";
-  }
-
-  get pendingTeleport(): Point2D | null {
-    return this.interaction.kind === "teleport" ? this.interaction.pendingTarget : null;
-  }
-
-  get selectedBuildingId(): number | null {
-    return this.interaction.kind === "building_card" ? this.interaction.buildingId : null;
-  }
-
-  get touchCommandTarget(): CommandTarget {
-    switch (this.interaction.kind) {
-      case "command":
-        return this.interaction.touchTarget;
-      case "build":
-      case "action":
-      case "teleport":
-      case "building_card":
-        return this.interaction.prevTouchTarget;
-    }
-  }
 
   hoverWorldX = 0;
   hoverWorldY = 0;
   hasPointerHover = false;
+  lastTouchTapMs = -10_000;
 
   snapshotTime = performance.now();
   lastSnapArrivalMs = 0;
@@ -142,18 +100,10 @@ export class ClientGameState {
   hivePlayerIds = new Set<number>();
   leaderboard: LeaderboardEntry[] = [];
 
-  prevZones = new Map<number, SnapshotZone>();
   zones = new Map<number, SnapshotZone>();
-
-  buildingBuf = new Map<number, SnapshotBuilding>();
   buildings = new Map<number, SnapshotBuilding>();
-
-  prevUnits = new Map<number, SnapshotUnit>();
   units = new Map<number, SnapshotUnit>();
-
-  prevProjectiles = new Map<number, SnapshotProjectile>();
   projectiles = new Map<number, SnapshotProjectile>();
-  prevEssence = new Map<number, SnapshotEssence>();
   essence = new Map<number, SnapshotEssence>();
   teleports: SnapshotTeleport[] = [];
   attractors: SnapshotAttractor[] = [];
@@ -162,11 +112,9 @@ export class ClientGameState {
   effects: VisualEffect[] = [];
   buildingHitEffects = new Map<number, { startMs: number; untilMs: number }>();
   teleportFlashes: MinimapFlash[] = [];
-  lastDamagedAtMs = -100_000;
   lastBaseDamagedAtMs = -100_000;
   engineHintShown = false;
   hiveHintShown = false;
-  dronesWereNearBase = true;
   pendingToasts: Array<{ text: string; durationMs?: number }> = [];
 
   applySnapshot(msg: Extract<ServerMessage, { type: "Snapshot" }>): void {
@@ -183,6 +131,17 @@ export class ClientGameState {
 
   getHqLevel(): number {
     return this.getHqBuilding()?.level ?? 1;
+  }
+
+  hasDroneForces(): boolean {
+    if (this.playerId === null) return false;
+    for (const u of this.units.values()) {
+      if (u.ownerId === this.playerId) return true;
+    }
+    for (const b of this.buildings.values()) {
+      if (b.ownerId === this.playerId && b.kind === 3 && b.hp > 0) return true;
+    }
+    return false;
   }
 
   getOpenLargeHexes(ownerId: number | null = this.playerId): Map<string, HexCoord> {
@@ -230,68 +189,39 @@ export class ClientGameState {
     return true;
   }
 
-  getZoneRenderPos(playerId: number, alpha: number, out?: Point2D): Point2D | null {
-    const tracked = this.zoneMotion.sample(playerId, alpha, this.snapExtraSec, out);
+  private samplePos<T extends Point2D>(
+    tracker: EntityMotionTracker,
+    map: Map<number, T>,
+    id: number,
+    alpha: number,
+    out?: Point2D,
+  ): Point2D | null {
+    const tracked = tracker.sample(id, alpha, this.snapExtraSec, out);
     if (tracked) return tracked;
-    const z = this.zones.get(playerId);
-    if (!z) return null;
-    const prev = this.prevZones.get(playerId);
-    const x = prev ? prev.x + (z.x - prev.x) * alpha : z.x;
-    const y = prev ? prev.y + (z.y - prev.y) * alpha : z.y;
+    const item = map.get(id);
+    if (!item) return null;
     if (out) {
-      out.x = x;
-      out.y = y;
+      out.x = item.x;
+      out.y = item.y;
       return out;
     }
-    return { x, y };
+    return { x: item.x, y: item.y };
+  }
+
+  getZoneRenderPos(playerId: number, alpha: number, out?: Point2D): Point2D | null {
+    return this.samplePos(this.zoneMotion, this.zones, playerId, alpha, out);
   }
 
   getUnitRenderPos(unitId: number, alpha: number, out?: Point2D): Point2D | null {
-    const tracked = this.unitMotion.sample(unitId, alpha, this.snapExtraSec, out);
-    if (tracked) return tracked;
-    const u = this.units.get(unitId);
-    if (!u) return null;
-    const prev = this.prevUnits.get(unitId);
-    const x = prev ? prev.x + (u.x - prev.x) * alpha : u.x;
-    const y = prev ? prev.y + (u.y - prev.y) * alpha : u.y;
-    if (out) {
-      out.x = x;
-      out.y = y;
-      return out;
-    }
-    return { x, y };
+    return this.samplePos(this.unitMotion, this.units, unitId, alpha, out);
   }
 
   getProjectileRenderPos(projId: number, alpha: number, out?: Point2D): Point2D | null {
-    const tracked = this.projectileMotion.sample(projId, alpha, this.snapExtraSec, out);
-    if (tracked) return tracked;
-    const p = this.projectiles.get(projId);
-    if (!p) return null;
-    const prev = this.prevProjectiles.get(projId);
-    const x = prev ? prev.x + (p.x - prev.x) * alpha : p.x;
-    const y = prev ? prev.y + (p.y - prev.y) * alpha : p.y;
-    if (out) {
-      out.x = x;
-      out.y = y;
-      return out;
-    }
-    return { x, y };
+    return this.samplePos(this.projectileMotion, this.projectiles, projId, alpha, out);
   }
 
   getEssenceRenderPos(orbId: number, alpha: number, out?: Point2D): Point2D | null {
-    const tracked = this.essenceMotion.sample(orbId, alpha, this.snapExtraSec, out);
-    if (tracked) return tracked;
-    const e = this.essence.get(orbId);
-    if (!e) return null;
-    const prev = this.prevEssence.get(orbId);
-    const x = prev ? prev.x + (e.x - prev.x) * alpha : e.x;
-    const y = prev ? prev.y + (e.y - prev.y) * alpha : e.y;
-    if (out) {
-      out.x = x;
-      out.y = y;
-      return out;
-    }
-    return { x, y };
+    return this.samplePos(this.essenceMotion, this.essence, orbId, alpha, out);
   }
 
   resolveBuildPreview(
@@ -303,17 +233,8 @@ export class ClientGameState {
     return resolveBuildPreviewForState(this, kind, relX, relY, useExistingSnap);
   }
 
-  canPlaceBuilding(kind: number, relX: number, relY: number): boolean {
-    const p = this.resolveBuildPreview(kind, relX, relY, true);
-    return p ? p.valid : false;
-  }
-
   collectBuildingsByKind(kind: number): SnapshotBuilding[] {
     return collectBuildingsByKindOf(this, kind);
-  }
-
-  isInCombat(nowMs = performance.now()): boolean {
-    return nowMs - this.lastDamagedAtMs < 6000;
   }
 
   dynamicBuildTrophyCost(kind: number, extraBeacons = 0): number {
@@ -346,12 +267,8 @@ export class ClientGameState {
     return minRadiusForHqOf(this, hqLevel, zoneRadius);
   }
 
-  getSquadSummaries(): Array<{ squad: number; count: number }> {
-    return getSquadSummariesOf(this);
-  }
-
-  getDroneFocusTarget(alpha: number, commit = true): Point2D | null {
-    return getDroneFocusTargetOf(this, alpha, commit);
+  getDroneFocusTarget(alpha: number): Point2D | null {
+    return getDroneFocusTargetOf(this, alpha);
   }
 
   getVisionCircles(
@@ -372,12 +289,16 @@ export class ClientGameState {
     return false;
   }
 
-  equilibriumRadius(): number {
-    return this.rEq;
-  }
-
   computeTeleportCost(tx: number, ty: number): number {
     return computeTeleportCostOf(this, tx, ty);
+  }
+
+  validateTeleportTarget(
+    tx: number,
+    ty: number,
+    zonePositions?: Map<number, { x: number; y: number; radius: number }>,
+  ): TeleportValidation {
+    return validateTeleportTargetOf(this, tx, ty, zonePositions);
   }
 
   reset(): void {
@@ -388,17 +309,12 @@ export class ClientGameState {
     this.energy = 0;
     this.trophies = 0;
     this.teleportCdSec = 0;
-    this.armyMode = 0;
-    this.rallyPoint = { x: 0, y: 0 };
-    this.activeSquad = 0;
+    this.focus = "base";
     this.reinforceSquad = 1;
-    this.squadOrders.clear();
-    this.lastSquadCentroid = null;
-    this.lastSquadCentroidSquad = 0;
-    this.droneFreezeHold = null;
+    this.droneOrder = null;
     this.baseMoveTarget = null;
     this.baseFocusBuildingId = null;
-    this.interaction = { kind: "command", touchTarget: "base" };
+    this.interaction = { kind: "command" };
     this.camera = { kind: "follow_hq" };
     this.lastSnapArrivalMs = 0;
     this.tickIntervalMs = 1000 / Math.max(1, this.tickRate);
@@ -415,15 +331,10 @@ export class ClientGameState {
     this.playerNames.clear();
     this.hivePlayerIds.clear();
     this.leaderboard = [];
-    this.prevZones.clear();
     this.zones.clear();
-    this.buildingBuf.clear();
     this.buildings.clear();
-    this.prevUnits.clear();
     this.units.clear();
-    this.prevProjectiles.clear();
     this.projectiles.clear();
-    this.prevEssence.clear();
     this.essence.clear();
     this.teleports = [];
     this.attractors = [];
@@ -432,11 +343,10 @@ export class ClientGameState {
     this.buildingHitEffects.clear();
     this.teleportFlashes = [];
     this.hasPointerHover = false;
+    this.lastTouchTapMs = -10_000;
     this.engineHintShown = false;
     this.hiveHintShown = false;
-    this.dronesWereNearBase = true;
     this.pendingToasts.length = 0;
-    this.lastDamagedAtMs = -100_000;
     this.lastBaseDamagedAtMs = -100_000;
   }
 }

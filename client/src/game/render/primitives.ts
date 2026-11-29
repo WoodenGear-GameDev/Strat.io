@@ -1,4 +1,4 @@
-import type { Point2D, VisionCircle } from "../state.ts";
+import type { Point2D, VisionCircle } from "../state/index.ts";
 
 export interface ZonePosition {
   x: number;

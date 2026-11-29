@@ -1,6 +1,4 @@
-import type { Transport } from "./transport.ts";
-
-export class WsTransport implements Transport {
+export class WsTransport {
   private ws: WebSocket | null = null;
   private connectionId = 0;
   private messageHandler: ((data: Uint8Array) => void) | null = null;

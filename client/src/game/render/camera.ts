@@ -1,4 +1,4 @@
-import type { ClientGameState, Point2D, VisionCircle } from "../state.ts";
+import type { ClientGameState, Point2D, VisionCircle } from "../state/index.ts";
 
 export class CameraController {
   camX = 0;
@@ -10,7 +10,6 @@ export class CameraController {
   private lastPlayerId: number | null = null;
   private lastOwnZonePos: Point2D | null = null;
   private ownPosScratch: Point2D = { x: 0, y: 0 };
-  private lastTrackedSquad = 0;
   private wasTransferring = false;
   private transferElapsed = 0;
   private transferVelX = 0;
@@ -20,6 +19,15 @@ export class CameraController {
   private droneVelX = 0;
   private droneVelY = 0;
 
+  private clearMotion(): void {
+    this.transferVelX = 0;
+    this.transferVelY = 0;
+    this.droneTargetX = null;
+    this.droneTargetY = null;
+    this.droneVelX = 0;
+    this.droneVelY = 0;
+  }
+
   reset(): void {
     this.lastFrameMs = null;
     this.minZoom = 0.55;
@@ -27,15 +35,9 @@ export class CameraController {
     this.camInitialized = false;
     this.lastPlayerId = null;
     this.lastOwnZonePos = null;
-    this.lastTrackedSquad = 0;
     this.wasTransferring = false;
     this.transferElapsed = 0;
-    this.transferVelX = 0;
-    this.transferVelY = 0;
-    this.droneTargetX = null;
-    this.droneTargetY = null;
-    this.droneVelX = 0;
-    this.droneVelY = 0;
+    this.clearMotion();
   }
 
   zoomAt(factor: number): void {
@@ -43,12 +45,7 @@ export class CameraController {
   }
 
   panBy(screenDx: number, screenDy: number): void {
-    this.transferVelX = 0;
-    this.transferVelY = 0;
-    this.droneTargetX = null;
-    this.droneTargetY = null;
-    this.droneVelX = 0;
-    this.droneVelY = 0;
+    this.clearMotion();
     this.camX -= screenDx / this.zoom;
     this.camY -= screenDy / this.zoom;
   }
@@ -76,12 +73,7 @@ export class CameraController {
       this.lastOwnZonePos = null;
       this.wasTransferring = false;
       this.transferElapsed = 0;
-      this.transferVelX = 0;
-      this.transferVelY = 0;
-      this.droneTargetX = null;
-      this.droneTargetY = null;
-      this.droneVelX = 0;
-      this.droneVelY = 0;
+      this.clearMotion();
     }
 
     if (state.playerId === null) return;
@@ -107,12 +99,7 @@ export class CameraController {
       this.camX = ownX;
       this.camY = ownY;
       state.camera = { kind: "follow_hq" };
-      this.transferVelX = 0;
-      this.transferVelY = 0;
-      this.droneTargetX = null;
-      this.droneTargetY = null;
-      this.droneVelX = 0;
-      this.droneVelY = 0;
+      this.clearMotion();
     } else if (prevOwnPos && state.camera.kind === "follow_hq") {
       // Ride smoothly along with the base whenever Engines (or gravity/repulsion) move it
       const bdx = ownX - prevOwnPos.x;
@@ -130,7 +117,7 @@ export class CameraController {
     }
 
     if (transferring && !this.wasTransferring) {
-      if (state.cameraAnchor === "hq" || Math.hypot(ownX - this.camX, ownY - this.camY) < 1400) {
+      if (state.camera.kind === "follow_hq" || Math.hypot(ownX - this.camX, ownY - this.camY) < 1400) {
         state.camera = { kind: "follow_transfer" };
         this.transferElapsed = 0;
         this.transferVelX = 0;
@@ -142,17 +129,6 @@ export class CameraController {
     this.minZoom = 0.55;
     if (this.zoom < this.minZoom) {
       this.zoom = this.minZoom;
-    }
-
-    if (state.activeSquad !== this.lastTrackedSquad) {
-      this.lastTrackedSquad = state.activeSquad;
-      this.droneTargetX = null;
-      this.droneTargetY = null;
-      this.droneVelX = 0;
-      this.droneVelY = 0;
-      if (state.activeSquad > 0 && state.camera.kind === "follow_hq") {
-        state.camera = { kind: "follow_drones" };
-      }
     }
 
     if (state.camera.kind === "follow_transfer") {
@@ -187,7 +163,9 @@ export class CameraController {
       }
     } else if (state.camera.kind === "follow_drones") {
       const droneFocus = state.getDroneFocusTarget(alpha);
-      if (droneFocus) {
+      if (!droneFocus) {
+        state.camera = { kind: "fly_to", targetX: ownX, targetY: ownY, next: "follow_hq" };
+      } else {
         // Stage 1: Deadzone-buffered low-pass target absorbs combat/orbit wobble without lag
         const deadzone = 22;
         if (this.droneTargetX === null || this.droneTargetY === null) {
@@ -260,10 +238,7 @@ export class CameraController {
     // Clamp camera smoothly inside active vision circles ONLY when not auto-tracking/flying to owned focus
     // (preventing vision-circle ping-pong when a squad spreads >580px or during cross-fog camera transitions).
     const holdingDroneFreeze =
-      state.camera.kind === "follow_drones" &&
-      state.activeSquad > 0 &&
-      (state.reinforceSquad === state.activeSquad ||
-        state.droneFreezeHold?.squad === state.activeSquad);
+      state.camera.kind === "follow_drones" && state.reinforceSquad > 0;
     const allowVisionClamp =
       !holdingDroneFreeze &&
       (state.camera.kind === "follow_hq" || state.camera.kind === "free_pan");

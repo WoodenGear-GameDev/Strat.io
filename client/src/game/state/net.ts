@@ -160,4 +160,14 @@ export class EntityMotionTracker {
     }
     return { x, y };
   }
+
+  prevPos(id: number): Point2D | null {
+    const tr = this.tracks.get(id);
+    return tr ? { x: tr.prevX, y: tr.prevY } : null;
+  }
+
+  prevStep(id: number): { dx: number; dy: number } | null {
+    const tr = this.tracks.get(id);
+    return tr ? { dx: tr.currX - tr.prevX, dy: tr.currY - tr.prevY } : null;
+  }
 }

@@ -6,8 +6,8 @@ import {
   encodeUpgradeBuilding,
   type LeaderboardEntry,
 } from "../game/protocol.ts";
-import type { ClientGameState } from "../game/state.ts";
-import type { Transport } from "../transport/transport.ts";
+import type { ClientGameState } from "../game/state/index.ts";
+import type { WsTransport } from "../transport/wsTransport.ts";
 
 export interface HudControlCallbacks {
   selectSquad(squadId: number): void;
@@ -30,74 +30,14 @@ function resPairHtml(amount: number | string, icoSvg: string): string {
   return `<span class="res-pair">${icoSvg}<span>${amount}</span></span>`;
 }
 
+function el<T extends HTMLElement = HTMLElement>(id: string): T {
+  return document.getElementById(id) as T;
+}
+
 export class HudController {
-  private hudEnergy = document.getElementById("hud-energy") as HTMLElement;
-  private hudEnergyRate = document.getElementById("hud-energy-rate") as HTMLElement;
-  private hudTrophies = document.getElementById("hud-trophies") as HTMLElement;
-  private trophyChip = document.querySelector(".trophy-chip") as HTMLElement | null;
-  private hudHqBtn = document.getElementById("hud-hq-btn") as HTMLButtonElement;
-  private hudHqLevel = document.getElementById("hud-hq-level") as HTMLElement;
-  private hudIntegrityBtn = document.getElementById("hud-base-integrity") as HTMLButtonElement | null;
-  private hudIntegrityFill = document.getElementById("hud-integrity-fill") as HTMLElement | null;
-  private hudIntegrityPct = document.getElementById("hud-integrity-pct") as HTMLElement | null;
-  private hudUnits = document.getElementById("hud-units") as HTMLElement;
-  private hudLeaderboard = document.getElementById("hud-leaderboard") as HTMLOListElement;
-  private debugToggleBtn = document.getElementById("debug-toggle-btn") as HTMLButtonElement;
-  private debugPanel = document.getElementById("debug-panel") as HTMLDivElement;
-  private hudTick = document.getElementById("hud-tick") as HTMLElement;
-  private hudFps = document.getElementById("hud-fps") as HTMLElement;
-  private hudTps = document.getElementById("hud-tps") as HTMLElement;
-  private hudPing = document.getElementById("hud-ping") as HTMLElement;
-  private hudEntities = document.getElementById("hud-entities") as HTMLElement;
-
-  private buildingCard = document.getElementById("building-card") as HTMLDivElement;
-  private bcardName = document.getElementById("bcard-name") as HTMLElement;
-  private bcardLevel = document.getElementById("bcard-level") as HTMLElement;
-  private bcardHpFill = document.getElementById("bcard-hp-fill") as HTMLDivElement;
-  private bcardHpText = document.getElementById("bcard-hp-text") as HTMLElement;
-  private bcardHq = document.getElementById("bcard-hq") as HTMLDivElement;
-  private bcardHqRegen = document.getElementById("bcard-hq-regen") as HTMLButtonElement;
-  private bcardBarracks = document.getElementById("bcard-barracks") as HTMLDivElement;
-  private bcardBarracksPause = document.getElementById("bcard-barracks-pause") as HTMLButtonElement;
-  private bcardUnitBtns = [
-    document.getElementById("bcard-unit-0") as HTMLButtonElement,
-    document.getElementById("bcard-unit-1") as HTMLButtonElement,
-    document.getElementById("bcard-unit-2") as HTMLButtonElement,
-  ];
-  private bcardUpgrade = document.getElementById("bcard-upgrade") as HTMLButtonElement;
-  private bcardUpgradeLabel = document.getElementById("bcard-upgrade-label") as HTMLElement;
-  private bcardSell = document.getElementById("bcard-sell") as HTMLButtonElement;
-  private bcardSellLabel = document.getElementById("bcard-sell-label") as HTMLElement;
-  private bcardClose = document.getElementById("bcard-close") as HTMLButtonElement;
-
-  private confirmBar = document.getElementById("confirm-bar") as HTMLDivElement;
-  private confirmOkBtn = document.getElementById("confirm-ok-btn") as HTMLButtonElement;
-  private confirmOkLabel = document.getElementById("confirm-ok-label") as HTMLElement;
-  private confirmCancelBtn = document.getElementById("confirm-cancel-btn") as HTMLButtonElement;
-
-  private btnActionUpgrade = document.getElementById("btn-action-upgrade") as HTMLButtonElement;
-  private btnActionRepair = document.getElementById("btn-action-repair") as HTMLButtonElement;
-  private btnActionSell = document.getElementById("btn-action-sell") as HTMLButtonElement;
-  private squadBar = document.getElementById("squad-bar") as HTMLDivElement;
-  private btnTeleport = document.getElementById("btn-teleport") as HTMLButtonElement;
-  private teleportLabel = document.getElementById("teleport-label") as HTMLElement;
-  private toastEl = document.getElementById("toast") as HTMLDivElement;
-
-  private goScore = document.getElementById("go-score") as HTMLElement;
-  private goTime = document.getElementById("go-time") as HTMLElement;
-  private goKills = document.getElementById("go-kills") as HTMLElement;
-  private goBuildings = document.getElementById("go-buildings") as HTMLElement;
-
   private toastTimer: number | undefined;
-  private lastSquadBarKey = "";
-  private lastLeaderboardKey = "";
-  private lastIntegrityKey = "";
-  private lastHqLevelText = "";
-  private lastHqReady: boolean | null = null;
-  private htmlCache = new WeakMap<HTMLElement, string>();
-  private textCache = new WeakMap<HTMLElement, string>();
-  private titleCache = new WeakMap<HTMLElement, string>();
-  private widthCache = new WeakMap<HTMLElement, string>();
+  private keys = new Map<string, string>();
+  private domCache = new WeakMap<Element, string>();
   private controls: HudControlCallbacks | null = null;
   private squadButtonsInit = false;
   private squadBaseBtn!: HTMLButtonElement;
@@ -105,116 +45,123 @@ export class HudController {
   private squadRfBtn!: HTMLButtonElement;
   private squadHomeBtn!: HTMLButtonElement;
 
-  private setHtml(el: HTMLElement, html: string): void {
-    if (this.htmlCache.get(el) === html) return;
-    this.htmlCache.set(el, html);
-    el.innerHTML = html;
-  }
-
-  private setText(el: HTMLElement, text: string): void {
-    if (this.textCache.get(el) === text) return;
-    this.textCache.set(el, text);
-    el.textContent = text;
-  }
-
-  private setTitle(el: HTMLElement, title: string): void {
-    if (this.titleCache.get(el) === title) return;
-    this.titleCache.set(el, title);
-    el.title = title;
-  }
-
-  private setWidth(el: HTMLElement, width: string): void {
-    if (this.widthCache.get(el) === width) return;
-    this.widthCache.set(el, width);
-    el.style.width = width;
-  }
+  private buildingCard = el<HTMLDivElement>("building-card");
+  private confirmBar = el<HTMLDivElement>("confirm-bar");
+  private confirmOkBtn = el<HTMLButtonElement>("confirm-ok-btn");
+  private squadBar = el<HTMLDivElement>("squad-bar");
+  private btnTeleport = el<HTMLButtonElement>("btn-teleport");
+  private toastEl = el<HTMLDivElement>("toast");
+  private debugToggleBtn = el<HTMLButtonElement>("debug-toggle-btn");
+  private debugPanel = el<HTMLDivElement>("debug-panel");
+  private hudLeaderboard = el<HTMLOListElement>("hud-leaderboard");
 
   constructor(
     private state: ClientGameState,
-    private transport: Transport,
+    private transport: WsTransport,
   ) {}
+
+  private setDom(node: Element, kind: "html" | "text" | "title" | "width", val: string): void {
+    const prev = this.domCache.get(node);
+    const tagged = `${kind}:${val}`;
+    if (prev === tagged) return;
+    this.domCache.set(node, tagged);
+    if (kind === "html") node.innerHTML = val;
+    else if (kind === "text") node.textContent = val;
+    else if (kind === "title") (node as HTMLElement).title = val;
+    else (node as HTMLElement).style.width = val;
+  }
+
+  private changed(slot: string, key: string): boolean {
+    if (this.keys.get(slot) === key) return false;
+    this.keys.set(slot, key);
+    return true;
+  }
+
+  private selectedBuildingId(): number | null {
+    return this.state.interaction.kind === "building_card" ? this.state.interaction.buildingId : null;
+  }
 
   bindControls(controls: HudControlCallbacks): void {
     this.controls = controls;
 
+    const hudOverlay = el("hud-overlay");
+    // A real tap on HUD always emits pointerdown on HUD first; a ghost click synthesized
+    // after tapping the canvas skips pointerdown on HUD and arrives shortly after lastTouchTapMs.
+    hudOverlay.addEventListener(
+      "pointerdown",
+      () => {
+        this.state.lastTouchTapMs = -10_000;
+      },
+      true,
+    );
+    hudOverlay.addEventListener(
+      "click",
+      (e) => {
+        if (performance.now() - this.state.lastTouchTapMs < 400) {
+          e.stopPropagation();
+          e.preventDefault();
+        }
+      },
+      true,
+    );
+
     this.debugToggleBtn.addEventListener("click", () => {
-      const isHidden = this.debugPanel.classList.toggle("hidden");
-      this.debugToggleBtn.classList.toggle("active", !isHidden);
-      this.debugToggleBtn.setAttribute("aria-pressed", String(!isHidden));
+      const hidden = this.debugPanel.classList.toggle("hidden");
+      this.debugToggleBtn.classList.toggle("active", !hidden);
+      this.debugToggleBtn.setAttribute("aria-pressed", String(!hidden));
     });
 
-    this.hudHqBtn.addEventListener("click", () => {
-      const hqs = this.state.collectBuildingsByKind(0);
-      if (hqs.length === 0) return;
-      const hq = hqs[0];
-      if (this.state.canUpgradeHq()) {
-        this.transport.send(encodeUpgradeBuilding(hq.id));
-      } else {
-        controls.selectBuilding(hq.id);
-      }
+    el<HTMLButtonElement>("hud-hq-btn").addEventListener("click", () => {
+      const hq = this.state.getHqBuilding();
+      if (!hq || hq.hp <= 0) return;
+      if (this.state.canUpgradeHq()) this.transport.send(encodeUpgradeBuilding(hq.id));
+      else controls.selectBuilding(hq.id);
     });
 
-    this.hudIntegrityBtn?.addEventListener("click", () => {
-      controls.selectSquad(0);
-    });
+    el("hud-base-integrity").addEventListener("click", () => controls.selectSquad(0));
 
     for (const btn of document.querySelectorAll<HTMLButtonElement>(".build-btn")) {
-      btn.addEventListener("click", () => {
-        controls.toggleBuild(Number(btn.dataset.kind));
-      });
+      btn.addEventListener("click", () => controls.toggleBuild(Number(btn.dataset.kind)));
     }
 
-    this.btnActionUpgrade.addEventListener("click", () => controls.toggleActionMode("upgrade"));
-    this.btnActionRepair.addEventListener("click", () => controls.toggleActionMode("repair"));
-    this.btnActionSell.addEventListener("click", () => controls.toggleActionMode("sell"));
+    el("btn-action-upgrade").addEventListener("click", () => controls.toggleActionMode("upgrade"));
+    el("btn-action-repair").addEventListener("click", () => controls.toggleActionMode("repair"));
+    el("btn-action-sell").addEventListener("click", () => controls.toggleActionMode("sell"));
     this.btnTeleport.addEventListener("click", () => controls.toggleTeleportMode());
 
-    this.bcardUpgrade.addEventListener("click", () => {
-      if (this.state.selectedBuildingId !== null) {
-        this.transport.send(encodeUpgradeBuilding(this.state.selectedBuildingId));
-      }
+    el("bcard-upgrade").addEventListener("click", () => {
+      const bid = this.selectedBuildingId();
+      if (bid !== null) this.transport.send(encodeUpgradeBuilding(bid));
     });
-
-    this.bcardHqRegen.addEventListener("click", () => {
-      if (this.state.selectedBuildingId !== null) {
-        this.transport.send(encodeRepairBuilding(this.state.selectedBuildingId));
-      }
+    el("bcard-hq-regen").addEventListener("click", () => {
+      const bid = this.selectedBuildingId();
+      if (bid !== null) this.transport.send(encodeRepairBuilding(bid));
     });
-
-    this.bcardBarracksPause.addEventListener("click", () => {
-      if (this.state.selectedBuildingId === null) return;
-      const b = this.state.buildings.get(this.state.selectedBuildingId);
-      if (!b || b.kind !== 3) return;
-      this.transport.send(encodeConfigureBuilding(b.id, b.meta ^ 0x01));
+    el("bcard-barracks-pause").addEventListener("click", () => {
+      const bid = this.selectedBuildingId();
+      const b = bid !== null ? this.state.buildings.get(bid) : undefined;
+      if (b && b.kind === 3) this.transport.send(encodeConfigureBuilding(b.id, b.meta ^ 0x01));
     });
-
-    this.bcardUnitBtns.forEach((btn, idx) => {
-      btn.addEventListener("click", () => {
-        if (this.state.selectedBuildingId === null) return;
-        const b = this.state.buildings.get(this.state.selectedBuildingId);
-        if (!b || b.kind !== 3) return;
-        const newMeta = (b.meta & ~0x1c) | ((idx & 0x07) << 2);
-        this.transport.send(encodeConfigureBuilding(b.id, newMeta));
+    for (let idx = 0; idx < 3; idx++) {
+      el(`bcard-unit-${idx}`).addEventListener("click", () => {
+        const bid = this.selectedBuildingId();
+        const b = bid !== null ? this.state.buildings.get(bid) : undefined;
+        if (b && b.kind === 3) {
+          this.transport.send(encodeConfigureBuilding(b.id, (b.meta & ~0x1c) | ((idx & 0x07) << 2)));
+        }
       });
-    });
-
-    this.bcardSell.addEventListener("click", () => {
-      if (this.state.selectedBuildingId !== null) {
-        const bid = this.state.selectedBuildingId;
-        this.state.markBuildingPendingSold(bid);
-        this.transport.send(encodeSellBuilding(bid));
-        controls.selectBuilding(null);
-      }
-    });
-
-    this.bcardClose.addEventListener("click", () => {
+    }
+    el("bcard-sell").addEventListener("click", () => {
+      const bid = this.selectedBuildingId();
+      if (bid === null) return;
+      this.state.markBuildingPendingSold(bid);
+      this.transport.send(encodeSellBuilding(bid));
       controls.selectBuilding(null);
     });
+    el("bcard-close").addEventListener("click", () => controls.selectBuilding(null));
 
     this.confirmOkBtn.addEventListener("click", () => controls.confirmPendingAction());
-    this.confirmCancelBtn.addEventListener("click", () => {
-      controls.cancelTeleportMode();
-    });
+    el("confirm-cancel-btn").addEventListener("click", () => controls.cancelTeleportMode());
   }
 
   showToast(text: string, durationMs = 2300): void {
@@ -226,239 +173,215 @@ export class HudController {
 
   updateHqStatusUi(): void {
     const hqLevel = this.state.getHqLevel();
-    const lvlStr = String(hqLevel);
-    if (this.lastHqLevelText !== lvlStr) {
-      this.lastHqLevelText = lvlStr;
-      this.hudHqLevel.textContent = lvlStr;
+    if (this.changed("hqLvl", String(hqLevel))) {
+      el("hud-hq-level").textContent = String(hqLevel);
     }
     const ready = this.state.canUpgradeHq();
-    if (this.lastHqReady !== ready) {
-      this.lastHqReady = ready;
-      this.hudHqBtn.classList.toggle("hq-ready", ready);
+    if (this.changed("hqReady", ready ? "1" : "0")) {
+      el("hud-hq-btn").classList.toggle("hq-ready", ready);
     }
-  }
-
-  private getEffectiveBuildCost(kind: number): number {
-    const cfg = getBuildingConfigByKind(this.state.balance, kind);
-    if (!cfg) return 0;
-    return cfg.levels[0]?.cost ?? 0;
   }
 
   updateToolbarUi(): void {
     const hqLevel = this.state.getHqLevel();
-    const buildBtns = document.querySelectorAll<HTMLButtonElement>(".build-btn");
-    for (const btn of buildBtns) {
+    this.renderDock(hqLevel);
+    this.renderTeleportUi();
+    this.renderSquadBar();
+    this.renderBuildingCard(hqLevel);
+  }
+
+  private renderDock(hqLevel: number): void {
+    const activeBuild =
+      this.state.interaction.kind === "build" ? this.state.interaction.buildKind : null;
+    const activeAction =
+      this.state.interaction.kind === "action" ? this.state.interaction.action : null;
+
+    for (const btn of document.querySelectorAll<HTMLButtonElement>(".build-btn")) {
       const kind = Number(btn.dataset.kind);
-      const beaconLocked = kind === 5 && hqLevel < 3;
-      btn.disabled = beaconLocked;
-      btn.classList.toggle("active", !beaconLocked && this.state.buildKind === kind);
-      const c = this.getEffectiveBuildCost(kind);
+      const locked = kind === 5 && hqLevel < 3;
+      btn.disabled = locked;
+      btn.classList.toggle("active", !locked && activeBuild === kind);
+      const cfg = getBuildingConfigByKind(this.state.balance, kind);
+      const c = cfg?.levels[0]?.cost ?? 0;
       const tc = this.state.dynamicBuildTrophyCost(kind);
       const costEl = document.getElementById(`cost-${kind}`);
       if (costEl) {
-        if (beaconLocked) {
-          this.setHtml(costEl, "Ядро 3");
-        } else if (c > 0 && tc > 0) {
-          this.setHtml(costEl, `${resPairHtml(c, ENERGY_ICO_SVG)}${resPairHtml(tc, ESSENCE_ICO_SVG)}`);
-        } else if (tc > 0) {
-          this.setHtml(costEl, resPairHtml(tc, ESSENCE_ICO_SVG));
-        } else if (c > 0) {
-          this.setHtml(costEl, resPairHtml(c, ENERGY_ICO_SVG));
-        } else {
-          this.setHtml(costEl, "—");
-        }
+        const html = locked
+          ? "Ядро 3"
+          : c > 0 && tc > 0
+            ? `${resPairHtml(c, ENERGY_ICO_SVG)}${resPairHtml(tc, ESSENCE_ICO_SVG)}`
+            : tc > 0
+              ? resPairHtml(tc, ESSENCE_ICO_SVG)
+              : c > 0
+                ? resPairHtml(c, ENERGY_ICO_SVG)
+                : "—";
+        this.setDom(costEl, "html", html);
       }
       const hk = kind === 5 ? 4 : kind === 6 ? 5 : kind;
-      this.setTitle(
+      this.setDom(
         btn,
-        beaconLocked
+        "title",
+        locked
           ? "Узел [4] (нужно Ядро Ур. 3)"
           : tc > 0
-            ? `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии + ${tc} эссенции)`
-            : `${getBuildingConfigByKind(this.state.balance, kind)?.name ?? "Здание"} [${hk}] (${c} энергии)`,
+            ? `${cfg?.name ?? "Здание"} [${hk}] (${c} энергии + ${tc} эссенции)`
+            : `${cfg?.name ?? "Здание"} [${hk}] (${c} энергии)`,
       );
       btn.classList.toggle(
         "cant-afford",
-        !beaconLocked &&
-          ((c > 0 && this.state.energy < c) || (tc > 0 && this.state.trophies < tc)),
+        !locked && ((c > 0 && this.state.energy < c) || (tc > 0 && this.state.trophies < tc)),
       );
     }
 
-    this.btnActionUpgrade.classList.toggle("active", this.state.actionMode === "upgrade");
-    this.btnActionRepair.classList.toggle("active", this.state.actionMode === "repair");
-    this.btnActionSell.classList.toggle("active", this.state.actionMode === "sell");
+    el("btn-action-upgrade").classList.toggle("active", activeAction === "upgrade");
+    el("btn-action-repair").classList.toggle("active", activeAction === "repair");
+    el("btn-action-sell").classList.toggle("active", activeAction === "sell");
+  }
+
+  private renderTeleportUi(): void {
     const ownTp =
       this.state.playerId !== null
         ? this.state.teleports.find((t) => t.ownerId === this.state.playerId)
         : undefined;
     const cdSec = Math.max(0, Math.ceil(this.state.teleportCdSec));
-    const onCooldown = !ownTp && cdSec > 0;
-    this.btnTeleport.classList.toggle("active", this.state.teleportSelectMode || Boolean(ownTp));
-    this.btnTeleport.disabled = Boolean(ownTp) || onCooldown;
-    this.setText(
-      this.teleportLabel,
-      ownTp
-        ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%`
-        : onCooldown
-          ? `КД ${cdSec}с`
-          : "Гиперпрыжок",
+    const onCd = !ownTp && cdSec > 0;
+    this.btnTeleport.classList.toggle("active", this.state.interaction.kind === "teleport" || Boolean(ownTp));
+    this.btnTeleport.disabled = Boolean(ownTp) || onCd;
+    this.setDom(
+      el("teleport-label"),
+      "text",
+      ownTp ? `Заряд ${Math.round((ownTp.progressU8 / 255) * 100)}%` : onCd ? `КД ${cdSec}с` : "Гиперпрыжок",
     );
 
-    this.renderSquadBar();
-
-    if (this.state.pendingTeleport && this.state.teleportSelectMode) {
-      const cost = this.state.computeTeleportCost(
-        this.state.pendingTeleport.x,
-        this.state.pendingTeleport.y,
-      );
-      this.confirmOkBtn.disabled = this.state.energy < cost;
-      this.setHtml(this.confirmOkLabel, `Гиперпрыжок (${resPairHtml(cost, ENERGY_ICO_SVG)})`);
+    if (this.state.interaction.kind === "teleport" && this.state.interaction.pendingTarget) {
+      const tp = this.state.interaction.pendingTarget;
+      const check = this.state.validateTeleportTarget(tp.x, tp.y);
+      this.confirmOkBtn.disabled = !check.valid;
+      this.setDom(el("confirm-ok-label"), "html", `Гиперпрыжок (${resPairHtml(check.cost, ENERGY_ICO_SVG)})`);
       this.confirmBar.classList.remove("hidden");
     } else {
       this.confirmOkBtn.disabled = false;
       this.confirmBar.classList.add("hidden");
     }
+  }
 
-    if (this.state.selectedBuildingId !== null) {
-      const b = this.state.buildings.get(this.state.selectedBuildingId);
-      if (b) {
-        const cfg = getBuildingConfigByKind(this.state.balance, b.kind);
-        this.setText(this.bcardName, cfg?.name ?? "Здание");
-        this.setText(this.bcardLevel, `Ур. ${b.level}`);
+  private renderBuildingCard(hqLevel: number): void {
+    const bid = this.selectedBuildingId();
+    const b = bid !== null ? this.state.buildings.get(bid) : undefined;
+    if (!b) {
+      this.buildingCard.classList.add("hidden");
+      return;
+    }
 
-        const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
-        this.setWidth(this.bcardHpFill, `${(hpRatio * 100).toFixed(1)}%`);
-        this.bcardHpFill.classList.toggle("low", hpRatio < 0.4);
-        this.setText(this.bcardHpText, `${Math.ceil(b.hp)} / ${Math.ceil(b.maxHp)} HP`);
+    const cfg = getBuildingConfigByKind(this.state.balance, b.kind);
+    this.setDom(el("bcard-name"), "text", cfg?.name ?? "Здание");
+    this.setDom(el("bcard-level"), "text", `Ур. ${b.level}`);
 
-        const nextLvl = cfg?.levels[b.level];
-        const maxAllowedLvl = Math.min(3, hqLevel + 1);
-        const tierBlocked = b.kind !== 0 && b.level >= maxAllowedLvl;
-        const missingHp = Math.max(0, Math.ceil(b.maxHp - b.hp));
-        const isRepairing = b.repairDs > 0;
-        const showRepair = missingHp > 0 || isRepairing;
-        const showBarracks = b.kind === 3;
+    const hpRatio = Math.max(0, Math.min(1, b.hp / Math.max(1, b.maxHp)));
+    const hpFill = el("bcard-hp-fill");
+    this.setDom(hpFill, "width", `${(hpRatio * 100).toFixed(1)}%`);
+    hpFill.classList.toggle("low", hpRatio < 0.4);
+    this.setDom(el("bcard-hp-text"), "text", `${Math.ceil(b.hp)} / ${Math.ceil(b.maxHp)} HP`);
 
-        this.bcardHq.classList.toggle("hidden", !showRepair);
-        this.bcardBarracks.classList.toggle("hidden", !showBarracks);
-        this.bcardUpgrade.classList.remove("hidden");
+    const missingHp = Math.max(0, Math.ceil(b.maxHp - b.hp));
+    const isRepairing = b.repairDs > 0;
+    const showRepair = missingHp > 0 || isRepairing;
+    el("bcard-hq").classList.toggle("hidden", !showRepair);
+    if (showRepair) {
+      const regenBtn = el<HTMLButtonElement>("bcard-hq-regen");
+      if (isRepairing) {
+        regenBtn.classList.add("active");
+        regenBtn.disabled = true;
+        this.setDom(regenBtn, "html", `Ремонт... ${(b.repairDs * 0.1).toFixed(1)}с`);
+      } else {
+        const perHp = this.state.balance.world.repair_energy_per_hp ?? 0.35;
+        const fullDur = Math.max(0.6, this.state.balance.world.repair_full_duration_sec ?? 10.0);
+        const affordHp = Math.floor(Math.max(0, this.state.energy) / Math.max(0.01, perHp));
+        const healHp = Math.min(missingHp, affordHp > 0 ? affordHp : missingHp);
+        const durSec = Math.max(0.6, Math.min(fullDur, (healHp / Math.max(1, b.maxHp)) * fullDur));
+        regenBtn.classList.remove("active");
+        regenBtn.disabled = this.state.energy < perHp;
+        this.setDom(
+          regenBtn,
+          "html",
+          `<span class="btn-label">Ремонт (+${healHp} HP · ${resPairHtml(Math.ceil(healHp * perHp), ENERGY_ICO_SVG)} · ${durSec.toFixed(1)}с)</span>`,
+        );
+      }
+    }
 
-        if (showRepair) {
-          if (isRepairing) {
-            const remSec = b.repairDs * 0.1;
-            this.bcardHqRegen.classList.add("active");
-            this.bcardHqRegen.disabled = true;
-            this.setHtml(this.bcardHqRegen, `Ремонт... ${remSec.toFixed(1)}с`);
-          } else {
-            const perHp = this.state.balance.world.repair_energy_per_hp ?? 0.35;
-            const fullDur = Math.max(
-              0.6,
-              this.state.balance.world.repair_full_duration_sec ?? 10.0,
-            );
-            const affordableHp = Math.floor(
-              Math.max(0, this.state.energy) / Math.max(0.01, perHp),
-            );
-            const healHp = Math.min(missingHp, affordableHp > 0 ? affordableHp : missingHp);
-            const repairCost = Math.ceil(healHp * perHp);
-            const durSec = Math.max(
-              0.6,
-              Math.min(fullDur, (healHp / Math.max(1, b.maxHp)) * fullDur),
-            );
-            this.bcardHqRegen.classList.remove("active");
-            this.bcardHqRegen.disabled = this.state.energy < perHp;
-            this.setHtml(
-              this.bcardHqRegen,
-              `<span class="btn-label">Ремонт (+${healHp} HP · ${resPairHtml(repairCost, ENERGY_ICO_SVG)} · ${durSec.toFixed(1)}с)</span>`,
-            );
-          }
-        }
-
-        if (showBarracks) {
-          const isPaused = (b.meta & 0x01) !== 0;
-          const unitType = (b.meta >> 2) & 0x07;
-          this.bcardBarracksPause.textContent = isPaused ? "▶ Пуск" : "⏸ Пауза";
-          this.bcardBarracksPause.classList.toggle("paused", isPaused);
-
-          this.bcardUnitBtns.forEach((btn, idx) => {
-            const uCfg = getUnitConfigByKind(this.state.balance, idx);
-            if (uCfg) {
-              const sup = uCfg.supply_cost ?? (idx === 2 ? 3 : idx === 1 ? 2 : 1);
-              const uCost = Math.round(uCfg.cost ?? 0);
-              const costStr = uCost > 0 ? ` ${resPairHtml(uCost, ENERGY_ICO_SVG)}` : "";
-              this.setHtml(
-                btn,
-                `<span class="btn-label">${sup > 1 ? `${uCfg.name}${costStr} [${sup}]` : `${uCfg.name}${costStr}`}</span>`,
-              );
-            }
-            btn.classList.toggle("active", unitType === idx);
-            btn.disabled = (idx === 1 && b.level < 2) || (idx === 2 && b.level < 3);
-          });
-        }
-
-        if (!nextLvl) {
-          this.bcardUpgrade.disabled = true;
-          this.setHtml(this.bcardUpgradeLabel, "Макс. ур.");
-        } else if (tierBlocked) {
-          this.bcardUpgrade.disabled = true;
-          this.setHtml(this.bcardUpgradeLabel, `Нужно Ядро Ур.${b.level}`);
-        } else {
-          const tCost = nextLvl.trophy_cost ?? 0;
-          const eCost = nextLvl.cost ?? 0;
-          if (tCost > 0 && eCost <= 0) {
-            this.bcardUpgrade.disabled = this.state.trophies < tCost;
-            this.setHtml(
-              this.bcardUpgradeLabel,
-              `Улучшить (${resPairHtml(tCost, ESSENCE_ICO_SVG)})`,
-            );
-          } else if (tCost > 0) {
-            this.bcardUpgrade.disabled =
-              this.state.energy < eCost || this.state.trophies < tCost;
-            this.setHtml(
-              this.bcardUpgradeLabel,
-              `Улучшить (${resPairHtml(eCost, ENERGY_ICO_SVG)} ${resPairHtml(tCost, ESSENCE_ICO_SVG)})`,
-            );
-          } else {
-            this.bcardUpgrade.disabled = this.state.energy < eCost;
-            this.setHtml(
-              this.bcardUpgradeLabel,
-              `Улучшить (${resPairHtml(eCost, ENERGY_ICO_SVG)})`,
-            );
-          }
-        }
-
-        this.bcardSell.classList.toggle("hidden", b.kind === 0);
-        if (b.kind !== 0) {
-          const eRef = this.state.computeSellRefund(b);
-          const tRef = this.state.computeSellTrophyRefund(b);
-          this.setHtml(
-            this.bcardSellLabel,
-            tRef > 0
-              ? `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)} ${resPairHtml(`+${tRef}`, ESSENCE_ICO_SVG)})`
-              : `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)})`,
+    const showBarracks = b.kind === 3;
+    el("bcard-barracks").classList.toggle("hidden", !showBarracks);
+    if (showBarracks) {
+      const paused = (b.meta & 0x01) !== 0;
+      const unitType = (b.meta >> 2) & 0x07;
+      const pauseBtn = el<HTMLButtonElement>("bcard-barracks-pause");
+      pauseBtn.textContent = paused ? "▶ Пуск" : "⏸ Пауза";
+      pauseBtn.classList.toggle("paused", paused);
+      for (let idx = 0; idx < 3; idx++) {
+        const btn = el<HTMLButtonElement>(`bcard-unit-${idx}`);
+        const uCfg = getUnitConfigByKind(this.state.balance, idx);
+        if (uCfg) {
+          const sup = uCfg.supply_cost ?? (idx === 2 ? 3 : idx === 1 ? 2 : 1);
+          const uCost = Math.round(uCfg.cost ?? 0);
+          const costStr = uCost > 0 ? ` ${resPairHtml(uCost, ENERGY_ICO_SVG)}` : "";
+          this.setDom(
+            btn,
+            "html",
+            `<span class="btn-label">${sup > 1 ? `${uCfg.name}${costStr} [${sup}]` : `${uCfg.name}${costStr}`}</span>`,
           );
         }
-
-        this.buildingCard.classList.remove("hidden");
-      } else {
-        this.buildingCard.classList.add("hidden");
+        btn.classList.toggle("active", unitType === idx);
+        btn.disabled = (idx === 1 && b.level < 2) || (idx === 2 && b.level < 3);
       }
-    } else {
-      this.buildingCard.classList.add("hidden");
     }
+
+    const upgradeBtn = el<HTMLButtonElement>("bcard-upgrade");
+    const upgradeLbl = el("bcard-upgrade-label");
+    const nextLvl = cfg?.levels[b.level];
+    const tierBlocked = b.kind !== 0 && b.level >= Math.min(3, hqLevel + 1);
+    if (!nextLvl) {
+      upgradeBtn.disabled = true;
+      this.setDom(upgradeLbl, "html", "Макс. ур.");
+    } else if (tierBlocked) {
+      upgradeBtn.disabled = true;
+      this.setDom(upgradeLbl, "html", `Нужно Ядро Ур.${b.level}`);
+    } else {
+      const tCost = nextLvl.trophy_cost ?? 0;
+      const eCost = nextLvl.cost ?? 0;
+      upgradeBtn.disabled = this.state.energy < eCost || this.state.trophies < tCost;
+      const costHtml =
+        tCost > 0 && eCost <= 0
+          ? resPairHtml(tCost, ESSENCE_ICO_SVG)
+          : tCost > 0
+            ? `${resPairHtml(eCost, ENERGY_ICO_SVG)} ${resPairHtml(tCost, ESSENCE_ICO_SVG)}`
+            : resPairHtml(eCost, ENERGY_ICO_SVG);
+      this.setDom(upgradeLbl, "html", `Улучшить (${costHtml})`);
+    }
+
+    const sellBtn = el<HTMLButtonElement>("bcard-sell");
+    sellBtn.classList.toggle("hidden", b.kind === 0);
+    if (b.kind !== 0) {
+      const eRef = this.state.computeSellRefund(b);
+      const tRef = this.state.computeSellTrophyRefund(b);
+      this.setDom(
+        el("bcard-sell-label"),
+        "html",
+        tRef > 0
+          ? `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)} ${resPairHtml(`+${tRef}`, ESSENCE_ICO_SVG)})`
+          : `Продать (${resPairHtml(`+${eRef}`, ENERGY_ICO_SVG)})`,
+      );
+    }
+
+    this.buildingCard.classList.remove("hidden");
   }
 
   private ensureSquadButtons(): void {
     if (this.squadButtonsInit) return;
     this.squadButtonsInit = true;
-    const makeBtn = (
-      className: string,
-      text: string,
-      title: string,
-      onClick: () => void,
-    ): HTMLButtonElement => {
+    const mk = (cls: string, text: string, title: string, onClick: () => void): HTMLButtonElement => {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = className;
+      btn.className = cls;
       btn.textContent = text;
       btn.title = title;
       btn.addEventListener("pointerdown", (e) => e.stopPropagation());
@@ -470,57 +393,51 @@ export class HudController {
       this.squadBar.appendChild(btn);
       return btn;
     };
-
-    this.squadBaseBtn = makeBtn("squad-pill", "База", "Переключиться на Базу [~ / Q / Tab]", () =>
+    this.squadBaseBtn = mk("squad-pill", "База", "Переключиться на Базу [~ / Q / Tab]", () =>
       this.controls?.selectSquad(0),
     );
-    this.squadDronesBtn = makeBtn(
-      "squad-pill combat",
-      "Дроны · 0",
-      "Переключиться на Дронов [E / Tab]",
-      () => this.controls?.selectSquad(1),
+    this.squadDronesBtn = mk("squad-pill combat", "Дроны · 0", "Переключиться на Дронов [E / Tab]", () =>
+      this.controls?.selectSquad(1),
     );
-    this.squadRfBtn = makeBtn(
+    this.squadRfBtn = mk(
       "squad-pill combat",
       "↻ Подкреп",
       "Новые дроны из казарм автоматически летят в отряд",
       () => this.controls?.toggleReinforce(1),
     );
-    this.squadHomeBtn = makeBtn(
-      "squad-pill",
-      "⌂ Домой",
-      "Вернуть дронов на базу в режим патруля",
-      () => this.controls?.recallSquadHome(1),
+    this.squadHomeBtn = mk("squad-pill", "⌂ Домой", "Вернуть дронов на базу в режим патруля", () =>
+      this.controls?.recallSquadHome(1),
     );
   }
 
   renderSquadBar(): void {
-    if (this.state.playerId === null) {
-      if (this.lastSquadBarKey !== "none") {
-        this.lastSquadBarKey = "none";
-        this.squadBar.classList.add("hidden");
-      }
+    if (this.state.playerId === null || !this.state.hasDroneForces()) {
+      if (this.changed("squadBar", "none")) this.squadBar.classList.add("hidden");
       return;
     }
     this.ensureSquadButtons();
     let totalDrones = 0;
+    let hasCombatDrones = false;
     for (const u of this.state.units.values()) {
-      if (u.ownerId === this.state.playerId) totalDrones++;
+      if (u.ownerId !== this.state.playerId) continue;
+      totalDrones++;
+      if (u.squad === 1) hasCombatDrones = true;
     }
-    const isDrones = this.state.cameraAnchor === "drones";
+    const isDrones = this.state.focus === "drones";
     const rfOn = this.state.reinforceSquad > 0;
-    const key = `${isDrones ? 1 : 0}:${rfOn ? 1 : 0}:${totalDrones}`;
-    if (key === this.lastSquadBarKey) return;
-    this.lastSquadBarKey = key;
+    const canRecall = hasCombatDrones || this.state.droneOrder !== null;
+    if (!this.changed("squadBar", `${isDrones ? 1 : 0}:${rfOn ? 1 : 0}:${canRecall ? 1 : 0}:${totalDrones}`)) {
+      return;
+    }
 
     this.squadBar.classList.remove("hidden");
     this.squadBaseBtn.classList.toggle("active", !isDrones);
     this.squadDronesBtn.classList.toggle("active", isDrones);
-    this.setText(this.squadDronesBtn, `Дроны · ${totalDrones}`);
-    this.squadRfBtn.classList.toggle("hidden", !isDrones);
-    this.squadRfBtn.classList.toggle("active", isDrones && rfOn);
-    this.setText(this.squadRfBtn, rfOn ? "↻ Подкреп: ВКЛ" : "↻ Подкреп");
-    this.squadHomeBtn.classList.toggle("hidden", !isDrones);
+    this.setDom(this.squadDronesBtn, "text", `Дроны · ${totalDrones}`);
+    this.squadRfBtn.classList.remove("hidden");
+    this.squadRfBtn.classList.toggle("active", rfOn);
+    this.squadHomeBtn.classList.remove("hidden");
+    this.squadHomeBtn.disabled = !canRecall;
   }
 
   sync(): void {
@@ -530,47 +447,33 @@ export class HudController {
 
   updateMatchLeaderboard(entries: LeaderboardEntry[]): void {
     const top = entries.slice(0, 5);
-    let key = String(this.state.playerId ?? "");
-    for (let i = 0; i < top.length; i++) {
-      const e = top[i];
-      const name = this.state.playerNames.get(e.playerId) ?? `#${e.playerId}`;
-      key += `|${e.playerId}:${e.score}:${name}`;
-    }
-    if (this.lastLeaderboardKey === key) return;
-    this.lastLeaderboardKey = key;
+    const key = top
+      .map((e) => `${e.playerId}:${e.score}:${this.state.playerNames.get(e.playerId) ?? e.playerId}`)
+      .join("|");
+    if (!this.changed("lb", `${this.state.playerId ?? ""}|${key}`)) return;
 
     this.hudLeaderboard.innerHTML = "";
     top.forEach((entry, idx) => {
       const li = document.createElement("li");
-      li.className = "lb-item";
-      const isSelf = entry.playerId === this.state.playerId;
-      if (isSelf) li.classList.add("is-self");
-
+      li.className = entry.playerId === this.state.playerId ? "lb-item is-self" : "lb-item";
       const left = document.createElement("span");
       left.className = "lb-left";
-
       const rank = document.createElement("span");
       rank.className = "lb-rank";
       rank.textContent = String(idx + 1);
-
       const nameEl = document.createElement("span");
       nameEl.className = "lb-name";
       nameEl.textContent = this.state.playerNames.get(entry.playerId) ?? `#${entry.playerId}`;
-
       const scoreEl = document.createElement("span");
       scoreEl.className = "lb-score";
       scoreEl.textContent = String(entry.score);
-
-      left.appendChild(rank);
-      left.appendChild(nameEl);
-      li.appendChild(left);
-      li.appendChild(scoreEl);
+      left.append(rank, nameEl);
+      li.append(left, scoreEl);
       this.hudLeaderboard.appendChild(li);
     });
   }
 
   updateSnapshotStats(): void {
-    const eCap = this.state.getEnergyCap();
     let income = 0;
     let totalHp = 0;
     let totalMaxHp = 0;
@@ -580,48 +483,45 @@ export class HudController {
         totalMaxHp += Math.max(0, b.maxHp);
         if (b.hp <= 0) continue;
         totalHp += b.hp;
-        const cfg = getBuildingConfigByKind(this.state.balance, b.kind);
-        income += cfg?.levels[b.level - 1]?.income_per_sec ?? 0;
+        income += getBuildingConfigByKind(this.state.balance, b.kind)?.levels[b.level - 1]?.income_per_sec ?? 0;
       }
     }
-    this.setText(this.hudEnergy, `${Math.floor(this.state.energy)} / ${Math.floor(eCap)}`);
-    this.setText(this.hudEnergyRate, `+${Math.round(income)}/с`);
-    this.setText(this.hudTrophies, `${Math.floor(this.state.trophies)}`);
-    this.trophyChip?.classList.remove("at-cap");
+    this.setDom(el("hud-energy"), "text", `${Math.floor(this.state.energy)} / ${Math.floor(this.state.getEnergyCap())}`);
+    this.setDom(el("hud-energy-rate"), "text", `+${Math.round(income)}/с`);
+    this.setDom(el("hud-trophies"), "text", `${Math.floor(this.state.trophies)}`);
     this.updateHqStatusUi();
-    if (this.hudIntegrityBtn && this.hudIntegrityFill && this.hudIntegrityPct) {
-      const ratio = totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0;
-      const pct = Math.round(ratio * 100);
-      const underAttack = performance.now() - this.state.lastBaseDamagedAtMs < 3500;
-      const intKey = `${pct}:${underAttack ? 1 : 0}`;
-      if (this.lastIntegrityKey !== intKey) {
-        this.lastIntegrityKey = intKey;
-        this.setWidth(this.hudIntegrityFill, `${pct}%`);
-        this.setText(this.hudIntegrityPct, `${pct}%`);
-        this.hudIntegrityBtn.classList.toggle("under-attack", underAttack);
-        this.hudIntegrityBtn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
-        this.hudIntegrityBtn.classList.toggle("state-crit", !underAttack && pct < 35);
-      }
+
+    const pct = Math.round((totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0) * 100);
+    const underAttack = performance.now() - this.state.lastBaseDamagedAtMs < 3500;
+    if (this.changed("integrity", `${pct}:${underAttack ? 1 : 0}`)) {
+      const btn = el("hud-base-integrity");
+      this.setDom(el("hud-integrity-fill"), "width", `${pct}%`);
+      this.setDom(el("hud-integrity-pct"), "text", `${pct}%`);
+      btn.classList.toggle("under-attack", underAttack);
+      btn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
+      btn.classList.toggle("state-crit", !underAttack && pct < 35);
     }
-    this.setText(this.hudUnits, `${this.state.unitCount} / ${this.state.unitCap}`);
-    this.setText(this.hudTick, this.state.tick.toString());
-    this.setText(
-      this.hudEntities,
+
+    this.setDom(el("hud-units"), "text", `${this.state.unitCount} / ${this.state.unitCap}`);
+    this.setDom(el("hud-tick"), "text", this.state.tick.toString());
+    this.setDom(
+      el("hud-entities"),
+      "text",
       String(this.state.buildings.size + this.state.units.size + this.state.projectiles.size),
     );
     this.updateToolbarUi();
   }
 
   setFps(fps: number): void {
-    this.setText(this.hudFps, fps.toString());
+    this.setDom(el("hud-fps"), "text", fps.toString());
   }
 
   setTps(tps: number): void {
-    this.setText(this.hudTps, String(tps));
+    this.setDom(el("hud-tps"), "text", String(tps));
   }
 
   setPing(pingMs: number): void {
-    this.setText(this.hudPing, pingMs.toString());
+    this.setDom(el("hud-ping"), "text", pingMs.toString());
   }
 
   resetUiState(): void {
@@ -637,18 +537,14 @@ export class HudController {
     this.confirmBar.classList.add("hidden");
     this.squadBar.classList.add("hidden");
     this.btnTeleport.disabled = false;
-    this.lastSquadBarKey = "";
-    this.lastLeaderboardKey = "";
-    this.lastIntegrityKey = "";
-    this.lastHqLevelText = "";
-    this.lastHqReady = null;
-    this.setHtml(this.hudLeaderboard, "");
+    this.keys.clear();
+    this.setDom(this.hudLeaderboard, "html", "");
   }
 
   setGameOverStats(score: number, survivalSec: number, kills: number, buildingsDestroyed: number): void {
-    this.goScore.textContent = score.toString();
-    this.goTime.textContent = `${survivalSec} с`;
-    this.goKills.textContent = kills.toString();
-    this.goBuildings.textContent = buildingsDestroyed.toString();
+    el("go-score").textContent = score.toString();
+    el("go-time").textContent = `${survivalSec} с`;
+    el("go-kills").textContent = kills.toString();
+    el("go-buildings").textContent = buildingsDestroyed.toString();
   }
 }

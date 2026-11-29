@@ -52,26 +52,7 @@ impl World {
             let mut reinforce_sid = self.players.get(&pid).and_then(|p| p.reinforce_squad);
 
             if is_single_squad_player {
-                // Single combat squad (squad 1): never split into multiple squads; re-attach to patrol if near base.
-                if let Some(z) = self.zones.get(&pid) {
-                    if let Some(&ord) = orders.get(&1) {
-                        let near_r = z.radius + 120.0;
-                        let odx = ord.target_x - z.x;
-                        let ody = ord.target_y - z.y;
-                        if ord.focus_building_id == 0 && odx * odx + ody * ody <= near_r * near_r {
-                            orders.remove(&1);
-                            if let Some(indices) = squad_map.remove(&1) {
-                                for ui in indices {
-                                    self.units[ui].squad = 0;
-                                }
-                            }
-                            if let Some(pl) = self.players.get_mut(&pid) {
-                                pl.base_rally = None;
-                                pl.army_mode = crate::types::ArmyMode::Defend;
-                            }
-                        }
-                    }
-                }
+                // Single combat squad (squad 1): never split into multiple squads.
                 if let Some(pl) = self.players.get_mut(&pid) {
                     pl.squads = orders;
                     pl.next_squad_id = 1;

@@ -4,7 +4,7 @@ import {
   isLargeBuilding,
   type ClientGameState,
   type VisionCircle,
-} from "../state.ts";
+} from "../state/index.ts";
 import {
   drawBar,
   drawHexPolygon,
@@ -14,6 +14,29 @@ import {
   isPointInVision,
   type ZonePosition,
 } from "./primitives.ts";
+
+function drawArcProgress(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  arcR: number,
+  color: string,
+  ratio: number,
+): void {
+  ctx.save();
+  ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
+  ctx.lineWidth = 3.4;
+  ctx.beginPath();
+  ctx.arc(x, y, arcR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ratio);
+  ctx.stroke();
+  ctx.restore();
+}
 
 export function drawBuildings(
   ctx: CanvasRenderingContext2D,
@@ -124,24 +147,13 @@ export function drawBuildings(
 
       // Clear build-lock countdown ring on own ruins
       if (isOwn && ruinRatio > 0) {
-        const arcR = isLargeBuilding(b.kind) ? 21 : 12.5;
-        ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
-        ctx.lineWidth = 3.4;
-        ctx.beginPath();
-        ctx.arc(x, y, arcR, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.strokeStyle = "#ff9f43";
-        ctx.lineWidth = 2.6;
-        ctx.beginPath();
-        ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * ruinRatio);
-        ctx.stroke();
+        drawArcProgress(ctx, x, y, isLargeBuilding(b.kind) ? 21 : 12.5, "#ff9f43", ruinRatio);
       }
       ctx.restore();
       continue;
     }
 
-    if (b.id === state.selectedBuildingId) {
+    if (state.interaction.kind === "building_card" && b.id === state.interaction.buildingId) {
       const range = cfg?.levels[b.level - 1]?.range ?? 0;
       if (range > 0) {
         ctx.strokeStyle = "rgba(232, 197, 132, 0.30)";
@@ -369,20 +381,7 @@ export function drawBuildings(
       const totalSec = Math.max(b.repairDs, b.repairTotalDs, 1) * 0.1;
       const remSec = Math.max(0, b.repairDs * 0.1 - state.snapElapsedSec);
       const prog = Math.max(0, Math.min(1, 1 - remSec / totalSec));
-      const arcR = isLargeBuilding(b.kind) ? 21 : 12.5;
-      ctx.save();
-      ctx.strokeStyle = "rgba(14, 16, 20, 0.65)";
-      ctx.lineWidth = 3.4;
-      ctx.beginPath();
-      ctx.arc(x, y, arcR, 0, Math.PI * 2);
-      ctx.stroke();
-
-      ctx.strokeStyle = "#81c995";
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.arc(x, y, arcR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * prog);
-      ctx.stroke();
-      ctx.restore();
+      drawArcProgress(ctx, x, y, isLargeBuilding(b.kind) ? 21 : 12.5, "#81c995", prog);
     }
   }
 }
@@ -453,19 +452,15 @@ export function drawUnits(
 
   for (const u of state.units.values()) {
     if (u.ownerId === 0) continue;
-    const prev = state.prevUnits.get(u.id);
     const pos = state.getUnitRenderPos(u.id, alpha, renderPosScratch);
     const x = pos ? pos.x : u.x;
     const y = pos ? pos.y : u.y;
     const isOwn = u.ownerId === state.playerId;
     const isHive = state.isHivePlayer(u.ownerId);
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
-    if (prev) {
-      const dx = u.x - prev.x;
-      const dy = u.y - prev.y;
-      if (dx * dx + dy * dy > 0.15) {
-        unitAngles.set(u.id, Math.atan2(dy, dx));
-      }
+    const step = state.unitMotion.prevStep(u.id);
+    if (step && step.dx * step.dx + step.dy * step.dy > 0.15) {
+      unitAngles.set(u.id, Math.atan2(step.dy, step.dx));
     }
     const angle = unitAngles.get(u.id) ?? -Math.PI / 2;
 
@@ -639,9 +634,13 @@ export function drawHpBars(
   }
 }
 
-export function drawEffects(ctx: CanvasRenderingContext2D, state: ClientGameState): void {
-  for (const e of state.effects) {
-    if (e.overFog) continue;
+function drawEffectPass(
+  ctx: CanvasRenderingContext2D,
+  effects: ClientGameState["effects"],
+  overFogOnly: boolean,
+): void {
+  for (const e of effects) {
+    if (Boolean(e.overFog) !== overFogOnly) continue;
     ctx.save();
     ctx.globalAlpha = Math.max(0, e.alpha);
     if (e.fill) {
@@ -657,6 +656,10 @@ export function drawEffects(ctx: CanvasRenderingContext2D, state: ClientGameStat
     ctx.stroke();
     ctx.restore();
   }
+}
+
+export function drawEffects(ctx: CanvasRenderingContext2D, state: ClientGameState): void {
+  drawEffectPass(ctx, state.effects, false);
 }
 
 export function drawAttractorsOverFog(
@@ -678,23 +681,7 @@ export function drawAttractorsOverFog(
   ctx.translate(-camX, -camY);
 
   if (hasOverFogEffects) {
-    for (const e of state.effects) {
-      if (!e.overFog) continue;
-      ctx.save();
-      ctx.globalAlpha = Math.max(0, e.alpha);
-      if (e.fill) {
-        ctx.fillStyle = e.fill;
-        ctx.beginPath();
-        ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.strokeStyle = e.color;
-      ctx.lineWidth = e.lineWidth ?? 2.5;
-      ctx.beginPath();
-      ctx.arc(e.x, e.y, e.radius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
+    drawEffectPass(ctx, state.effects, true);
   }
 
   const pulse = (now % 2200) / 2200;

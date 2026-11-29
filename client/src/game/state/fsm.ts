@@ -1,3 +1,5 @@
+import type { Point2D } from "../hex.ts";
+
 export type AppScreenState =
   | { kind: "lobby"; reason: "initial" | "gameover" | "disconnected"; conn: "idle" | "connecting" }
   | { kind: "playing" }
@@ -5,32 +7,26 @@ export type AppScreenState =
 
 export type CommandTarget = "drones" | "base";
 
+export interface DroneOrder {
+  x: number;
+  y: number;
+  focusBuildingId?: number;
+}
+
 export type InteractionMode =
-  | { kind: "command"; touchTarget: CommandTarget }
-  | { kind: "build"; buildKind: number; prevTouchTarget: CommandTarget }
-  | { kind: "action"; action: "upgrade" | "repair" | "sell"; prevTouchTarget: CommandTarget }
-  | {
-      kind: "teleport";
-      pendingTarget: { x: number; y: number } | null;
-      prevTouchTarget: CommandTarget;
-    }
-  | { kind: "building_card"; buildingId: number; prevTouchTarget: CommandTarget };
+  | { kind: "command" }
+  | { kind: "build"; buildKind: number }
+  | { kind: "action"; action: "upgrade" | "repair" | "sell" }
+  | { kind: "teleport"; pendingTarget: { x: number; y: number } | null }
+  | { kind: "building_card"; buildingId: number };
 
 export type GestureState =
   | { kind: "idle" }
   | {
-      kind: "mouse_pan";
-      button: 0 | 1;
-      startX: number;
-      startY: number;
-      lastX: number;
-      lastY: number;
-      moved: boolean;
-    }
-  | { kind: "mouse_paint"; mode: "build" | "action"; lastSlotKey: string; lastBuildingId: number }
-  | {
-      kind: "touch_pan";
+      kind: "pan";
       pointerId: number;
+      button: number;
+      isTouch: boolean;
       startX: number;
       startY: number;
       lastX: number;
@@ -38,9 +34,9 @@ export type GestureState =
       moved: boolean;
     }
   | {
-      kind: "touch_paint";
+      kind: "paint";
       pointerId: number;
-      mode: "build" | "action";
+      isTouch: boolean;
       startX: number;
       startY: number;
       moved: boolean;
@@ -48,14 +44,13 @@ export type GestureState =
       lastBuildingId: number;
     }
   | {
-      kind: "touch_pinch";
+      kind: "pinch";
       ids: [number, number];
       prevDist: number;
       prevMidX: number;
       prevMidY: number;
     }
-  | { kind: "touch_locked" }
-  | { kind: "minimap_scrub"; pointerId: number | null };
+  | { kind: "locked" };
 
 export type CameraMode =
   | { kind: "follow_hq" }
@@ -63,3 +58,49 @@ export type CameraMode =
   | { kind: "fly_to"; targetX: number; targetY: number; next: "follow_hq" | "follow_drones" | "free_pan" }
   | { kind: "free_pan" }
   | { kind: "follow_transfer" };
+
+export interface VisualEffect {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  color: string;
+  alpha: number;
+  lineWidth?: number;
+  fill?: string;
+  speed?: number;
+  decay?: number;
+  overFog?: boolean;
+}
+
+export interface VisionCircle {
+  x: number;
+  y: number;
+  r: number;
+}
+
+export interface MinimapFlash {
+  x: number;
+  y: number;
+  startMs: number;
+  untilMs: number;
+}
+
+export interface BuildPreview {
+  isLarge: boolean;
+  centerRel: Point2D;
+  rhombusVerts: [Point2D, Point2D, Point2D, Point2D] | null;
+  insideTerritory: boolean;
+  overlapsExisting: boolean;
+  footprintValid: boolean;
+  withinLimit: boolean;
+  affordable: boolean;
+  valid: boolean;
+}
+
+export interface TeleportValidation {
+  valid: boolean;
+  cost: number;
+  inVision: boolean;
+  reason?: "vision" | "min_ring" | "bounds" | "energy" | "clearance";
+}

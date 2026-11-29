@@ -26,6 +26,14 @@ impl World {
         // narrow vertex joints between adjacent outer buildings to snipe inner connecting modules.
         let los_pad = if is_ranged { 4.0 } else { my_r * 0.5 + 3.0 };
         let owner_is_hive = ctx.players.get(&u.owner_id).is_some_and(|p| p.is_hive);
+        let patrol_zone = if u.owner_id != 0 && !owner_is_hive && u.squad == 0 && raw_order.is_none()
+        {
+            ctx.base_patrol_circles
+                .get(&u.owner_id)
+                .map(|&(bcx, bcy, br)| (bcx, bcy, br + 45.0))
+        } else {
+            None
+        };
 
         // Hives target enemy Generators (kind == 1) ONLY for the specific locked_owner of their active order
         // (once all generators are destroyed and the order is cleared, Hives completely forget about the player
@@ -175,11 +183,26 @@ impl World {
         // until the target dies, raises a shield, or the player issues a new command (which clears u.target_id = 0).
         let chase_r = (ctx.aggro_r * 1.85).max(380.0);
         if u.target_id != 0 {
+            if patrol_zone.is_some_and(|(bcx, bcy, pr)| {
+                let d2 = (u.x - bcx) * (u.x - bcx) + (u.y - bcy) * (u.y - bcy);
+                let lim = pr + 15.0;
+                u.target_is_building || d2 > lim * lim
+            }) {
+                u.target_id = 0;
+            }
+        }
+        if u.target_id != 0 {
             if !u.target_is_building {
                 if let Some(&(other_id, other_owner, ox, oy, other_hp, _, _other_r)) =
                     ctx.unit_snapshot.get(u.target_idx)
                 {
-                    if other_id == u.target_id
+                    let within_patrol = patrol_zone.is_none_or(|(bcx, bcy, pr)| {
+                        let px = ox - bcx;
+                        let py = oy - bcy;
+                        px * px + py * py <= pr * pr
+                    });
+                    if within_patrol
+                        && other_id == u.target_id
                         && other_hp > 0
                         && other_owner != u.owner_id
                         && (other_owner == 0 || !ctx.is_protected_for(u.owner_id, other_owner))
@@ -287,6 +310,7 @@ impl World {
             ctx,
             raw_order,
             squad_order,
+            patrol_zone,
             strict_manual,
             at_manual_target,
             hold_course,
@@ -317,6 +341,7 @@ impl World {
         ctx: &UnitStepCtx<'_>,
         _raw_order: Option<SquadOrder>,
         squad_order: Option<SquadOrder>,
+        patrol_zone: Option<(f32, f32, f32)>,
         strict_manual: bool,
         at_manual_target: bool,
         mut hold_course: bool,
@@ -383,8 +408,11 @@ impl World {
                 hold_course = false;
             }
         } else {
-            let titan_building_prio =
-                u.kind == 2 && u.owner_id != 0 && !strict_manual && !hold_course;
+            let titan_building_prio = patrol_zone.is_none()
+                && u.kind == 2
+                && u.owner_id != 0
+                && !strict_manual
+                && !hold_course;
 
             // 1. Titan siege role: prioritize enemy buildings (Turrets -> HQ -> others)
             if titan_building_prio {
@@ -444,6 +472,8 @@ impl World {
                 } else {
                     45.0
                 }
+            } else if patrol_zone.is_some() {
+                ctx.aggro_r
             } else if u.kind == 0 {
                 ctx.aggro_r.min(85.0)
             } else {
@@ -475,6 +505,13 @@ impl World {
                                 }
                             }
                         }
+                        if let Some((bcx, bcy, pr)) = patrol_zone {
+                            let px = ox - bcx;
+                            let py = oy - bcy;
+                            if px * px + py * py > pr * pr {
+                                return;
+                            }
+                        }
                         if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
                             return;
                         }
@@ -489,7 +526,8 @@ impl World {
                 }
             }
 
-            if !titan_building_prio
+            if patrol_zone.is_none()
+                && !titan_building_prio
                 && u.owner_id != 0
                 && target_unit.is_none()
                 && (strict_manual || !hold_course)

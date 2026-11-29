@@ -48,26 +48,25 @@ impl World {
                 .players
                 .get(&player_id)
                 .is_some_and(|p| !p.is_hive);
-            let (near_base, outside_zone, in_base_vision, zone_ring) = self
+            let (outside_zone, in_base_vision, zone_ring) = self
                 .zones
                 .get(&player_id)
                 .map(|z| {
                     let d = (target_x - z.x).hypot(target_y - z.y);
                     (
-                        d <= z.radius + 120.0,
                         d > z.radius,
                         d <= z.radius + self.config.world.base_vision_extra,
                         self.ring_for_radius(z.x.hypot(z.y)),
                     )
                 })
-                .unwrap_or((false, false, false, 1));
+                .unwrap_or((false, false, 1));
             let mut changed = false;
             let mut is_bot = false;
             let mut assigned_squad: Option<u8> = None;
 
             if is_single_squad_player {
-                // Single-squad player control: either patrol around base (squad 0) or single combat squad (squad 1).
-                if m == ArmyMode::Defend || near_base {
+                // Single-squad player control: Defend recalls via button; Rally orders combat squad anywhere.
+                if m == ArmyMode::Defend {
                     if let Some(player) = self.players.get_mut(&player_id) {
                         is_bot = player.is_bot;
                         if !player.squads.is_empty() || player.base_rally.is_some() || player.army_mode != ArmyMode::Defend {
@@ -367,25 +366,6 @@ impl World {
             .get(&player_id)
             .is_some_and(|p| !p.is_hive);
         if is_single_squad_player {
-            let near_base = resolved_focus == 0
-                && self
-                    .zones
-                    .get(&player_id)
-                    .is_some_and(|z| (target_x - z.x).hypot(target_y - z.y) <= z.radius + 120.0);
-            if near_base {
-                if let Some(player) = self.players.get_mut(&player_id) {
-                    player.squads.clear();
-                    player.base_rally = None;
-                    player.army_mode = ArmyMode::Defend;
-                }
-                for u in &mut self.units {
-                    if u.owner_id == player_id && u.hp > 0 && u.squad != 0 {
-                        u.squad = 0;
-                        u.target_id = 0;
-                    }
-                }
-                return None;
-            }
             let has_squad_1 = self
                 .units
                 .iter()

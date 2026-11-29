@@ -2,7 +2,6 @@ import { getBuildingConfigByKind, getBuildingRadius, getNodeHexRadius } from "..
 import {
   HEX_EDGE_DIRS,
   beaconExtRadius,
-  beaconExtensionCenter,
   findLocalRhombusVerts,
   getHexSize,
   hexKey,
@@ -12,7 +11,7 @@ import {
   relToHexRound,
   type ClientGameState,
   type VisionCircle,
-} from "../state.ts";
+} from "../state/index.ts";
 import {
   drawHexPolygon,
   drawRhombusPoly,
@@ -76,7 +75,7 @@ export function drawOverlays(
     };
 
     // 1. Always show Drone target ONLY when drones genuinely have an active target and are flying/attacking it
-    const droneOrder = state.squadOrders.get(1);
+    const droneOrder = state.droneOrder;
     if (droneOrder) {
       let sx = 0;
       let sy = 0;
@@ -172,7 +171,7 @@ export function drawOverlays(
     }
   }
 
-  if (state.teleportSelectMode && state.playerId !== null) {
+  if (state.interaction.kind === "teleport" && state.playerId !== null) {
     ctx.save();
     ctx.strokeStyle = "rgba(186, 165, 224, 0.36)";
     ctx.lineWidth = 1.5;
@@ -316,46 +315,17 @@ export function drawOverlays(
   }
 
   const tpTarget =
-    state.pendingTeleport ??
-    (state.hasPointerHover ? { x: state.hoverWorldX, y: state.hoverWorldY } : null);
-  if (state.teleportSelectMode && tpTarget && state.playerId !== null) {
+    state.interaction.kind === "teleport"
+      ? (state.interaction.pendingTarget ??
+        (state.hasPointerHover ? { x: state.hoverWorldX, y: state.hoverWorldY } : null))
+      : null;
+  if (state.interaction.kind === "teleport" && tpTarget && state.playerId !== null) {
     const zone = zonePositions.get(state.playerId);
     if (zone) {
       const tx = tpTarget.x;
       const ty = tpTarget.y;
-      const r = Math.hypot(tx, ty);
-      const cost = state.computeTeleportCost(tx, ty);
-      const minR = state.minRadiusForHq(state.getHqLevel(), zone.radius);
-      const maxMapR = Math.max(0, state.mapRadius - zone.radius);
-      const inVision = isPointInVision(tx, ty, visionCircles);
-      let valid = inVision && r >= minR && r <= maxMapR && state.energy >= cost;
-      if (valid) {
-        const zoneClearance = state.balance.world.teleport_zone_clearance;
-        for (const [pid, other] of zonePositions) {
-          if (pid === state.playerId) continue;
-          if (Math.hypot(tx - other.x, ty - other.y) < zone.radius + other.radius + zoneClearance) {
-            valid = false;
-            break;
-          }
-        }
-      }
-      if (valid) {
-        const nodeClearance = state.balance.world.teleport_node_clearance ?? 50;
-        for (const b of state.buildings.values()) {
-          if (b.ownerId === state.playerId || b.kind !== 5 || b.hp <= 0) continue;
-          const other = zonePositions.get(b.ownerId);
-          if (!other) continue;
-          const beaconSubR = beaconExtRadius(b.level, state.balance);
-          const ext = beaconExtensionCenter(b.relX, b.relY, beaconSubR);
-          if (
-            Math.hypot(tx - (other.x + ext.x), ty - (other.y + ext.y)) <
-            zone.radius + beaconSubR + nodeClearance
-          ) {
-            valid = false;
-            break;
-          }
-        }
-      }
+      const validation = state.validateTeleportTarget(tx, ty, zonePositions);
+      const { valid, cost, inVision } = validation;
 
       ctx.fillStyle = valid ? "rgba(186, 165, 224, 0.18)" : "rgba(242, 139, 130, 0.18)";
       ctx.strokeStyle = valid ? "#baa5e0" : "#f28b82";
@@ -375,21 +345,21 @@ export function drawOverlays(
     return;
   }
 
-  if (state.actionMode !== null && state.playerId !== null) {
+  if (state.interaction.kind === "action" && state.playerId !== null) {
     // Action-mode building highlight is rendered on the top-most layer in drawBuildingHighlights
     return;
   }
 
-  if (state.buildKind !== null && state.playerId !== null) {
+  if (state.interaction.kind === "build" && state.playerId !== null) {
     const zone = zonePositions.get(state.playerId);
-    const cfg = getBuildingConfigByKind(state.balance, state.buildKind);
+    const cfg = getBuildingConfigByKind(state.balance, state.interaction.buildKind);
     if (!zone || !cfg) return;
 
     if (!state.hasPointerHover) return;
     const rawRelX = state.hoverWorldX - zone.x;
     const rawRelY = state.hoverWorldY - zone.y;
     const preview = state.resolveBuildPreview(
-      state.buildKind,
+      state.interaction.buildKind,
       rawRelX,
       rawRelY,
       false,
@@ -402,7 +372,7 @@ export function drawOverlays(
     const previewStroke = preview.valid ? "#81c995" : "#f28b82";
 
     // If placing a Beacon, draw contour of newly opened large hexes first
-    if (state.buildKind === 5) {
+    if (state.interaction.buildKind === 5) {
       drawBeaconNewHexContour(ctx, state, zone, preview.centerRel, preview.valid);
     }
 
@@ -586,14 +556,14 @@ export function drawBuildingHighlights(
     }
   };
 
-  if (state.selectedBuildingId !== null) {
-    const sel = state.buildings.get(state.selectedBuildingId);
+  if (state.interaction.kind === "building_card") {
+    const sel = state.buildings.get(state.interaction.buildingId);
     if (sel && sel.ownerId === state.playerId && sel.hp > 0) {
       drawShapeOutline(sel, "#e8c584", "rgba(232, 197, 132, 0.10)", 2.6);
     }
   }
 
-  if (state.actionMode !== null && state.hasPointerHover) {
+  if (state.interaction.kind === "action" && state.hasPointerHover) {
     const hoveredId = state.hitTestOwnBuilding(
       ownZone,
       state.hoverWorldX,
@@ -605,12 +575,12 @@ export function drawBuildingHighlights(
       if (hovered && hovered.hp > 0) {
         let strokeColor: string | null = null;
         let fillColor: string | undefined;
-        if (state.actionMode === "sell") {
+        if (state.interaction.action === "sell") {
           if (hovered.kind !== 0) {
             strokeColor = "#ff7a92";
             fillColor = "rgba(255, 122, 146, 0.16)";
           }
-        } else if (state.actionMode === "repair") {
+        } else if (state.interaction.action === "repair") {
           if (hovered.hp < hovered.maxHp && hovered.repairDs === 0) {
             const perHp = state.balance.world.repair_energy_per_hp ?? 0.35;
             if (state.energy >= perHp) {

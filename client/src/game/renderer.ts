@@ -8,7 +8,7 @@ import {
   drawProjectiles,
   drawUnits,
 } from "./render/entities.ts";
-import { drawMinimap, hitTestMinimap } from "./render/minimap.ts";
+import { drawMinimap } from "./render/minimap.ts";
 import { drawBuildingHighlights, drawOverlays } from "./render/overlays.ts";
 import type { ZonePosition } from "./render/primitives.ts";
 import {
@@ -19,7 +19,7 @@ import {
   drawVisionFog,
   drawZones,
 } from "./render/worldLayers.ts";
-import type { ClientGameState } from "./state.ts";
+import type { ClientGameState } from "./state/index.ts";
 
 export class CanvasRenderer {
   private ctx: CanvasRenderingContext2D;
@@ -31,30 +31,6 @@ export class CanvasRenderer {
   private unitAngles = new Map<number, number>();
   private zonePositionsBuf = new Map<number, ZonePosition>();
   private zonePosScratch = { x: 0, y: 0 };
-
-  get camX(): number {
-    return this.camera.camX;
-  }
-
-  set camX(v: number) {
-    this.camera.camX = v;
-  }
-
-  get camY(): number {
-    return this.camera.camY;
-  }
-
-  set camY(v: number) {
-    this.camera.camY = v;
-  }
-
-  get zoom(): number {
-    return this.camera.zoom;
-  }
-
-  set zoom(v: number) {
-    this.camera.zoom = v;
-  }
 
   constructor(private canvas: HTMLCanvasElement) {
     const ctx = canvas.getContext("2d", { alpha: false });
@@ -96,10 +72,6 @@ export class CanvasRenderer {
 
   screenToWorld(sx: number, sy: number): { x: number; y: number } {
     return this.camera.screenToWorld(sx, sy, this.width, this.height);
-  }
-
-  hitTestMinimap(sx: number, sy: number, mapRadius: number): { x: number; y: number } | null {
-    return hitTestMinimap(sx, sy, this.width, this.height, mapRadius);
   }
 
   getZonePosition(playerId: number): ZonePosition | undefined {

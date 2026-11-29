@@ -102,6 +102,9 @@ export class AccountController {
         void this.loadGlobalLeaderboard();
       });
     }
+    window.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") this.closeAllModals();
+    });
   }
 
   restoreSession(): void {

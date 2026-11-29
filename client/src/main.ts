@@ -1,8 +1,8 @@
 import { loadBalanceConfig } from "./game/balance.ts";
-import { InputController } from "./game/input.ts";
+import { InputController } from "./game/input/controller.ts";
 import { decodeServerMessage, encodeJoin, encodePing } from "./game/protocol.ts";
 import { CanvasRenderer } from "./game/renderer.ts";
-import { type AppScreenState, ClientGameState } from "./game/state.ts";
+import { type AppScreenState, ClientGameState } from "./game/state/index.ts";
 import { WsTransport } from "./transport/wsTransport.ts";
 import { AccountController } from "./ui/account.ts";
 import { HudController } from "./ui/hud.ts";

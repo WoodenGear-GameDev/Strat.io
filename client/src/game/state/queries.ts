@@ -3,10 +3,10 @@ import {
   getEngineTrophyCost,
   getNodeTrophyCost,
 } from "../balance.ts";
-import { beaconExtRadius, type Point2D } from "../hex.ts";
+import { beaconExtRadius, beaconExtensionCenter, type Point2D } from "../hex.ts";
 import type { SnapshotBuilding } from "../protocol.ts";
 import type { ClientGameState } from "./index.ts";
-import type { VisionCircle } from "./types.ts";
+import type { TeleportValidation, VisionCircle } from "./fsm.ts";
 
 export function getHqBuildingOf(state: ClientGameState): SnapshotBuilding | undefined {
   if (state.playerId === null) return undefined;
@@ -108,192 +108,27 @@ export function minRadiusForHqOf(
   return Math.min(maxMapR, ring2R + zoneRadius + ringMargin);
 }
 
-export function getSquadSummariesOf(
-  state: ClientGameState,
-): Array<{ squad: number; count: number }> {
-  if (state.playerId === null) return [];
-  const counts = new Map<number, number>();
-  for (const u of state.units.values()) {
-    if (u.ownerId !== state.playerId) continue;
-    counts.set(u.squad, (counts.get(u.squad) ?? 0) + 1);
+const focusPosScratch: Point2D = { x: 0, y: 0 };
+
+function resolveDroneOrderPoint(state: ClientGameState, alpha: number): Point2D | null {
+  const order = state.droneOrder;
+  if (!order) return null;
+  if (order.focusBuildingId !== undefined) {
+    const fb = state.buildings.get(order.focusBuildingId);
+    if (fb && fb.hp > 0) {
+      const fz =
+        state.getZoneRenderPos(fb.ownerId, alpha, focusPosScratch) ?? state.zones.get(fb.ownerId);
+      if (fz) return { x: fz.x + fb.relX, y: fz.y + fb.relY };
+    }
+    const fa = state.attractors.find((a) => a.id === order.focusBuildingId && a.hp > 0);
+    if (fa) return { x: fa.x, y: fa.y };
   }
-  const list: Array<{ squad: number; count: number }> = [
-    { squad: 0, count: counts.get(0) ?? 0 },
-  ];
-  const combatIds = Array.from(counts.keys())
-    .filter((s) => s > 0)
-    .sort((a, b) => a - b);
-  for (const sid of combatIds) {
-    list.push({ squad: sid, count: counts.get(sid) ?? 0 });
-  }
-  return list;
+  return { x: order.x, y: order.y };
 }
 
-const dronePtsPool: Point2D[] = [];
-const dronePtsBuf: Point2D[] = [];
-const focusZonePosScratch: Point2D = { x: 0, y: 0 };
-const unitVisionPosScratch: Point2D = { x: 0, y: 0 };
-
-function pushDronePt(x: number, y: number): void {
-  const idx = dronePtsBuf.length;
-  let pt = dronePtsPool[idx];
-  if (!pt) {
-    pt = { x, y };
-    dronePtsPool.push(pt);
-  } else {
-    pt.x = x;
-    pt.y = y;
-  }
-  dronePtsBuf.push(pt);
-}
-
-export function getDroneFocusTargetOf(
-  state: ClientGameState,
-  alpha: number,
-  commit = true,
-): Point2D | null {
+export function getDroneFocusTargetOf(state: ClientGameState, alpha: number): Point2D | null {
   if (state.playerId === null) return null;
-
-  // When drones have an active target, lock the camera directly on the target (live building or waypoint)
-  // instead of pulling back to the trailing squad centroid when front drones die.
-  const activeOrder = state.squadOrders.get(1);
-  if (activeOrder) {
-    if (activeOrder.focusBuildingId !== undefined) {
-      const fb = state.buildings.get(activeOrder.focusBuildingId);
-      if (fb && fb.hp > 0) {
-        const fz = state.getZoneRenderPos(fb.ownerId, alpha, focusZonePosScratch) ?? state.zones.get(fb.ownerId);
-        if (fz) {
-          return { x: fz.x + fb.relX, y: fz.y + fb.relY };
-        }
-      }
-      const fa = state.attractors.find((a) => a.id === activeOrder.focusBuildingId && a.hp > 0);
-      if (fa) {
-        return { x: fa.x, y: fa.y };
-      }
-    }
-    return { x: activeOrder.x, y: activeOrder.y };
-  }
-
-  // Single-squad mode: track combat squad (squad === 1) if any exist, otherwise track patrolling drones (squad === 0)
-  let targetSquad = 1;
-  let hasCombat = false;
-  for (const u of state.units.values()) {
-    if (u.ownerId === state.playerId && u.squad > 0) {
-      hasCombat = true;
-      targetSquad = u.squad;
-      break;
-    }
-  }
-  if (!hasCombat) {
-    targetSquad = 0;
-  }
-
-  const pts = dronePtsBuf;
-  pts.length = 0;
-  for (const u of state.units.values()) {
-    if (u.ownerId !== state.playerId || u.squad !== targetSquad) continue;
-    const pos = state.getUnitRenderPos(u.id, alpha, unitVisionPosScratch);
-    pushDronePt(pos ? pos.x : u.x, pos ? pos.y : u.y);
-  }
-
-  // If frozen at leader's death spot, hold until a drone of this squad catches up
-  if (state.droneFreezeHold && state.droneFreezeHold.squad === targetSquad) {
-    let caughtUp = false;
-    for (const p of pts) {
-      if (Math.hypot(p.x - state.droneFreezeHold.x, p.y - state.droneFreezeHold.y) <= 180) {
-        caughtUp = true;
-        break;
-      }
-    }
-    if (!caughtUp) {
-      return { x: state.droneFreezeHold.x, y: state.droneFreezeHold.y };
-    }
-    if (commit) {
-      state.droneFreezeHold = null;
-    }
-  }
-
-  const sameCentroid =
-    state.lastSquadCentroidSquad === targetSquad ? state.lastSquadCentroid : null;
-
-  if (pts.length > 0) {
-    const orderPt = state.squadOrders.get(targetSquad);
-    if (targetSquad > 0 && state.reinforceSquad === targetSquad) {
-      const holdRef = sameCentroid ?? orderPt;
-      if (holdRef) {
-        let minD = Infinity;
-        for (const p of pts) {
-          const d = Math.hypot(p.x - holdRef.x, p.y - holdRef.y);
-          if (d < minD) minD = d;
-        }
-        if (minD > 420) return holdRef;
-      }
-    }
-
-    let cx = pts[0].x;
-    let cy = pts[0].y;
-    if (pts.length > 1) {
-      // Smooth Gaussian-weighted cluster center (no discrete lead-drone flips or hard cutoff jumps)
-      const invTwoSigma2 = 1 / (2 * 260 * 260);
-      if (sameCentroid) {
-        cx = sameCentroid.x;
-        cy = sameCentroid.y;
-      } else {
-        let bestScore = -1;
-        for (let i = 0; i < pts.length; i++) {
-          const pi = pts[i];
-          let density = 0;
-          for (let j = 0; j < pts.length; j++) {
-            const dx = pts[j].x - pi.x;
-            const dy = pts[j].y - pi.y;
-            density += Math.exp(-(dx * dx + dy * dy) * invTwoSigma2);
-          }
-          if (orderPt) {
-            const od = Math.hypot(pi.x - orderPt.x, pi.y - orderPt.y);
-            density /= 1 + od / 1200;
-          }
-          if (density > bestScore) {
-            bestScore = density;
-            cx = pi.x;
-            cy = pi.y;
-          }
-        }
-      }
-
-      for (let iter = 0; iter < 2; iter++) {
-        let sx = 0;
-        let sy = 0;
-        let wSum = 0;
-        for (let i = 0; i < pts.length; i++) {
-          const p = pts[i];
-          const dx = p.x - cx;
-          const dy = p.y - cy;
-          const w = Math.exp(-(dx * dx + dy * dy) * invTwoSigma2) + 1e-4;
-          sx += p.x * w;
-          sy += p.y * w;
-          wSum += w;
-        }
-        if (wSum > 0) {
-          cx = sx / wSum;
-          cy = sy / wSum;
-        }
-      }
-    }
-
-    const pt = { x: cx, y: cy };
-    if (commit) {
-      state.lastSquadCentroid = pt;
-      state.lastSquadCentroidSquad = targetSquad;
-    }
-    return pt;
-  }
-
-  if (targetSquad > 0 && state.reinforceSquad === targetSquad) {
-    const holdRef = sameCentroid ?? state.squadOrders.get(targetSquad);
-    if (holdRef) return holdRef;
-  }
-
-  return null;
+  return resolveDroneOrderPoint(state, alpha);
 }
 
 const visionCirclesPool: VisionCircle[] = [];
@@ -324,15 +159,9 @@ export function getVisionCirclesOf(
   const zPos = zonePositions?.get(state.playerId);
   const ownZone = zPos ?? state.zones.get(state.playerId);
   if (ownZone) {
-    let zx = ownZone.x;
-    let zy = ownZone.y;
-    if (!zPos) {
-      const prevZ = state.prevZones.get(state.playerId);
-      if (prevZ) {
-        zx = prevZ.x + (ownZone.x - prevZ.x) * alpha;
-        zy = prevZ.y + (ownZone.y - prevZ.y) * alpha;
-      }
-    }
+    const rPos = zPos ?? state.getZoneRenderPos(state.playerId, alpha, focusPosScratch);
+    const zx = rPos ? rPos.x : ownZone.x;
+    const zy = rPos ? rPos.y : ownZone.y;
     let turretsCount = 0;
     for (const b of state.buildings.values()) {
       if (b.ownerId === state.playerId && b.kind === 2 && b.hp > 0) {
@@ -360,10 +189,8 @@ export function getVisionCirclesOf(
   const unitVisionRadius = state.balance.world.unit_vision_radius ?? 290;
   for (const u of state.units.values()) {
     if (u.ownerId !== state.playerId) continue;
-    const pos = state.getUnitRenderPos(u.id, alpha, unitVisionPosScratch);
-    const x = pos ? pos.x : u.x;
-    const y = pos ? pos.y : u.y;
-    pushVisionCircle(x, y, unitVisionRadius);
+    const pos = state.getUnitRenderPos(u.id, alpha, focusPosScratch);
+    pushVisionCircle(pos ? pos.x : u.x, pos ? pos.y : u.y, unitVisionRadius);
   }
 
   return visionCirclesOut;
@@ -393,4 +220,64 @@ export function computeTeleportCostOf(state: ClientGameState, tx: number, ty: nu
     dist * teleport_dist_factor +
     Math.abs(targetR - state.rEq) * teleport_ring_penalty;
   return Math.round(raw);
+}
+
+export function validateTeleportTargetOf(
+  state: ClientGameState,
+  tx: number,
+  ty: number,
+  zonePositions?: Map<number, { x: number; y: number; radius: number }>,
+): TeleportValidation {
+  if (state.playerId === null) {
+    return { valid: false, cost: 0, inVision: false, reason: "vision" };
+  }
+  const ownZone = zonePositions?.get(state.playerId) ?? state.zones.get(state.playerId);
+  if (!ownZone) {
+    return { valid: false, cost: 0, inVision: false, reason: "vision" };
+  }
+  const cost = computeTeleportCostOf(state, tx, ty);
+  const inVision = state.hasVisionAt(tx, ty);
+  if (!inVision) {
+    return { valid: false, cost, inVision: false, reason: "vision" };
+  }
+  const r = Math.hypot(tx, ty);
+  const minR = minRadiusForHqOf(state, state.getHqLevel(), ownZone.radius);
+  if (r < minR) {
+    return { valid: false, cost, inVision: true, reason: "min_ring" };
+  }
+  const maxMapR = Math.max(0, state.mapRadius - ownZone.radius);
+  if (r > maxMapR) {
+    return { valid: false, cost, inVision: true, reason: "bounds" };
+  }
+  const zoneClearance = state.balance.world.teleport_zone_clearance;
+  if (zonePositions) {
+    for (const [pid, other] of zonePositions) {
+      if (pid === state.playerId) continue;
+      if (Math.hypot(tx - other.x, ty - other.y) < ownZone.radius + other.radius + zoneClearance) {
+        return { valid: false, cost, inVision: true, reason: "clearance" };
+      }
+    }
+  } else {
+    for (const [pid, other] of state.zones) {
+      if (pid === state.playerId) continue;
+      if (Math.hypot(tx - other.x, ty - other.y) < ownZone.radius + other.radius + zoneClearance) {
+        return { valid: false, cost, inVision: true, reason: "clearance" };
+      }
+    }
+  }
+  const nodeClearance = state.balance.world.teleport_node_clearance ?? 50;
+  for (const b of state.buildings.values()) {
+    if (b.ownerId === state.playerId || b.kind !== 5 || b.hp <= 0) continue;
+    const other = zonePositions?.get(b.ownerId) ?? state.zones.get(b.ownerId);
+    if (!other) continue;
+    const beaconSubR = beaconExtRadius(b.level, state.balance);
+    const ext = beaconExtensionCenter(b.relX, b.relY, beaconSubR);
+    if (Math.hypot(tx - (other.x + ext.x), ty - (other.y + ext.y)) < ownZone.radius + beaconSubR + nodeClearance) {
+      return { valid: false, cost, inVision: true, reason: "clearance" };
+    }
+  }
+  if (state.energy < cost) {
+    return { valid: false, cost, inVision: true, reason: "energy" };
+  }
+  return { valid: true, cost, inVision: true };
 }

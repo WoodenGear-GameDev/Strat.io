@@ -515,6 +515,7 @@ impl World {
                 b_grid: &self.building_grid,
                 unit_snapshot: &self.unit_world_snap,
                 building_snapshot: &self.building_world_snap,
+                base_patrol_circles: &base_patrol_circles,
             };
             let zones = &self.zones;
             let units = &mut self.units;
@@ -529,8 +530,8 @@ impl World {
                     continue;
                 }
                 *garrison_counts.entry(u.owner_id).or_insert(0) += 1;
-                if u.target_id != 0 {
-                    let target_pos = if !u.target_is_building {
+                if u.target_id != 0 && !u.target_is_building {
+                    let target_pos =
                         ctx.unit_snapshot.get(u.target_idx).and_then(|&(tid, towner, tx, ty, thp, _, _)| {
                             if tid == u.target_id
                                 && thp > 0
@@ -541,26 +542,10 @@ impl World {
                             } else {
                                 None
                             }
-                        })
-                    } else {
-                        ctx.building_snapshot
-                            .get(u.target_idx)
-                            .and_then(|opt| *opt)
-                            .and_then(|(bid, bowner, bx, by, _, bhp, _)| {
-                                if bid == u.target_id
-                                    && bhp > 0
-                                    && bowner != u.owner_id
-                                    && !ctx.is_protected(bowner)
-                                {
-                                    Some((bx, by))
-                                } else {
-                                    None
-                                }
-                            })
-                    };
+                        });
                     if let Some((tx, ty)) = target_pos {
                         if let Some(&(pcx, pcy, p_base_r)) = base_patrol_circles.get(&u.owner_id) {
-                            let max_def_r = p_base_r + ctx.aggro_r + 260.0;
+                            let max_def_r = p_base_r + 45.0;
                             let dx = tx - pcx;
                             let dy = ty - pcy;
                             let d2 = dx * dx + dy * dy;
