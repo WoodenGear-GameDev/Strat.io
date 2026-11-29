@@ -296,7 +296,7 @@ impl World {
         i: usize,
         u: &Unit,
         ctx: &UnitStepCtx<'_>,
-        raw_order: Option<SquadOrder>,
+        _raw_order: Option<SquadOrder>,
         squad_order: Option<SquadOrder>,
         strict_manual: bool,
         at_manual_target: bool,
