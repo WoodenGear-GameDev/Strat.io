@@ -438,7 +438,8 @@ impl World {
         let kb_damp = (-6.5 * dt).exp();
 
         let mut squad_counters: HashMap<(PlayerId, u8), u16> = HashMap::new();
-        let patrol_base_angle = self.elapsed_sec * 0.42;
+        let patrol_omega: f32 = 0.45;
+        let patrol_base_angle = self.elapsed_sec * patrol_omega;
 
         {
             let ctx = UnitStepCtx {
@@ -780,24 +781,34 @@ impl World {
                                     } else {
                                         z.radius + 18.0
                                     };
-                                    let mut tx = z.x + orbit_r * slot_angle.cos();
-                                    let mut ty = z.y + orbit_r * slot_angle.sin();
+                                    let cos_a = slot_angle.cos();
+                                    let sin_a = slot_angle.sin();
+                                    let mut tx = z.x + orbit_r * cos_a;
+                                    let mut ty = z.y + orbit_r * sin_a;
+                                    let mut slot_vx = -orbit_r * patrol_omega * sin_a;
+                                    let mut slot_vy = orbit_r * patrol_omega * cos_a;
                                     if min_safe_r > 0.0 {
                                         let safe_r = min_safe_r + 18.0;
                                         let tr = tx.hypot(ty);
                                         if tr < safe_r && tr > 0.001 {
                                             tx = tx / tr * safe_r;
                                             ty = ty / tr * safe_r;
+                                            slot_vx = 0.0;
+                                            slot_vy = 0.0;
                                         }
                                     }
-                                    let dx = tx - u.x;
-                                    let dy = ty - u.y;
-                                    let dist = dx.hypot(dy);
-                                    let patrol_speed =
-                                        (dist * 3.8).clamp(speed * 0.35, speed * 0.85);
-                                    if dist > 3.0 {
-                                        vx = (dx / dist) * patrol_speed;
-                                        vy = (dy / dist) * patrol_speed;
+                                    // Smooth feed-forward + proportional tracking (no start-stop jitter)
+                                    let kp = 2.8;
+                                    let raw_vx = slot_vx + (tx - u.x) * kp;
+                                    let raw_vy = slot_vy + (ty - u.y) * kp;
+                                    let raw_len = raw_vx.hypot(raw_vy);
+                                    let max_patrol_v = speed * 0.85;
+                                    if raw_len > max_patrol_v && raw_len > 0.001 {
+                                        vx = (raw_vx / raw_len) * max_patrol_v;
+                                        vy = (raw_vy / raw_len) * max_patrol_v;
+                                    } else {
+                                        vx = raw_vx;
+                                        vy = raw_vy;
                                     }
                                 }
                             }
