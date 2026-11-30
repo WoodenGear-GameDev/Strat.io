@@ -65,16 +65,17 @@ jobs:
             exit 1
           fi
           PORT="${VPS_PORT:-22}"
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > "$HOME/.ssh/deploy_key"
+          chmod 600 "$HOME/.ssh/deploy_key"
+          ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
 
-          SSH_OPTS="-i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-          scp $SSH_OPTS stratio-bundle.tar.gz "${VPS_USER}@${VPS_HOST}:/tmp/stratio-bundle.tar.gz"
+          KEY="$HOME/.ssh/deploy_key"
+          COMMON_OPTS="-i $KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          scp $COMMON_OPTS -P "$PORT" stratio-bundle.tar.gz "${VPS_USER}@${VPS_HOST}:/tmp/stratio-bundle.tar.gz"
 
-          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+          ssh $COMMON_OPTS -p "$PORT" "${VPS_USER}@${VPS_HOST}" '
             set -euo pipefail
             rm -rf /opt/stratio/staging
             mkdir -p /opt/stratio/staging /opt/stratio/bin /opt/stratio/config /opt/stratio/client /opt/stratio/data
