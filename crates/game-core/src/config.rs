@@ -143,7 +143,7 @@ impl BalanceConfig {
                 _ => UnitFastStats {
                     radius: 8.5,
                     hp: 125.0,
-                    damage: 20.0,
+                    damage: 24.0,
                     attack_cooldown_sec: 0.48,
                     speed: 255.0,
                     range: 0.0,
