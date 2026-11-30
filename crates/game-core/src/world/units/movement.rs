@@ -846,7 +846,7 @@ impl World {
                         || raw_order.is_some_and(|o| {
                             let dx = o.target_x - u.x;
                             let dy = o.target_y - u.y;
-                            dx * dx + dy * dy <= 76.0 * 76.0
+                            dx * dx + dy * dy <= 116.0 * 116.0
                         }));
                 let dist_to_order_sq = squad_order.map(|o| {
                     let dx = o.target_x - u.x;
@@ -974,15 +974,16 @@ impl World {
                             .copied()
                             .unwrap_or(1)
                             .max(1);
-                        let orbit_r = if total > 10 {
-                            38.0 + ((squad_slot % 2) as f32) * 18.0
+                        let base_orbit_r = (48.0 + (total as f32).sqrt() * 8.0).min(80.0);
+                        let orbit_r = if total > 8 && (squad_slot & 1) == 1 {
+                            base_orbit_r + 24.0
                         } else {
-                            36.0
+                            base_orbit_r
                         };
                         let ux_rel = u.x - ro.target_x;
                         let uy_rel = u.y - ro.target_y;
                         let r_u = ux_rel.hypot(uy_rel);
-                        if r_u > orbit_r + 42.0 {
+                        if r_u > orbit_r + 44.0 {
                             let (dir_x, dir_y) = polar_move_dir(
                                 u.x,
                                 u.y,
@@ -994,7 +995,7 @@ impl World {
                             vy = dir_y * speed;
                             move_goal = Some((ro.target_x, ro.target_y));
                         } else {
-                            let eff_omega = (65.0 / orbit_r).min(1.85);
+                            let eff_omega = (115.0 / orbit_r).min(1.65);
                             let slot_angle = elapsed_sec * eff_omega
                                 + (squad_slot as f32) * (std::f32::consts::TAU / (total as f32));
                             let (rx, ry, theta_u) = if r_u > 1.0 {
@@ -1010,21 +1011,13 @@ impl World {
                             } else if dtheta < -std::f32::consts::PI {
                                 dtheta += std::f32::consts::TAU;
                             }
-                            let kp = 2.8;
-                            let v_rad = (orbit_r - r_u) * kp;
-                            let v_tan = orbit_r * eff_omega
-                                + (orbit_r * dtheta * kp).clamp(-speed * 0.85, speed * 0.85);
-                            let raw_vx = rx * v_rad + tx_hat * v_tan;
-                            let raw_vy = ry * v_rad + ty_hat * v_tan;
-                            let raw_len = raw_vx.hypot(raw_vy);
-                            let max_v = speed * 0.85;
-                            if raw_len > max_v && raw_len > 0.001 {
-                                vx = (raw_vx / raw_len) * max_v;
-                                vy = (raw_vy / raw_len) * max_v;
-                            } else {
-                                vx = raw_vx;
-                                vy = raw_vy;
-                            }
+                            let v_rad = ((orbit_r - r_u) * 2.2)
+                                .clamp(-speed * 0.55, speed * 0.55);
+                            let v_tan = (orbit_r * eff_omega
+                                + (orbit_r * dtheta * 0.9).clamp(-speed * 0.35, speed * 0.35))
+                            .clamp(speed * 0.2, speed * 0.8);
+                            vx = rx * v_rad + tx_hat * v_tan;
+                            vy = ry * v_rad + ty_hat * v_tan;
                         }
                     }
                 } else if target.unit.is_none() && target.building.is_none() && u.owner_id != 0 {

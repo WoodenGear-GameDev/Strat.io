@@ -93,12 +93,10 @@ export class CameraController {
     } else if (
       !transferring &&
       prevOwnPos &&
-      Math.hypot(ownX - prevOwnPos.x, ownY - prevOwnPos.y) > 420
+      Math.hypot(ownX - prevOwnPos.x, ownY - prevOwnPos.y) > 120
     ) {
-      // Zone teleported — snap camera to new HQ location
-      this.camX = ownX;
-      this.camY = ownY;
-      state.camera = { kind: "follow_hq" };
+      // Zone teleported — smoothly glide camera from current view to new HQ location
+      state.camera = { kind: "fly_to", targetX: ownX, targetY: ownY, next: "follow_hq" };
       this.clearMotion();
     } else if (prevOwnPos && state.camera.kind === "follow_hq") {
       // Ride smoothly along with the base whenever Engines (or gravity/repulsion) move it
@@ -219,12 +217,12 @@ export class CameraController {
       const dx = state.camera.targetX - this.camX;
       const dy = state.camera.targetY - this.camY;
       const d = Math.hypot(dx, dy);
-      if (d <= 6 || d > 2200) {
+      if (d <= 6) {
         this.camX = state.camera.targetX;
         this.camY = state.camera.targetY;
         state.camera = { kind: state.camera.next };
       } else {
-        const followRate = 1 - Math.exp(-14 * dt);
+        const followRate = 1 - Math.exp(-10 * dt);
         this.camX += dx * followRate;
         this.camY += dy * followRate;
       }
