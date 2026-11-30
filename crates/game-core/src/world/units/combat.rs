@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::telemetry::DST_BUILDING_OFFSET;
 use crate::types::{EntityId, PlayerId, Projectile, Unit};
 
+use super::super::hex::polar_move_dir;
 use super::super::World;
 use super::{UnitSnap, UnitStepCtx, UnitTarget};
 
@@ -23,6 +24,7 @@ impl World {
         unit_bounce_b: f32,
         raider_fort_mult: f32,
         raider_gen_mult: f32,
+        min_safe_r: f32,
         elapsed_sec: f32,
         unit_snapshot: &[UnitSnap],
         new_projectiles: &mut Vec<Projectile>,
@@ -77,18 +79,18 @@ impl World {
                     u.attack_cooldown_left = unit_cd;
                 }
             } else if !target.hold_course && d2 > 0.000001 {
-                let dist = d2.sqrt();
-                vx = (dx / dist) * speed;
-                vy = (dy / dist) * speed;
+                let (dir_x, dir_y) = polar_move_dir(u.x, u.y, tx, ty, min_safe_r);
+                vx = dir_x * speed;
+                vy = dir_y * speed;
             }
         } else if let Some((wx, wy)) = target.bypass {
             let dx = wx - u.x;
             let dy = wy - u.y;
             let d2 = dx * dx + dy * dy;
             if d2 > 0.000001 {
-                let dist = d2.sqrt();
-                vx = (dx / dist) * speed;
-                vy = (dy / dist) * speed;
+                let (dir_x, dir_y) = polar_move_dir(u.x, u.y, wx, wy, min_safe_r);
+                vx = dir_x * speed;
+                vy = dir_y * speed;
             }
         } else if let Some((bid, bi, b_owner, bx, by, br, bkind)) = target.building {
             let dx = bx - u.x;
@@ -152,9 +154,9 @@ impl World {
                     u.attack_cooldown_left = unit_cd;
                 }
             } else if !target.hold_course && d2 > 0.000001 {
-                let dist = d2.sqrt();
-                vx = (dx / dist) * speed;
-                vy = (dy / dist) * speed;
+                let (dir_x, dir_y) = polar_move_dir(u.x, u.y, bx, by, min_safe_r);
+                vx = dir_x * speed;
+                vy = dir_y * speed;
             }
         }
 

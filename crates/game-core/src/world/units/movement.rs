@@ -679,14 +679,19 @@ impl World {
             let zones = &self.zones;
             let units = &mut self.units;
 
-            // Count live garrison drones per owner for even angular distribution.
+            // Count live garrison and combat squad drones per owner for even orbital distribution.
             let mut garrison_counts: HashMap<PlayerId, u32> = HashMap::new();
             let mut garrison_slots: HashMap<PlayerId, u32> = HashMap::new();
+            let mut squad_totals: HashMap<(PlayerId, u8), u16> = HashMap::new();
             for u in units.iter() {
-                if u.hp == 0 || u.owner_id == 0 || u.squad != 0 {
+                if u.hp == 0 || u.owner_id == 0 {
                     continue;
                 }
-                *garrison_counts.entry(u.owner_id).or_insert(0) += 1;
+                if u.squad == 0 {
+                    *garrison_counts.entry(u.owner_id).or_insert(0) += 1;
+                } else {
+                    *squad_totals.entry((u.owner_id, u.squad)).or_insert(0) += 1;
+                }
             }
 
             for (i, u) in units.iter_mut().enumerate() {
@@ -816,10 +821,12 @@ impl World {
                     o
                 });
 
+                let mut squad_slot = 0_u16;
                 let squad_order = raw_order.map(|o| {
                     let c = squad_counters.entry((u.owner_id, u.squad)).or_insert(0);
                     let slot = *c;
                     *c += 1;
+                    squad_slot = slot;
                     let (slot_ox, slot_oy) = formation_offset(slot);
                     SquadOrder {
                         target_x: o.target_x + slot_ox,
@@ -831,16 +838,15 @@ impl World {
                 let strict_manual = squad_order.is_some() && !owner_is_bot;
                 let has_focus_building = raw_order.is_some_and(|o| o.focus_building_id != 0);
                 // When a player gives a clear ground target point (focus_building_id == 0),
-                // drones fly strictly to their own formation slot (`squad_order`) without aggroing along the way.
-                // Checking `squad_order` (not `raw_order`) prevents outer formation slots from oscillating
-                // when their slot offset is > 44 px from `raw_order`.
+                // drones fly strictly toward the target point without aggroing along the way,
+                // then engage enemies once orbiting around the target point.
                 let at_manual_target = strict_manual
                     && !has_focus_building
                     && (u.target_id != 0
-                        || squad_order.is_some_and(|o| {
+                        || raw_order.is_some_and(|o| {
                             let dx = o.target_x - u.x;
                             let dy = o.target_y - u.y;
-                            dx * dx + dy * dy <= 42.0 * 42.0
+                            dx * dx + dy * dy <= 76.0 * 76.0
                         }));
                 let dist_to_order_sq = squad_order.map(|o| {
                     let dx = o.target_x - u.x;
@@ -917,6 +923,16 @@ impl World {
                     )
                 };
 
+                let min_safe_r = if !owner_is_hive && owner_hq_lvl >= 2 {
+                    if owner_hq_lvl == 2 {
+                        ring1_r
+                    } else {
+                        ring2_r
+                    }
+                } else {
+                    0.0
+                };
+
                 let (mut vx, mut vy) = Self::resolve_unit_combat(
                     u,
                     &target,
@@ -932,6 +948,7 @@ impl World {
                     unit_stats.bounce_building,
                     raider_fort_mult,
                     raider_gen_mult,
+                    min_safe_r,
                     elapsed_sec,
                     ctx.unit_snapshot,
                     &mut new_projectiles,
@@ -939,59 +956,79 @@ impl World {
                     &mut building_damage_events,
                 );
 
-                let min_safe_r = if !owner_is_hive && owner_hq_lvl >= 2 {
-                    if owner_hq_lvl == 2 {
-                        ring1_r
-                    } else {
-                        ring2_r
-                    }
-                } else {
-                    0.0
-                };
-
                 let mut move_goal: Option<(f32, f32)> = if target.building.is_none() {
                     target.unit.map(|(_, _, ox, oy)| (ox, oy))
                 } else {
                     None
                 };
 
-                if target.hold_course {
-                    if let Some(order) = squad_order {
-                        let d2 = dist_to_order_sq.unwrap_or(0.0);
-                        // 18 px deadzone + smooth ramp eliminates back-and-forth jitter against separation forces
-                        if d2 > 18.0 * 18.0 {
-                            let dist = d2.sqrt();
-                            let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
+                if target.hold_course
+                    || (target.unit.is_none()
+                        && target.building.is_none()
+                        && u.owner_id != 0
+                        && raw_order.is_some())
+                {
+                    if let Some(ro) = raw_order {
+                        let total = squad_totals
+                            .get(&(u.owner_id, u.squad))
+                            .copied()
+                            .unwrap_or(1)
+                            .max(1);
+                        let orbit_r = if total > 10 {
+                            38.0 + ((squad_slot % 2) as f32) * 18.0
+                        } else {
+                            36.0
+                        };
+                        let ux_rel = u.x - ro.target_x;
+                        let uy_rel = u.y - ro.target_y;
+                        let r_u = ux_rel.hypot(uy_rel);
+                        if r_u > orbit_r + 42.0 {
                             let (dir_x, dir_y) = polar_move_dir(
                                 u.x,
                                 u.y,
-                                order.target_x,
-                                order.target_y,
+                                ro.target_x,
+                                ro.target_y,
                                 min_safe_r,
                             );
-                            vx = dir_x * speed * slow;
-                            vy = dir_y * speed * slow;
-                            move_goal = Some((order.target_x, order.target_y));
+                            vx = dir_x * speed;
+                            vy = dir_y * speed;
+                            move_goal = Some((ro.target_x, ro.target_y));
+                        } else {
+                            let eff_omega = (65.0 / orbit_r).min(1.85);
+                            let slot_angle = elapsed_sec * eff_omega
+                                + (squad_slot as f32) * (std::f32::consts::TAU / (total as f32));
+                            let (rx, ry, theta_u) = if r_u > 1.0 {
+                                (ux_rel / r_u, uy_rel / r_u, uy_rel.atan2(ux_rel))
+                            } else {
+                                (slot_angle.cos(), slot_angle.sin(), slot_angle)
+                            };
+                            let tx_hat = -ry;
+                            let ty_hat = rx;
+                            let mut dtheta = (slot_angle - theta_u) % std::f32::consts::TAU;
+                            if dtheta > std::f32::consts::PI {
+                                dtheta -= std::f32::consts::TAU;
+                            } else if dtheta < -std::f32::consts::PI {
+                                dtheta += std::f32::consts::TAU;
+                            }
+                            let kp = 2.8;
+                            let v_rad = (orbit_r - r_u) * kp;
+                            let v_tan = orbit_r * eff_omega
+                                + (orbit_r * dtheta * kp).clamp(-speed * 0.85, speed * 0.85);
+                            let raw_vx = rx * v_rad + tx_hat * v_tan;
+                            let raw_vy = ry * v_rad + ty_hat * v_tan;
+                            let raw_len = raw_vx.hypot(raw_vy);
+                            let max_v = speed * 0.85;
+                            if raw_len > max_v && raw_len > 0.001 {
+                                vx = (raw_vx / raw_len) * max_v;
+                                vy = (raw_vy / raw_len) * max_v;
+                            } else {
+                                vx = raw_vx;
+                                vy = raw_vy;
+                            }
                         }
                     }
                 } else if target.unit.is_none() && target.building.is_none() && u.owner_id != 0 {
-                    if let Some(order) = squad_order {
-                        let d2 = dist_to_order_sq.unwrap_or(0.0);
-                        if d2 > 18.0 * 18.0 {
-                            let dist = d2.sqrt();
-                            let slow = ((dist - 18.0) / 36.0).clamp(0.15, 1.0);
-                            let (dir_x, dir_y) = polar_move_dir(
-                                u.x,
-                                u.y,
-                                order.target_x,
-                                order.target_y,
-                                min_safe_r,
-                            );
-                            vx = dir_x * speed * slow;
-                            vy = dir_y * speed * slow;
-                            move_goal = Some((order.target_x, order.target_y));
-                        }
-                    } else if let Some(z) = zones.get(&u.owner_id) {
+                    if let Some(z) = zones.get(&u.owner_id) {
                         let charging_tp = u.squad == 0
                             && ctx
                                 .players
