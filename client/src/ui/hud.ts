@@ -111,14 +111,19 @@ export class HudController {
       this.debugToggleBtn.setAttribute("aria-pressed", String(!hidden));
     });
 
+    const lbPanel = el<HTMLDivElement>("lb-panel");
+    const lbToggleBtn = el<HTMLButtonElement>("lb-toggle-btn");
+    lbToggleBtn.addEventListener("click", () => {
+      const collapsed = lbPanel.classList.toggle("collapsed");
+      lbToggleBtn.setAttribute("aria-expanded", String(!collapsed));
+    });
+
     el<HTMLButtonElement>("hud-hq-btn").addEventListener("click", () => {
       const hq = this.state.getHqBuilding();
       if (!hq || hq.hp <= 0) return;
       if (this.state.canUpgradeHq()) this.transport.send(encodeUpgradeBuilding(hq.id));
       else controls.selectBuilding(hq.id);
     });
-
-    el("hud-base-integrity").addEventListener("click", () => controls.selectSquad(0));
 
     for (const btn of document.querySelectorAll<HTMLButtonElement>(".build-btn")) {
       btn.addEventListener("click", () => controls.toggleBuild(Number(btn.dataset.kind)));
@@ -475,14 +480,9 @@ export class HudController {
 
   updateSnapshotStats(): void {
     let income = 0;
-    let totalHp = 0;
-    let totalMaxHp = 0;
     if (this.state.playerId !== null) {
       for (const b of this.state.buildings.values()) {
-        if (b.ownerId !== this.state.playerId) continue;
-        totalMaxHp += Math.max(0, b.maxHp);
-        if (b.hp <= 0) continue;
-        totalHp += b.hp;
+        if (b.ownerId !== this.state.playerId || b.hp <= 0) continue;
         income += getBuildingConfigByKind(this.state.balance, b.kind)?.levels[b.level - 1]?.income_per_sec ?? 0;
       }
     }
@@ -490,17 +490,6 @@ export class HudController {
     this.setDom(el("hud-energy-rate"), "text", `+${Math.round(income)}/с`);
     this.setDom(el("hud-trophies"), "text", `${Math.floor(this.state.trophies)}`);
     this.updateHqStatusUi();
-
-    const pct = Math.round((totalMaxHp > 0 ? Math.max(0, Math.min(1, totalHp / totalMaxHp)) : 0) * 100);
-    const underAttack = performance.now() - this.state.lastBaseDamagedAtMs < 3500;
-    if (this.changed("integrity", `${pct}:${underAttack ? 1 : 0}`)) {
-      const btn = el("hud-base-integrity");
-      this.setDom(el("hud-integrity-fill"), "width", `${pct}%`);
-      this.setDom(el("hud-integrity-pct"), "text", `${pct}%`);
-      btn.classList.toggle("under-attack", underAttack);
-      btn.classList.toggle("state-warn", !underAttack && pct < 70 && pct >= 35);
-      btn.classList.toggle("state-crit", !underAttack && pct < 35);
-    }
 
     this.setDom(el("hud-units"), "text", `${this.state.unitCount} / ${this.state.unitCap}`);
     this.setDom(el("hud-tick"), "text", this.state.tick.toString());
