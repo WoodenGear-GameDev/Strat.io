@@ -14,6 +14,7 @@ export interface BuildingLevelConfig {
   unit_cap_bonus?: number;
   shot_cost?: number;
   splash_radius?: number;
+  mass?: number;
   thrust?: number;
 }
 

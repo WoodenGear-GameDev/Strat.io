@@ -47,11 +47,13 @@ export function dynamicBuildTrophyCostOf(
 
 export function canUpgradeHqOf(state: ClientGameState): boolean {
   if (state.playerId === null) return false;
-  const hqLevel = state.getHqLevel();
+  const hq = state.getHqBuilding();
+  if (!hq) return false;
+  const hqLevel = hq.level + state.getPendingUpgradeLevel(hq.id);
   const hqCfg = getBuildingConfigByKind(state.balance, 0);
   const next = hqCfg?.levels[hqLevel];
   if (!next) return false;
-  return state.energy >= (next.cost ?? 0) && state.trophies >= (next.trophy_cost ?? 0);
+  return state.getEffectiveEnergy() >= (next.cost ?? 0) && state.getEffectiveTrophies() >= (next.trophy_cost ?? 0);
 }
 
 export function computeSellRefundOf(state: ClientGameState, b: SnapshotBuilding): number {

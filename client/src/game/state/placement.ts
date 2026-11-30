@@ -24,10 +24,11 @@ export function getOpenLargeHexesForState(
   const open = new Map<string, HexCoord>();
   if (ownerId === null) return open;
 
+  const isOwn = ownerId === state.playerId;
   let hqLevel = 1;
   for (const b of state.buildings.values()) {
     if (b.ownerId === ownerId && b.kind === 0) {
-      hqLevel = b.level;
+      hqLevel = b.level + (isOwn ? state.getPendingUpgradeLevel(b.id) : 0);
       break;
     }
   }
@@ -41,9 +42,17 @@ export function getOpenLargeHexesForState(
     const nodeHexR = getNodeHexRadius(state.balance);
     const hexSize = getHexSize(state.balance);
     for (const b of state.buildings.values()) {
-      if (b.ownerId === ownerId && b.kind === 5 && b.hp > 0) {
+      if (b.ownerId === ownerId && b.kind === 5 && b.hp > 0 && !(isOwn && state.isBuildingPendingSold(b.id))) {
         const centerAnchor = relToHexRound(b.relX, b.relY, hexSize);
         insertHexDisk(centerAnchor.q, centerAnchor.r, nodeHexR, open);
+      }
+    }
+    if (isOwn) {
+      for (const entry of state.pendingActions) {
+        if (entry.action.kind === "build" && entry.action.buildingKind === 5) {
+          const centerAnchor = relToHexRound(entry.action.relX, entry.action.relY, hexSize);
+          insertHexDisk(centerAnchor.q, centerAnchor.r, nodeHexR, open);
+        }
       }
     }
   }
@@ -62,11 +71,10 @@ export function getOccupiedTrisForState(
   const open = getOpenLargeHexesForState(state, ownerId);
   const list = rhombuses ?? collectRhombuses(open);
 
-  for (const b of state.buildings.values()) {
-    if (b.ownerId !== ownerId) continue;
-    if (!includeRuins && b.hp <= 0) continue;
-    if (isLargeBuilding(b.kind)) {
-      const h = relToHexRound(b.relX, b.relY);
+  const isOwn = ownerId === state.playerId;
+  const markFootprint = (kind: number, relX: number, relY: number) => {
+    if (isLargeBuilding(kind)) {
+      const h = relToHexRound(relX, relY);
       for (let s = 0; s < 6; s++) {
         occupied.add(triKey(h.q, h.r, s));
       }
@@ -74,7 +82,7 @@ export function getOccupiedTrisForState(
       let best: Rhombus | null = null;
       let bestD = Infinity;
       for (const rh of list) {
-        const d = Math.hypot(rh.center.x - b.relX, rh.center.y - b.relY);
+        const d = Math.hypot(rh.center.x - relX, rh.center.y - relY);
         if (d < bestD) {
           bestD = d;
           best = rh;
@@ -83,6 +91,20 @@ export function getOccupiedTrisForState(
       if (best) {
         occupied.add(triKey(best.tris[0].q, best.tris[0].r, best.tris[0].s));
         occupied.add(triKey(best.tris[1].q, best.tris[1].r, best.tris[1].s));
+      }
+    }
+  };
+
+  for (const b of state.buildings.values()) {
+    if (b.ownerId !== ownerId) continue;
+    if (isOwn && state.isBuildingPendingSold(b.id)) continue;
+    if (!includeRuins && b.hp <= 0) continue;
+    markFootprint(b.kind, b.relX, b.relY);
+  }
+  if (isOwn) {
+    for (const entry of state.pendingActions) {
+      if (entry.action.kind === "build") {
+        markFootprint(entry.action.buildingKind, entry.action.relX, entry.action.relY);
       }
     }
   }
@@ -119,7 +141,7 @@ export function hitTestOwnBuildingForState(
 
   // Pass 1: Exact geometric hit (exact hex for large buildings, exact rhombus polygon for generators)
   for (const b of state.buildings.values()) {
-    if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+    if (b.ownerId !== state.playerId || b.hp <= 0 || state.isBuildingPendingSold(b.id)) continue;
     if (isLargeBuilding(b.kind)) {
       const bh = relToHexRound(b.relX, b.relY, hexSize);
       if (bh.q === cursorHex.q && bh.r === cursorHex.r) {
@@ -138,7 +160,7 @@ export function hitTestOwnBuildingForState(
   let foundId: number | null = null;
   let bestDist = Infinity;
   for (const b of state.buildings.values()) {
-    if (b.ownerId !== state.playerId || b.hp <= 0) continue;
+    if (b.ownerId !== state.playerId || b.hp <= 0 || state.isBuildingPendingSold(b.id)) continue;
     const r = isLargeBuilding(b.kind) ? 28 : 16;
     const d = Math.hypot(relX - b.relX, relY - b.relY);
     if (d <= r + pad && d < bestDist) {
@@ -164,18 +186,28 @@ export function resolveBuildPreviewForState(
   const liveTris = getOccupiedTrisForState(state, state.playerId, rhombuses, false);
   const cfg = getBuildingConfigByKind(state.balance, kind);
 
-  let withinLimit = !(kind === 5 && state.getHqLevel() < 3);
+  let pendingKindCount = 0;
+  for (const entry of state.pendingActions) {
+    if (entry.action.kind === "build" && entry.action.buildingKind === kind) {
+      pendingKindCount++;
+    }
+  }
+  const hq = state.getHqBuilding();
+  const effHqLevel = (hq?.level ?? 1) + (hq ? state.getPendingUpgradeLevel(hq.id) : 0);
+  let withinLimit = !(kind === 5 && effHqLevel < 3);
   if (withinLimit && cfg?.max_per_player !== undefined) {
-    let count = 0;
+    let count = pendingKindCount;
     for (const b of state.buildings.values()) {
-      if (b.ownerId === state.playerId && b.kind === kind && b.hp > 0) count++;
+      if (b.ownerId === state.playerId && b.kind === kind && b.hp > 0 && !state.isBuildingPendingSold(b.id)) {
+        count++;
+      }
     }
     withinLimit = count < cfg.max_per_player;
   }
 
   const cost = cfg?.levels[0]?.cost ?? 0;
-  const tCost = state.dynamicBuildTrophyCost(kind);
-  const affordable = !!cfg && state.energy >= cost && state.trophies >= tCost;
+  const tCost = state.dynamicBuildTrophyCost(kind, pendingKindCount);
+  const affordable = !!cfg && state.getEffectiveEnergy() >= cost && state.getEffectiveTrophies() >= tCost;
 
   const isHexAdjacent = (q: number, r: number): boolean => {
     for (let s = 0; s < 6; s++) {

@@ -192,6 +192,11 @@ transport.onMessage((bytes) => {
     }
 
     case "ActionError":
+      state.dropOldestPendingAction();
+      if (state.playerId !== null) {
+        state.zoneMotion.cancelPrediction(state.playerId);
+      }
+      hud.updateToolbarUi();
       hud.showToast(ERROR_MESSAGES[msg.code] ?? `Ошибка #${msg.code}`);
       break;
 

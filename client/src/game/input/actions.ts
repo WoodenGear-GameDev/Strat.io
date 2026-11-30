@@ -98,12 +98,14 @@ export function tryActionOnBuildingAtWorld(
     if (ctrl.state.isBuildingPendingSold(hitId)) return;
     markActed();
     ctrl.state.markBuildingPendingSold(hitId);
-    ctrl.transport.send(encodeSellBuilding(hitId));
+    if (ctrl.transport.send(encodeSellBuilding(hitId))) {
+      ctrl.state.attachPendingAction({ kind: "sell", buildingId: hitId });
+    }
     return;
   }
 
   if (mode === "repair") {
-    if (b.repairDs > 0) {
+    if (b.repairDs > 0 || ctrl.state.hasPendingRepair(hitId)) {
       if (isDirectClick) ctrl.callbacks.onToast("Здание уже ремонтируется");
       return;
     }
@@ -112,25 +114,39 @@ export function tryActionOnBuildingAtWorld(
       return;
     }
     const perHp = ctrl.state.balance.world.repair_energy_per_hp ?? 0.35;
-    if (ctrl.state.energy < perHp) {
+    if (ctrl.state.getEffectiveEnergy() < perHp) {
       if (isDirectClick) ctrl.callbacks.onToast("Недостаточно Энергии");
       return;
     }
     markActed();
-    ctrl.transport.send(encodeRepairBuilding(hitId));
+    if (ctrl.transport.send(encodeRepairBuilding(hitId))) {
+      ctrl.state.attachPendingAction({ kind: "repair", buildingId: hitId });
+    }
     return;
   }
 
   const cfg = getBuildingConfigByKind(ctrl.state.balance, b.kind);
-  const nextLvl = cfg?.levels[b.level];
-  const blockedByHq = b.kind !== 0 && b.level >= Math.min(3, ctrl.state.getHqLevel() + 1);
+  const effLevel = b.level + ctrl.state.getPendingUpgradeLevel(hitId);
+  const nextLvl = cfg?.levels[effLevel];
+  const hq = ctrl.state.getHqBuilding();
+  const effHqLevel = (hq?.level ?? 1) + (hq ? ctrl.state.getPendingUpgradeLevel(hq.id) : 0);
+  const blockedByHq = b.kind !== 0 && effLevel >= Math.min(3, effHqLevel + 1);
+  const eCost = nextLvl?.cost ?? 0;
+  const tCost = nextLvl?.trophy_cost ?? 0;
   const affordable =
     !!nextLvl &&
-    ctrl.state.energy >= (nextLvl.cost ?? 0) &&
-    ctrl.state.trophies >= (nextLvl.trophy_cost ?? 0);
+    ctrl.state.getEffectiveEnergy() >= eCost &&
+    ctrl.state.getEffectiveTrophies() >= tCost;
   if (!isDirectClick && (!nextLvl || blockedByHq || !affordable)) return;
   markActed();
-  ctrl.transport.send(encodeUpgradeBuilding(hitId));
+  if (ctrl.transport.send(encodeUpgradeBuilding(hitId)) && nextLvl && !blockedByHq && affordable) {
+    ctrl.state.attachPendingAction({
+      kind: "upgrade",
+      buildingId: hitId,
+      energyCost: eCost,
+      trophyCost: tCost,
+    });
+  }
 }
 
 export function tryPaintBuildAtWorld(
@@ -171,9 +187,29 @@ export function tryPaintBuildAtWorld(
     return;
   }
 
+  const cfg = getBuildingConfigByKind(ctrl.state.balance, buildKind);
+  const eCost = cfg?.levels[0]?.cost ?? 0;
+  let pendingKindCount = 0;
+  for (const entry of ctrl.state.pendingActions) {
+    if (entry.action.kind === "build" && entry.action.buildingKind === buildKind) {
+      pendingKindCount++;
+    }
+  }
+  const tCost = ctrl.state.dynamicBuildTrophyCost(buildKind, pendingKindCount);
+
   if (ctrl.gesture.kind === "paint") ctrl.gesture.lastSlotKey = slotKey;
   ctrl.state.markBuildSlotPending(slotKey);
-  ctrl.transport.send(encodeBuild(buildKind, relX, relY));
+  if (ctrl.transport.send(encodeBuild(buildKind, relX, relY))) {
+    ctrl.state.attachPendingAction({
+      kind: "build",
+      buildingKind: buildKind,
+      relX,
+      relY,
+      slotKey,
+      energyCost: eCost,
+      trophyCost: tCost,
+    });
+  }
 }
 
 export function tryDragActionAtWorld(
@@ -197,24 +233,28 @@ export function issueBaseOrderAtWorld(
 ): void {
   if (ctrl.state.playerId === null) return;
   const enemyBid = findEnemyBuildingAt(ctrl, wx, wy, isTouch);
+  const hasEngine = Array.from(ctrl.state.buildings.values()).some(
+    (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0 && !ctrl.state.isBuildingPendingSold(b.id),
+  );
   if (enemyBid !== null) {
     ctrl.state.baseFocusBuildingId = enemyBid;
     ctrl.state.baseMoveTarget = null;
     ctrl.state.focus = "base";
     ctrl.state.camera = { kind: "follow_hq" };
-    ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, enemyBid));
+    if (ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, enemyBid)) && hasEngine) {
+      ctrl.state.zoneMotion.startPrediction(ctrl.state.playerId, ctrl.state.nextCmdSeq, performance.now());
+    }
     return;
   }
   const hadFocus = ctrl.state.baseFocusBuildingId !== null;
   ctrl.state.baseFocusBuildingId = null;
-  const hasEngine = Array.from(ctrl.state.buildings.values()).some(
-    (b) => b.ownerId === ctrl.state.playerId && b.kind === 6 && b.hp > 0,
-  );
   if (hasEngine) {
     ctrl.state.baseMoveTarget = { x: wx, y: wy };
     ctrl.state.focus = "base";
     ctrl.state.camera = { kind: "follow_hq" };
-    ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0));
+    if (ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0))) {
+      ctrl.state.zoneMotion.startPrediction(ctrl.state.playerId, ctrl.state.nextCmdSeq, performance.now());
+    }
   } else if (hadFocus) {
     ctrl.state.baseMoveTarget = null;
     ctrl.transport.send(encodeSetBaseMoveOrFocus(wx, wy, 0));
@@ -249,7 +289,15 @@ export function issueSquadOrder(ctrl: InputController, wx: number, wy: number): 
   };
   ctrl.state.focus = "drones";
   ctrl.state.camera = { kind: "follow_drones" };
-  ctrl.transport.send(encodeSetSquadTarget(hasCombatSquad ? 1 : 0, wx, wy, focusId));
+  if (ctrl.transport.send(encodeSetSquadTarget(hasCombatSquad ? 1 : 0, wx, wy, focusId))) {
+    const now = performance.now();
+    const pullAll = !hasCombatSquad;
+    for (const u of ctrl.state.units.values()) {
+      if (u.ownerId === ctrl.state.playerId && (pullAll || u.squad === 1)) {
+        ctrl.state.unitMotion.startPrediction(u.id, ctrl.state.nextCmdSeq, now);
+      }
+    }
+  }
 }
 
 export function handlePrimaryAction(
@@ -279,7 +327,9 @@ export function handlePrimaryAction(
       ctrl.callbacks.onUiChange();
       return false;
     }
-    ctrl.transport.send(encodeTeleportZone(w.x, w.y));
+    if (ctrl.transport.send(encodeTeleportZone(w.x, w.y))) {
+      ctrl.state.attachPendingAction({ kind: "teleport", targetX: w.x, targetY: w.y });
+    }
     ctrl.state.interaction = { kind: "command" };
     ctrl.state.focus = "base";
     ctrl.state.baseMoveTarget = null;

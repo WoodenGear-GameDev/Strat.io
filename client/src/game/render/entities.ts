@@ -50,6 +50,9 @@ export function drawBuildings(
     if (!zone) continue;
 
     const isOwn = b.ownerId === state.playerId;
+    if (isOwn && b.hp > 0 && state.isBuildingPendingSold(b.id)) {
+      continue;
+    }
     const isHive = state.isHivePlayer(b.ownerId);
     const radius = getBuildingRadius(state.balance, b.kind);
     if (!isOwn && !isCircleInVision(zone.x + b.relX, zone.y + b.relY, radius, visionCircles)) {
@@ -153,13 +156,17 @@ export function drawBuildings(
       continue;
     }
 
+    const effLevel = isOwn ? Math.min(3, b.level + state.getPendingUpgradeLevel(b.id)) : b.level;
+    const effMeta = isOwn ? (state.getPendingConfigMeta(b.id) ?? b.meta) : b.meta;
+    const effRepairPending = isOwn && b.repairDs === 0 && state.hasPendingRepair(b.id);
+
     if (state.interaction.kind === "building_card" && b.id === state.interaction.buildingId) {
-      let range = cfg?.levels[b.level - 1]?.range ?? 0;
+      let range = cfg?.levels[effLevel - 1]?.range ?? 0;
       if (b.kind === 2 && cfg?.modes) {
-        const tMode = b.meta & 0x03;
+        const tMode = effMeta & 0x03;
         const mCfg = cfg.modes.find((m) => m.mode_id === tMode) ?? cfg.modes[0];
-        if (mCfg && b.level >= mCfg.min_level) {
-          const idx = Math.max(0, b.level - mCfg.min_level);
+        if (mCfg && effLevel >= mCfg.min_level) {
+          const idx = Math.max(0, effLevel - mCfg.min_level);
           range = mCfg.levels[Math.min(idx, mCfg.levels.length - 1)]?.range ?? range;
         }
       }
@@ -219,13 +226,13 @@ export function drawBuildings(
     }
 
     // Layer 2: Upgrade level rings (метки прокачки — строго поверх фона, под оформлением)
-    if (b.level > 1) {
+    if (effLevel > 1) {
       if (isLargeBuilding(b.kind) || !rhVerts) {
-        for (let l = 1; l < b.level; l++) {
+        for (let l = 1; l < effLevel; l++) {
           drawHexPolygon(ctx, x, y, 30 - 5 * l, undefined, "#e8c584", 1.3);
         }
       } else {
-        for (let l = 1; l < b.level; l++) {
+        for (let l = 1; l < effLevel; l++) {
           drawRhombusPoly(
             ctx,
             zx,
@@ -278,7 +285,7 @@ export function drawBuildings(
           rad = prevRad + diff * 0.35;
         }
         state.turretRenderAngles.set(b.id, rad);
-        const tMode = b.meta & 0x03;
+        const tMode = effMeta & 0x03;
         const reconfiguring = b.reconfigDs > 0;
         ctx.fillStyle = isOwn ? "#385b96" : isHive ? "#1b5e3a" : "#a6454c";
         ctx.beginPath();
@@ -338,8 +345,8 @@ export function drawBuildings(
         drawPolygon(ctx, x, y, 16, 4);
 
         // Recessed launch hatch silhouette showing currently selected unit type
-        const reqUnit = (b.meta >> 2) & 0x07;
-        const unitType = reqUnit === 2 && b.level >= 3 ? 2 : reqUnit === 1 && b.level >= 2 ? 1 : 0;
+        const reqUnit = (effMeta >> 2) & 0x07;
+        const unitType = reqUnit === 2 && effLevel >= 3 ? 2 : reqUnit === 1 && effLevel >= 2 ? 1 : 0;
         ctx.save();
         ctx.fillStyle = hatchFill;
         ctx.strokeStyle = "rgba(7, 10, 16, 0.85)";
@@ -380,7 +387,7 @@ export function drawBuildings(
         }
         ctx.restore();
 
-        if ((b.meta & 1) !== 0) {
+        if ((effMeta & 1) !== 0) {
           ctx.fillStyle = "rgba(18, 19, 22, 0.85)";
           ctx.beginPath();
           ctx.arc(x, y, 11, 0, Math.PI * 2);
@@ -422,11 +429,36 @@ export function drawBuildings(
       }
     }
 
-    if (b.repairDs > 0) {
+    if (b.repairDs > 0 || effRepairPending) {
       const totalSec = Math.max(b.repairDs, b.repairTotalDs, 1) * 0.1;
       const remSec = Math.max(0, b.repairDs * 0.1 - state.snapElapsedSec);
-      const prog = Math.max(0, Math.min(1, 1 - remSec / totalSec));
+      const prog = effRepairPending ? 0.12 : Math.max(0, Math.min(1, 1 - remSec / totalSec));
       drawArcProgress(ctx, x, y, isLargeBuilding(b.kind) ? 21 : 12.5, "#81c995", prog);
+    }
+  }
+
+  // Optimistic local ghost rendering for in-flight build commands (cleared automatically on ackCmdSeq)
+  if (state.playerId !== null && state.pendingActions.length > 0) {
+    const ownZone = zonePositions.get(state.playerId);
+    if (ownZone) {
+      for (const entry of state.pendingActions) {
+        if (entry.action.kind !== "build") continue;
+        const { buildingKind, relX, relY } = entry.action;
+        const x = ownZone.x + relX;
+        const y = ownZone.y + relY;
+        const rhVerts = !isLargeBuilding(buildingKind) ? findLocalRhombusVerts(relX, relY) : null;
+        ctx.save();
+        ctx.globalAlpha = 0.56;
+        ctx.fillStyle = buildingKind === 5 ? "#3f8ca8" : buildingKind === 6 ? "#4f6d9a" : "#4a78c2";
+        ctx.strokeStyle = "#81c995";
+        ctx.lineWidth = 2;
+        if (buildingKind === 1 && rhVerts) {
+          drawRhombusPoly(ctx, ownZone.x, ownZone.y, relX, relY, rhVerts, 0.88, ctx.fillStyle, "#81c995", 2);
+        } else {
+          drawPolygon(ctx, x, y, 30, 6);
+        }
+        ctx.restore();
+      }
     }
   }
 }

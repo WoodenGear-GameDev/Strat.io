@@ -246,9 +246,25 @@ export function drawOverlays(
     ctx.restore();
   }
 
-  // Active teleport charge telegraphs
-  if (state.teleports.length > 0) {
-    for (const tp of state.teleports) {
+  // Active teleport charge telegraphs (server + optimistic local prediction)
+  const pendingTp =
+    state.playerId !== null && !state.teleports.some((t) => t.ownerId === state.playerId)
+      ? state.getPendingTeleport()
+      : null;
+  if (state.teleports.length > 0 || pendingTp) {
+    const chargeSec = Math.max(0.2, state.balance.world.teleport_charge_sec ?? 1.05);
+    const list = pendingTp && state.playerId !== null
+      ? [
+          ...state.teleports,
+          {
+            ownerId: state.playerId,
+            targetX: pendingTp.targetX,
+            targetY: pendingTp.targetY,
+            progressU8: Math.min(254, Math.round(((performance.now() - pendingTp.sentAt) / (chargeSec * 1000)) * 255)),
+          },
+        ]
+      : state.teleports;
+    for (const tp of list) {
       const isOwn = tp.ownerId === state.playerId;
       const srcZone = zonePositions.get(tp.ownerId);
       const srcVisible =
@@ -256,10 +272,14 @@ export function drawOverlays(
       const dstVisible = isOwn || isPointInVision(tp.targetX, tp.targetY, visionCircles);
       if (!srcVisible && !dstVisible) continue;
 
-      const chargeSec = Math.max(0.2, state.balance.world.teleport_charge_sec ?? 1.05);
       const progress = Math.max(
         0,
-        Math.min(1, tp.progressU8 / 255 + state.snapElapsedSec / chargeSec),
+        Math.min(
+          1,
+          pendingTp && isOwn
+            ? tp.progressU8 / 255
+            : tp.progressU8 / 255 + state.snapElapsedSec / chargeSec,
+        ),
       );
       const radius = srcZone?.radius ?? state.balance.world.zone_base_radius;
       const strokeColor = isOwn ? "#baa5e0" : "#ff8a80";

@@ -20,6 +20,14 @@ import {
 } from "./placement.ts";
 import { EntityMotionTracker, isSeqAcked } from "./net.ts";
 import {
+  getEffectiveEnergyOf,
+  getEffectiveTrophiesOf,
+  pruneExpiredPendingCmds,
+  stepClientPredictions,
+  type PendingCmdAction,
+  type PendingCmdEntry,
+} from "./prediction.ts";
+import {
   canUpgradeHqOf,
   collectBuildingsByKindOf,
   computeSellRefundOf,
@@ -96,6 +104,7 @@ export class ClientGameState {
   projectileMotion = new EntityMotionTracker();
   essenceMotion = new EntityMotionTracker();
   turretRenderAngles = new Map<number, number>();
+  pendingActions: PendingCmdEntry[] = [];
   pendingBuildSlots = new Map<string, number>();
   pendingSoldIds = new Map<number, number>();
 
@@ -125,6 +134,7 @@ export class ClientGameState {
   }
 
   stepEffects(dt: number): void {
+    stepClientPredictions(this, dt, performance.now());
     stepStateEffects(this, dt);
   }
 
@@ -169,6 +179,10 @@ export class ClientGameState {
   }
 
   isBuildSlotPending(slotKey: string): boolean {
+    for (let i = 0; i < this.pendingActions.length; i++) {
+      const a = this.pendingActions[i].action;
+      if (a.kind === "build" && a.slotKey === slotKey) return true;
+    }
     const until = this.pendingBuildSlots.get(slotKey);
     if (until === undefined) return false;
     if (performance.now() >= until) {
@@ -183,6 +197,10 @@ export class ClientGameState {
   }
 
   isBuildingPendingSold(buildingId: number): boolean {
+    for (let i = 0; i < this.pendingActions.length; i++) {
+      const a = this.pendingActions[i].action;
+      if (a.kind === "sell" && a.buildingId === buildingId) return true;
+    }
     const until = this.pendingSoldIds.get(buildingId);
     if (until === undefined) return false;
     if (performance.now() >= until) {
@@ -325,18 +343,95 @@ export class ClientGameState {
     }
   }
 
-  resolveAckedCommands(ackSeq: number, now: number): void {
-    if (this.pendingCmdTimes.length === 0) return;
-    let writeIdx = 0;
-    for (let i = 0; i < this.pendingCmdTimes.length; i++) {
-      const item = this.pendingCmdTimes[i];
-      if (isSeqAcked(ackSeq, item.seq)) {
-        this.cmdAckMs = Math.max(0, Math.round(now - item.sentAt));
-      } else {
-        this.pendingCmdTimes[writeIdx++] = item;
+  attachPendingAction(action: PendingCmdAction): void {
+    this.pendingActions.push({
+      seq: this.nextCmdSeq,
+      sentAt: performance.now(),
+      action,
+    });
+    if (this.pendingActions.length > 48) {
+      this.pendingActions.shift();
+    }
+  }
+
+  dropOldestPendingAction(): void {
+    if (this.pendingActions.length > 0) {
+      this.pendingActions.shift();
+    }
+  }
+
+  getEffectiveEnergy(): number {
+    return getEffectiveEnergyOf(this);
+  }
+
+  getEffectiveTrophies(): number {
+    return getEffectiveTrophiesOf(this);
+  }
+
+  getPendingUpgradeLevel(buildingId: number): number {
+    let extra = 0;
+    for (let i = 0; i < this.pendingActions.length; i++) {
+      const a = this.pendingActions[i].action;
+      if (a.kind === "upgrade" && a.buildingId === buildingId) extra++;
+    }
+    return extra;
+  }
+
+  hasPendingRepair(buildingId: number): boolean {
+    for (let i = 0; i < this.pendingActions.length; i++) {
+      const a = this.pendingActions[i].action;
+      if (a.kind === "repair" && a.buildingId === buildingId) return true;
+    }
+    return false;
+  }
+
+  getPendingConfigMeta(buildingId: number): number | null {
+    for (let i = this.pendingActions.length - 1; i >= 0; i--) {
+      const a = this.pendingActions[i].action;
+      if (a.kind === "configure" && a.buildingId === buildingId) return a.meta;
+    }
+    return null;
+  }
+
+  getPendingTeleport(): { seq: number; sentAt: number; targetX: number; targetY: number } | null {
+    for (let i = this.pendingActions.length - 1; i >= 0; i--) {
+      const entry = this.pendingActions[i];
+      if (entry.action.kind === "teleport") {
+        return {
+          seq: entry.seq,
+          sentAt: entry.sentAt,
+          targetX: entry.action.targetX,
+          targetY: entry.action.targetY,
+        };
       }
     }
-    this.pendingCmdTimes.length = writeIdx;
+    return null;
+  }
+
+  resolveAckedCommands(ackSeq: number, now: number): void {
+    if (this.pendingCmdTimes.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.pendingCmdTimes.length; i++) {
+        const item = this.pendingCmdTimes[i];
+        if (isSeqAcked(ackSeq, item.seq)) {
+          this.cmdAckMs = Math.max(0, Math.round(now - item.sentAt));
+        } else {
+          this.pendingCmdTimes[writeIdx++] = item;
+        }
+      }
+      this.pendingCmdTimes.length = writeIdx;
+    }
+    if (this.pendingActions.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.pendingActions.length; i++) {
+        const item = this.pendingActions[i];
+        if (!isSeqAcked(ackSeq, item.seq)) {
+          this.pendingActions[writeIdx++] = item;
+        }
+      }
+      this.pendingActions.length = writeIdx;
+      pruneExpiredPendingCmds(this, now);
+    }
   }
 
   reset(): void {
@@ -367,6 +462,7 @@ export class ClientGameState {
     this.projectileMotion.clear();
     this.essenceMotion.clear();
     this.turretRenderAngles.clear();
+    this.pendingActions.length = 0;
     this.pendingBuildSlots.clear();
     this.pendingSoldIds.clear();
     this.playerNames.clear();

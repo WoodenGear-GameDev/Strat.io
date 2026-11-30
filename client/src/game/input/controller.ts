@@ -200,7 +200,9 @@ export class InputController {
       this.callbacks.onUiChange();
       return;
     }
-    this.transport.send(encodeTeleportZone(x, y));
+    if (this.transport.send(encodeTeleportZone(x, y))) {
+      this.state.attachPendingAction({ kind: "teleport", targetX: x, targetY: y });
+    }
     this.state.interaction = { kind: "command" };
     this.state.focus = "base";
     this.state.baseMoveTarget = null;
@@ -260,7 +262,14 @@ export class InputController {
       this.renderer.getZonePosition(this.state.playerId) ?? this.state.zones.get(this.state.playerId);
     const baseX = ownZone?.x ?? 0;
     const baseY = ownZone?.y ?? 0;
-    this.transport.send(encodeArmyCommand(1, 0, baseX, baseY));
+    if (this.transport.send(encodeArmyCommand(1, 0, baseX, baseY))) {
+      const now = performance.now();
+      for (const u of this.state.units.values()) {
+        if (u.ownerId === this.state.playerId && u.squad === 1) {
+          this.state.unitMotion.startPrediction(u.id, this.state.nextCmdSeq, now);
+        }
+      }
+    }
     this.state.droneOrder = null;
     this.state.focus = "base";
     this.state.interaction = { kind: "command" };
