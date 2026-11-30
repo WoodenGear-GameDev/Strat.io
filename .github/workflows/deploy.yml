@@ -1,0 +1,102 @@
+name: Build & Deploy Stratio to VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: client/package-lock.json
+
+      - name: Build frontend
+        working-directory: client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build server binaries (release)
+        run: |
+          cargo build --release -p meta-server -p game-node
+          strip target/release/meta-server target/release/game-node
+
+      - name: Package deploy bundle
+        run: |
+          rm -rf deploy-bundle
+          mkdir -p deploy-bundle/bin deploy-bundle/config deploy-bundle/client
+          cp target/release/meta-server deploy-bundle/bin/meta-server
+          cp target/release/game-node deploy-bundle/bin/game-node
+          cp config/balance.json deploy-bundle/config/balance.json
+          cp -r client/dist deploy-bundle/client/dist
+          tar -czf stratio-bundle.tar.gz -C deploy-bundle .
+
+      - name: Deploy to VPS over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "Missing VPS_HOST, VPS_USER, or VPS_SSH_KEY secret" >&2
+            exit 1
+          fi
+          PORT="${VPS_PORT:-22}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          SSH_OPTS="-i ~/.ssh/deploy_key -p $PORT -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          scp $SSH_OPTS stratio-bundle.tar.gz "${VPS_USER}@${VPS_HOST}:/tmp/stratio-bundle.tar.gz"
+
+          ssh $SSH_OPTS "${VPS_USER}@${VPS_HOST}" '
+            set -euo pipefail
+            rm -rf /opt/stratio/staging
+            mkdir -p /opt/stratio/staging /opt/stratio/bin /opt/stratio/config /opt/stratio/client /opt/stratio/data
+            tar -xzf /tmp/stratio-bundle.tar.gz -C /opt/stratio/staging
+            rm -f /tmp/stratio-bundle.tar.gz
+
+            install -m 0755 /opt/stratio/staging/bin/meta-server /opt/stratio/bin/meta-server.new
+            install -m 0755 /opt/stratio/staging/bin/game-node /opt/stratio/bin/game-node.new
+            mv -f /opt/stratio/bin/meta-server.new /opt/stratio/bin/meta-server
+            mv -f /opt/stratio/bin/game-node.new /opt/stratio/bin/game-node
+
+            cp -f /opt/stratio/staging/config/balance.json /opt/stratio/config/balance.json
+            mkdir -p /opt/stratio/client/dist
+            find /opt/stratio/client/dist -mindepth 1 -delete
+            cp -r /opt/stratio/staging/client/dist/. /opt/stratio/client/dist/
+            rm -rf /opt/stratio/staging
+
+            systemctl restart stratio-meta stratio-game
+            sleep 2
+            systemctl is-active --quiet stratio-meta
+            systemctl is-active --quiet stratio-game
+            curl -fsS http://127.0.0.1:8080/health >/dev/null
+            curl -fsS http://127.0.0.1:8081/health >/dev/null
+            echo "Deploy successful: meta-server and game-node are healthy"
+          '

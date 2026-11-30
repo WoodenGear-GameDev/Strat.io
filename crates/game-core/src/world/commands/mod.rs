@@ -8,8 +8,23 @@ use super::World;
 
 impl World {
     pub fn apply_command(&mut self, player_id: PlayerId, cmd: ClientMessage) -> Option<u8> {
-        if !self.players.contains_key(&player_id) {
+        let Some(player) = self.players.get_mut(&player_id) else {
             return Some(1);
+        };
+        let is_gameplay_cmd = matches!(
+            cmd,
+            ClientMessage::Build { .. }
+                | ClientMessage::UpgradeBuilding { .. }
+                | ClientMessage::SellBuilding { .. }
+                | ClientMessage::ArmyCommand { .. }
+                | ClientMessage::ConfigureBuilding { .. }
+                | ClientMessage::TeleportZone { .. }
+                | ClientMessage::RepairBuilding { .. }
+                | ClientMessage::SetBaseMoveOrFocus { .. }
+                | ClientMessage::SetSquadTarget { .. }
+        );
+        if is_gameplay_cmd {
+            player.processed_cmd_seq = player.processed_cmd_seq.wrapping_add(1);
         }
 
         match cmd {

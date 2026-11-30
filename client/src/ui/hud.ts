@@ -155,6 +155,13 @@ export class HudController {
           this.transport.send(encodeConfigureBuilding(b.id, (b.meta & ~0x1c) | ((idx & 0x07) << 2)));
         }
       });
+      el(`bcard-tmode-${idx}`).addEventListener("click", () => {
+        const bid = this.selectedBuildingId();
+        const b = bid !== null ? this.state.buildings.get(bid) : undefined;
+        if (b && b.kind === 2 && idx < b.level && (b.meta & 0x03) !== idx) {
+          this.transport.send(encodeConfigureBuilding(b.id, idx));
+        }
+      });
     }
     el("bcard-sell").addEventListener("click", () => {
       const bid = this.selectedBuildingId();
@@ -337,6 +344,26 @@ export class HudController {
         }
         btn.classList.toggle("active", unitType === idx);
         btn.disabled = (idx === 1 && b.level < 2) || (idx === 2 && b.level < 3);
+      }
+    }
+
+    const showTurret = b.kind === 2;
+    el("bcard-turret").classList.toggle("hidden", !showTurret);
+    if (showTurret) {
+      const tMode = b.meta & 0x03;
+      const modeNames = ["Автопушка", "Плазма", "Осадная"];
+      for (let idx = 0; idx < 3; idx++) {
+        const btn = el<HTMLButtonElement>(`bcard-tmode-${idx}`);
+        const locked = idx >= b.level;
+        const isCurrent = tMode === idx;
+        const label = locked
+          ? `${modeNames[idx]} (Ур.${idx + 1})`
+          : isCurrent && b.reconfigDs > 0
+            ? `${modeNames[idx]} (${(b.reconfigDs / 10).toFixed(1)}с)`
+            : modeNames[idx];
+        this.setDom(btn, "text", label);
+        btn.classList.toggle("active", isCurrent);
+        btn.disabled = locked;
       }
     }
 

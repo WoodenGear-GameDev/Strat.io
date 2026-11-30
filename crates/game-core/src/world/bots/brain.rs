@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
+use rand::Rng;
+
 use crate::metrics::BotProfileId;
 use crate::protocol::ClientMessage;
 use crate::types::{BotKnownTarget, EntityId, PlayerId, SquadMission, SquadMissionState};
@@ -185,7 +187,7 @@ impl World {
             }
         }
         for &(zid, zx, zy, _, _, shield_sec) in &view.visible_zones {
-            if shield_sec > 2.0 {
+            if shield_sec > 0.5 {
                 continue;
             }
             let d = (zx - squad_pos.0).hypot(zy - squad_pos.1);
@@ -209,15 +211,31 @@ impl World {
         view: &BotView,
         budget: &EnergyBudget,
         memory: &HashMap<PlayerId, BotKnownTarget>,
-        mission: &SquadMissionState,
+        mission: &mut SquadMissionState,
     ) -> Vec<BotAction> {
         let mut actions: Vec<BotAction> = Vec::with_capacity(4);
+        if view.pending_teleport {
+            mission.pending_tp_kind = 0;
+        }
 
-        // 1. Emergency DefensiveEscapeTP (never panic from 1-2 stray drones)
+        // 1. Emergency DefensiveEscapeTP with short 0.4-0.6s reflex reaction delay
         if !view.pending_teleport {
             if let Some((tx, ty)) = self.eval_escape_tp(pid, view, profile, budget, memory, mission) {
-                actions.push(BotAction::EscapeTp(tx, ty));
-                return actions; // Don't waste energy building right as we teleport out
+                if mission.pending_tp_kind != 2 {
+                    mission.pending_tp_kind = 2;
+                    mission.pending_tp_target_id = 0;
+                    mission.pending_tp_pos = (tx, ty);
+                    mission.pending_tp_fire_tick = view.tick + self.rng.gen_range(8..=12);
+                    return actions; // Reserve energy during reflex preparation
+                }
+                if view.tick >= mission.pending_tp_fire_tick {
+                    mission.pending_tp_kind = 0;
+                    actions.push(BotAction::EscapeTp(tx, ty));
+                    return actions;
+                }
+                return actions;
+            } else if mission.pending_tp_kind == 2 {
+                mission.pending_tp_kind = 0;
             }
         }
 
@@ -226,6 +244,8 @@ impl World {
             actions.push(BotAction::Cmd(pause_cmd));
         } else if let Some(cfg_cmd) = Self::pick_barrack_unit_config_cmd(view, profile) {
             actions.push(BotAction::Cmd(cfg_cmd));
+        } else if let Some(t_cmd) = Self::pick_turret_mode_cmd(view, profile) {
+            actions.push(BotAction::Cmd(t_cmd));
         }
 
         // 3. StagePolicy build / upgrade (HQ Lv2/3 -> Phase-gated economy, early Lv2 Barrack, Engines, Nodes)
@@ -243,14 +263,177 @@ impl World {
             actions.push(BotAction::Cmd(cmd));
         }
 
-        // 6. OffensiveBaseDrop (strictly forbidden vs shield_sec > 2.0)
+        // 6. OffensiveBaseDrop with AimingTeleport phase (1.2-2.0s), human scatter (45-70 px), 20-30s cadence
         if !view.pending_teleport && profile.w_base_drop > 0.05 {
-            if let Some((tx, ty)) = self.eval_offensive_base_drop(pid, view, profile, memory) {
-                actions.push(BotAction::OffensiveTp(tx, ty));
+            let hq_ratio = (view.hq_hp as f32) / (view.hq_max_hp.max(1) as f32);
+            if mission.pending_tp_kind == 1 {
+                let under_heavy_fire = mission.recent_dps_pct_per_sec >= 4.0
+                    || hq_ratio < 0.75
+                    || view.enemy_non_hive_threat_power > view.own_turret_power * 0.85;
+                let tid = mission.pending_tp_target_id;
+                let (old_ex, old_ey) = mission.pending_tp_enemy_pos;
+                let target_ok = if tid == 0 {
+                    true
+                } else if let Some(&(_, ex, ey, _, is_hive, shield_sec)) =
+                    view.visible_zones.iter().find(|&&(z, _, _, _, _, _)| z == tid)
+                {
+                    !is_hive && shield_sec <= 0.5 && (ex - old_ex).hypot(ey - old_ey) <= 180.0
+                } else if let Some(kt) = memory.get(&tid) {
+                    !kt.is_hive
+                        && view.target_shield_sec(tid, memory) <= 0.5
+                        && (kt.x - old_ex).hypot(kt.y - old_ey) <= 180.0
+                } else {
+                    false
+                };
+                let (tx, ty) = mission.pending_tp_pos;
+                let spot_ok = self.is_offensive_drop_spot_affordable(pid, view, budget, tx, ty);
+                if under_heavy_fire || !target_ok || !spot_ok {
+                    mission.pending_tp_kind = 0;
+                } else if view.tick >= mission.pending_tp_fire_tick {
+                    mission.pending_tp_kind = 0;
+                    mission.next_offensive_tp_tick = view.tick + self.rng.gen_range(400..=600);
+                    actions.push(BotAction::OffensiveTp(tx, ty));
+                }
+            } else if mission.pending_tp_kind == 0 && view.tick >= mission.next_offensive_tp_tick {
+                let busy_with_orbs = matches!(mission.mission, SquadMission::VacuumOrbs)
+                    || view.tick < mission.orb_sweep_until_tick;
+                let squad_dist = view
+                    .live_squads
+                    .first()
+                    .map(|&(_, _, sx, sy)| (sx - view.own_zone.x).hypot(sy - view.own_zone.y))
+                    .unwrap_or(0.0);
+                let busy_with_distant_fight = !profile.scout_barrack_only
+                    && matches!(
+                        mission.mission,
+                        SquadMission::SiegeBase | SquadMission::RaidHive | SquadMission::ContestBeacon
+                    )
+                    && !view.live_squads.is_empty()
+                    && squad_dist > 380.0;
+                if !busy_with_orbs
+                    && !busy_with_distant_fight
+                    && mission.recent_dps_pct_per_sec < 3.5
+                    && hq_ratio >= 0.80
+                {
+                    if let Some((tid, enemy_pos, drop_pos)) =
+                        self.plan_offensive_base_drop(pid, view, profile, budget, memory)
+                    {
+                        mission.pending_tp_kind = 1;
+                        mission.pending_tp_target_id = tid;
+                        mission.pending_tp_enemy_pos = enemy_pos;
+                        mission.pending_tp_pos = drop_pos;
+                        mission.pending_tp_fire_tick = view.tick + self.rng.gen_range(24..=40);
+                    }
+                }
             }
+        } else if mission.pending_tp_kind == 1 {
+            mission.pending_tp_kind = 0;
         }
 
         actions
+    }
+
+    fn pick_turret_mode_cmd(view: &BotView, profile: &BotProfile) -> Option<ClientMessage> {
+        let turrets: Vec<&super::memory::OwnBuildingInfo> = view
+            .own_buildings
+            .iter()
+            .filter(|b| b.kind == 2 && b.level >= 2)
+            .collect();
+        if turrets.is_empty() {
+            return None;
+        }
+        let mut vis_raiders = 0u32;
+        let mut vis_archers = 0u32;
+        let mut vis_titans = 0u32;
+        for u in &view.visible_enemy_units {
+            match u.kind {
+                0 => vis_raiders += 1,
+                1 => vis_archers += 1,
+                2 => vis_titans += 1,
+                _ => {}
+            }
+        }
+        let mut counts = [0usize; 3];
+        for b in &turrets {
+            let m = usize::from(b.meta & 0x03).min(2);
+            counts[m] += 1;
+        }
+        let total = turrets.len();
+        let mut sorted = turrets;
+        // Sort outer turrets first so Siege goes to the perimeter/front
+        sorted.sort_by(|a, b| {
+            let da = a.rel_x * a.rel_x + a.rel_y * a.rel_y;
+            let db = b.rel_x * b.rel_x + b.rel_y * b.rel_y;
+            db.partial_cmp(&da).unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        let now_sec = view.tick as f32 / (view.tick_rate.max(1) as f32);
+        for b in sorted {
+            if b.reconfig_left_sec > 0.0 || (now_sec - b.last_mode_switch_sec) < 18.0 {
+                continue;
+            }
+            if view.in_combat && b.hp < b.max_hp {
+                continue;
+            }
+            let cur_mode = b.meta & 0x03;
+            let desired = if b.level == 2 {
+                // Lv2: 50/50 Autocannon vs Plasma, leaning by visible enemy mix
+                let plasma_target = if vis_archers > vis_raiders + 2 {
+                    (total * 2 + 2) / 3
+                } else if vis_raiders > vis_archers + 2 {
+                    total / 3
+                } else {
+                    (total + 1) / 2
+                };
+                if counts[1] < plasma_target {
+                    1
+                } else if counts[1] > plasma_target {
+                    0
+                } else {
+                    cur_mode
+                }
+            } else {
+                // Lv3
+                let (siege_target, plasma_target) = if profile.scout_barrack_only {
+                    // TurretDropper: ~65% Siege, ~35% Auto/Plasma
+                    let s = ((total * 65 + 50) / 100).max(1);
+                    let rem = total.saturating_sub(s);
+                    let p = if vis_archers > vis_raiders { (rem + 1) / 2 } else { rem / 2 };
+                    (s, p)
+                } else {
+                    // Balanced profiles: ~30% Auto, ~35% Plasma, ~35% Siege
+                    let s = if vis_titans > 0 {
+                        ((total * 45 + 50) / 100).max(1)
+                    } else {
+                        ((total * 35 + 50) / 100).max(1)
+                    };
+                    let p = if vis_archers > vis_raiders + 2 {
+                        ((total * 45 + 50) / 100).min(total.saturating_sub(s))
+                    } else {
+                        ((total * 35 + 50) / 100).min(total.saturating_sub(s))
+                    };
+                    (s, p)
+                };
+                if counts[2] < siege_target {
+                    2
+                } else if counts[1] < plasma_target {
+                    1
+                } else if counts[2] > siege_target && cur_mode == 2 {
+                    if counts[1] < plasma_target { 1 } else { 0 }
+                } else if counts[1] > plasma_target && cur_mode == 1 {
+                    0
+                } else {
+                    cur_mode
+                }
+            };
+
+            if desired != cur_mode && desired < b.level {
+                return Some(ClientMessage::ConfigureBuilding {
+                    building_id: b.id,
+                    meta: desired,
+                });
+            }
+        }
+        None
     }
 
     fn eval_stage_policy_build_or_upgrade(
@@ -608,7 +791,7 @@ impl World {
         let turret_drop_threat = profile.barrack_share >= 0.4
             && profile.turret_share < 0.6
             && view.visible_zones.iter().any(|&(tid, ex, ey, er, is_hive, shield_sec)| {
-                if is_hive || shield_sec > 2.0 {
+                if is_hive || shield_sec > 0.5 {
                     return false;
                 }
                 let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
@@ -851,7 +1034,7 @@ impl World {
                     continue;
                 }
                 let blocked_by_stronger_turrets = view.visible_zones.iter().any(|&(tid, ex, ey, _, is_hive, shield_sec)| {
-                    if is_hive || shield_sec > 2.0 || (ex - a.x).hypot(ey - a.y) > 440.0 {
+                    if is_hive || shield_sec > 0.5 || (ex - a.x).hypot(ey - a.y) > 440.0 {
                         return false;
                     }
                     let vis_t = view
@@ -990,60 +1173,110 @@ impl World {
         })
     }
 
-    fn eval_offensive_base_drop(
+    fn is_offensive_drop_spot_affordable(
         &self,
         pid: PlayerId,
         view: &BotView,
-        profile: &BotProfile,
-        memory: &HashMap<PlayerId, BotKnownTarget>,
+        budget: &EnergyBudget,
+        tx: f32,
+        ty: f32,
+    ) -> bool {
+        let min_r = self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius);
+        let max_r = (self.config.world.map_radius - view.own_zone.radius - 20.0).max(min_r);
+        let tr = tx.hypot(ty);
+        if tr < min_r || tr > max_r || !view.has_vision(tx, ty) || !self.bot_tp_point_clear(view, tx, ty) {
+            return false;
+        }
+        let wcfg = &self.config.world;
+        let r_eq = self.equilibrium_radius(pid);
+        let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
+        let cost = (wcfg.teleport_base_cost
+            + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
+            + dist * wcfg.teleport_dist_factor
+            + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
+            .round();
+        let escape_reserve = if view.hq_lvl >= 2 {
+            budget.escape_tp_cost_est * 0.5
+        } else {
+            0.0
+        };
+        view.energy >= cost + view.turret_dps_drain * 5.5 + escape_reserve
+    }
+
+    fn pick_scattered_drop_spot(
+        &mut self,
+        pid: PlayerId,
+        view: &BotView,
+        budget: &EnergyBudget,
+        base_tx: f32,
+        base_ty: f32,
     ) -> Option<(f32, f32)> {
+        let min_r = self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius);
+        let max_r = (self.config.world.map_radius - view.own_zone.radius - 20.0).max(min_r);
+        let base_ang = self.rng.gen_range(0.0..TAU);
+        let scatter_r = self.rng.gen_range(45.0_f32..=70.0_f32);
+        for step in 0..6 {
+            let ang = base_ang + (step as f32) * (TAU / 6.0);
+            let mut tx = base_tx + ang.cos() * scatter_r;
+            let mut ty = base_ty + ang.sin() * scatter_r;
+            let tr = tx.hypot(ty);
+            if tr < min_r && tr > 0.001 {
+                tx = tx / tr * (min_r + 6.0);
+                ty = ty / tr * (min_r + 6.0);
+            } else if tr > max_r && tr > 0.001 {
+                tx = tx / tr * max_r;
+                ty = ty / tr * max_r;
+            }
+            if self.is_offensive_drop_spot_affordable(pid, view, budget, tx, ty) {
+                return Some((tx, ty));
+            }
+        }
+        None
+    }
+
+    fn plan_offensive_base_drop(
+        &mut self,
+        pid: PlayerId,
+        view: &BotView,
+        profile: &BotProfile,
+        budget: &EnergyBudget,
+        memory: &HashMap<PlayerId, BotKnownTarget>,
+    ) -> Option<(PlayerId, (f32, f32), (f32, f32))> {
         if view.turrets < 2 {
             return None;
         }
         let min_r = self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius);
-        let max_r = (self.config.world.map_radius - view.own_zone.radius - 20.0).max(min_r);
-        let r_eq = self.equilibrium_radius(pid);
-        let wcfg = &self.config.world;
-
-        // BorderBully: jump to inner ring edge if far from it
-        if profile.prefer_border_camp && view.hq_lvl >= 2 {
-            let own_r = view.own_zone.x.hypot(view.own_zone.y);
-            if own_r > min_r + 320.0 {
-                let ang = view.own_zone.y.atan2(view.own_zone.x);
-                let tx = ang.cos() * (min_r + 15.0);
-                let ty = ang.sin() * (min_r + 15.0);
-                let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-                let cost = (wcfg.teleport_base_cost
-                    + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
-                    + dist * wcfg.teleport_dist_factor
-                    + (min_r - r_eq).abs() * wcfg.teleport_ring_penalty)
-                    .round();
-                if view.has_vision(tx, ty)
-                    && view.energy >= cost + view.turret_dps_drain * 5.0
-                    && self.bot_tp_point_clear(view, tx, ty)
-                {
-                    return Some((tx, ty));
-                }
-            }
-        }
-
-        let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
-        let drain_buf_sec = if profile.scout_barrack_only { 3.0 } else { 5.0 };
+        let zone_clearance = self.config.world.teleport_zone_clearance;
         let engine_approach_dist = if view.base_speed > 1.0 {
             view.base_speed * 6.0
         } else {
             0.0
         };
+
+        // BorderBully: jump to inner ring edge if far beyond Engine cruise time (>6s)
+        if profile.prefer_border_camp && view.hq_lvl >= 2 {
+            let own_r = view.own_zone.x.hypot(view.own_zone.y);
+            if own_r > min_r + engine_approach_dist.max(320.0) {
+                let ang = view.own_zone.y.atan2(view.own_zone.x);
+                let tx = ang.cos() * (min_r + 15.0);
+                let ty = ang.sin() * (min_r + 15.0);
+                if let Some(spot) = self.pick_scattered_drop_spot(pid, view, budget, tx, ty) {
+                    return Some((0, (0.0, 0.0), spot));
+                }
+            }
+        }
+
+        let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
         let close_skip_pad = engine_approach_dist.max(if profile.scout_barrack_only {
             90.0
         } else {
             120.0
         });
 
-        let mut best: Option<(f32, f32, f32)> = None;
+        let mut best: Option<(f32, PlayerId, (f32, f32), (f32, f32))> = None;
         for &(tid, ex, ey, er, is_hive, shield_sec) in &view.visible_zones {
             // Strict shield filter: NEVER base-drop onto a shielded target!
-            if shield_sec > 0.1 || is_hive {
+            if shield_sec > 0.5 || is_hive {
                 continue;
             }
             let Some(kt) = memory.get(&tid) else {
@@ -1063,32 +1296,21 @@ impl World {
                 continue;
             }
             let cur_d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
-            let ideal_d = view.own_zone.radius + er + wcfg.teleport_zone_clearance + 14.0;
+            let ideal_d = view.own_zone.radius + er + zone_clearance + 14.0;
             if cur_d <= ideal_d + close_skip_pad {
                 continue;
             }
             let ang = (view.own_zone.y - ey).atan2(view.own_zone.x - ex);
             let tx = ex + ang.cos() * ideal_d;
             let ty = ey + ang.sin() * ideal_d;
-            let tr = tx.hypot(ty);
-            if tr < min_r || tr > max_r || !view.has_vision(tx, ty) || !self.bot_tp_point_clear(view, tx, ty) {
-                continue;
-            }
-            let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
-            let cost = (wcfg.teleport_base_cost
-                + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
-                + dist * wcfg.teleport_dist_factor
-                + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
-                .round();
-            if view.energy < cost + view.turret_dps_drain * drain_buf_sec {
-                continue;
-            }
-            let ratio = (view.own_turret_power / enemy_def.max(1.0)).min(2.5) / 2.5;
-            if best.is_none_or(|(bu, _, _)| ratio > bu) {
-                best = Some((ratio, tx, ty));
+            if let Some(spot) = self.pick_scattered_drop_spot(pid, view, budget, tx, ty) {
+                let ratio = (view.own_turret_power / enemy_def.max(1.0)).min(2.5) / 2.5;
+                if best.is_none_or(|(bu, _, _, _)| ratio > bu) {
+                    best = Some((ratio, tid, (ex, ey), spot));
+                }
             }
         }
-        best.map(|(_, tx, ty)| (tx, ty))
+        best.map(|(_, tid, epos, spot)| (tid, epos, spot))
     }
 
     // =========================================================================
@@ -1321,6 +1543,8 @@ impl World {
         } else if chosen.mission != SquadMission::Rally {
             let (tx, ty) = chosen.target_pos;
             let fbid = chosen.focus_building_id;
+            let hits_shield = chosen.mission != SquadMission::DefendHome
+                && self.point_inside_shielded_zone(view, tx, ty);
 
             // Single-squad discipline: if an active squad exists, command THAT squad;
             // only launch from garrison (squad=0) when no combat squad is out yet.
@@ -1342,7 +1566,7 @@ impl World {
             ) && fbid == 0
                 && now.saturating_sub(mission.last_cmd_tick) < 55;
 
-            if !same_focus && !same_spot && !mission_throttle {
+            if !hits_shield && !same_focus && !same_spot && !mission_throttle {
                 mission.last_cmd_tick = now;
                 mission.last_cmd_target_pos = Some((tx, ty));
                 mission.last_cmd_focus_id = Some(fbid);
@@ -1534,6 +1758,9 @@ impl World {
             }
             let cx = wx / sum_amt.max(1.0);
             let cy = wy / sum_amt.max(1.0);
+            if self.point_inside_shielded_zone(view, cx, cy) {
+                continue;
+            }
             let val_boost = (sum_amt / 20.0).clamp(0.65, 2.4);
             let u = (0.95 * val_boost * profile.w_orbs) / (1.0 + d / 260.0);
             if best_cluster.is_none_or(|(bs, _, _, _)| u > bs) {
@@ -1555,7 +1782,7 @@ impl World {
                 target_pos: (cx, cy),
                 focus_building_id: 0,
                 want_reinforce: false,
-                commit_ticks: 50,
+                commit_ticks: 90,
                 recall_home: false,
             });
         }
@@ -1563,17 +1790,19 @@ impl World {
         // During post-kill 4.5s sweep window, hold near kill spot even while 0.4s burst delay elapses
         if view.tick < mission.orb_sweep_until_tick {
             if let Some((kx, ky)) = mission.target_pos {
-                return Some(MissionProposal {
-                    mission: SquadMission::VacuumOrbs,
-                    utility: 1.35,
-                    target_player_id: 0,
-                    target_attractor_id: 0,
-                    target_pos: (kx, ky),
-                    focus_building_id: 0,
-                    want_reinforce: false,
-                    commit_ticks: 40,
-                    recall_home: false,
-                });
+                if !self.point_inside_shielded_zone(view, kx, ky) {
+                    return Some(MissionProposal {
+                        mission: SquadMission::VacuumOrbs,
+                        utility: 1.35,
+                        target_player_id: 0,
+                        target_attractor_id: 0,
+                        target_pos: (kx, ky),
+                        focus_building_id: 0,
+                        want_reinforce: false,
+                        commit_ticks: 90,
+                        recall_home: false,
+                    });
+                }
             }
         }
         None
@@ -1934,8 +2163,16 @@ impl World {
             let r = self
                 .equilibrium_radius(view.own_zone.player_id)
                 .clamp(min_scout_r.max(320.0), max_scout_r.max(400.0));
-            *scout_ang = (*scout_ang + 1.15).rem_euclid(TAU);
-            (scout_ang.cos() * r, scout_ang.sin() * r)
+            let mut chosen = (0.0_f32, 0.0_f32);
+            for _ in 0..4 {
+                *scout_ang = (*scout_ang + 1.15).rem_euclid(TAU);
+                let cand = (scout_ang.cos() * r, scout_ang.sin() * r);
+                chosen = cand;
+                if !self.point_inside_shielded_zone(view, cand.0, cand.1) {
+                    break;
+                }
+            }
+            chosen
         };
 
         Some(MissionProposal {

@@ -106,6 +106,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            reconfig_left_sec: 0.0,
+            last_mode_switch_sec: -100.0,
             last_fire_target_owner: 0,
             last_fire_elapsed: -100.0,
         });
@@ -330,6 +332,8 @@ impl World {
         building_id: EntityId,
         meta: u8,
     ) -> Option<u8> {
+        let reconfig_sec = self.config.world.turret_reconfig_sec.max(0.0);
+        let elapsed_sec = self.elapsed_sec;
         let Some(b) = self
             .buildings
             .iter_mut()
@@ -349,6 +353,17 @@ impl World {
                 return Some(9);
             }
             b.meta = meta & 0x1F;
+        } else if b.kind == 2 {
+            let mode = meta & 0x03;
+            if mode >= 3 || mode >= b.level {
+                return Some(9);
+            }
+            if (b.meta & 0x03) == mode {
+                return None;
+            }
+            b.meta = mode;
+            b.reconfig_left_sec = reconfig_sec;
+            b.last_mode_switch_sec = elapsed_sec;
         }
         None
     }

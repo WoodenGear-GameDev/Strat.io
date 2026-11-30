@@ -10,9 +10,9 @@ use std::io::{BufWriter, Write};
 #[cfg(all(feature = "telemetry-io", not(target_arch = "wasm32")))]
 use std::path::Path;
 
-pub const SRC_TURRET_1: u8 = 20;
-pub const SRC_TURRET_2: u8 = 21;
-pub const SRC_TURRET_3: u8 = 22;
+pub const SRC_TURRET_1: u8 = 20; // Autocannon
+pub const SRC_TURRET_2: u8 = 21; // Plasma
+pub const SRC_TURRET_3: u8 = 22; // Siege
 pub const SRC_RAD: u8 = 30;
 pub const SRC_UNKNOWN: u8 = 255;
 
@@ -25,9 +25,9 @@ pub fn tag_name(tag: u8) -> &'static str {
         2 => "titan",
         4 => "drone",
         10 => "crystal",
-        20 => "turret_l1",
-        21 => "turret_l2",
-        22 => "turret_l3",
+        20 => "turret_auto",
+        21 => "turret_plasma",
+        22 => "turret_siege",
         30 => "cradle_rad",
         100 => "b_hq",
         101 => "b_gen",

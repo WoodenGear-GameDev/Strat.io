@@ -32,10 +32,12 @@ export class WsTransport {
     this.ws = ws;
   }
 
-  send(data: Uint8Array): void {
+  send(data: Uint8Array): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(data);
+      return true;
     }
+    return false;
   }
 
   onMessage(handler: (data: Uint8Array) => void): void {

@@ -35,9 +35,9 @@ struct ProfileSummary {
     /// [Tur, Fab, GenHex, Eng, Node] average live counts at HQ Lv3
     #[serde(default)]
     avg_lv3_build: [f64; 5],
-    /// [Raider, Gunner, Titan, Turret] damage share (%)
+    /// [Raider, Gunner, Titan, TurretAuto, TurretPlasma, TurretSiege] damage share (%)
     #[serde(default)]
-    dmg_share_pct: [f64; 4],
+    dmg_share_pct: [f64; 6],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,9 +74,12 @@ struct AggregatedReport {
     beacon_contestants_avg: f64,
     #[serde(default)]
     beacon_ttk_med_sec: f32,
-    /// Global damage share (%) across all bots: [Raider, Gunner, Titan, Turret]
+    /// Global damage share (%) across all bots: [Raider, Gunner, Titan, TurretAuto, TurretPlasma, TurretSiege]
     #[serde(default)]
-    dmg_share_pct: [f64; 4],
+    dmg_share_pct: [f64; 6],
+    /// Live Lv2-3 turret mode share (%): [Autocannon, Plasma, Siege]
+    #[serde(default)]
+    turret_mode_share_pct: [f64; 3],
     pressure_field_drone_deaths: u32,
     #[serde(default)]
     pressure_field_deaths_by_src: [u32; 3],
@@ -233,7 +236,7 @@ fn run_batch(
             agg.profile_lv3_factories_ticks[i] += m.profile_lv3_factories_ticks[i];
             agg.profile_lv3_generators_ticks[i] += m.profile_lv3_generators_ticks[i];
             agg.profile_lv3_nodes_ticks[i] += m.profile_lv3_nodes_ticks[i];
-            for s in 0..4 {
+            for s in 0..6 {
                 agg.profile_dmg_by_src[i][s] += m.profile_dmg_by_src[i][s];
             }
             agg.profile_final_scores[i].extend_from_slice(&m.profile_final_scores[i]);
@@ -248,6 +251,7 @@ fn run_batch(
         for r in 0..3 {
             agg.pvp_hq_kills_by_ring[r] += m.pvp_hq_kills_by_ring[r];
             agg.pvp_unit_kills_by_ring[r] += m.pvp_unit_kills_by_ring[r];
+            agg.turret_mode_ticks[r] += m.turret_mode_ticks[r];
             agg.hq_death_causes[r] += m.hq_death_causes[r];
             agg.pressure_field_deaths_by_src[r] += m.pressure_field_deaths_by_src[r];
             agg.drones_alive_ring_ticks[r] += m.drones_alive_ring_ticks[r];
@@ -297,7 +301,7 @@ fn run_batch(
     }
 
     let total_top3: u64 = agg.profile_top3_ticks.iter().sum::<u64>().max(1);
-    let mut global_dmg = [0_u64; 4];
+    let mut global_dmg = [0_u64; 6];
     let mut profiles = Vec::with_capacity(NUM_BOT_PROFILES);
     for (i, &pid) in BotProfileId::ALL.iter().enumerate() {
         let alive = agg.profile_alive_ticks[i].max(1);
@@ -308,7 +312,7 @@ fn run_batch(
         let top3_pct = (agg.profile_top3_ticks[i] as f64 / total_top3 as f64) * 100.0;
         let top3_per_slot = top3_pct / (slots.max(1) as f64);
         let mut p_dmg_sum = 0_u64;
-        for s in 0..4 {
+        for s in 0..6 {
             p_dmg_sum += agg.profile_dmg_by_src[i][s];
             global_dmg[s] += agg.profile_dmg_by_src[i][s];
         }
@@ -318,6 +322,8 @@ fn run_batch(
             agg.profile_dmg_by_src[i][1] as f64 / p_dmg_denom * 100.0,
             agg.profile_dmg_by_src[i][2] as f64 / p_dmg_denom * 100.0,
             agg.profile_dmg_by_src[i][3] as f64 / p_dmg_denom * 100.0,
+            agg.profile_dmg_by_src[i][4] as f64 / p_dmg_denom * 100.0,
+            agg.profile_dmg_by_src[i][5] as f64 / p_dmg_denom * 100.0,
         ];
         let avg_lv3_build = if agg.profile_lv3_alive_ticks[i] > 0 {
             [
@@ -356,6 +362,14 @@ fn run_batch(
         global_dmg[1] as f64 / global_dmg_denom * 100.0,
         global_dmg[2] as f64 / global_dmg_denom * 100.0,
         global_dmg[3] as f64 / global_dmg_denom * 100.0,
+        global_dmg[4] as f64 / global_dmg_denom * 100.0,
+        global_dmg[5] as f64 / global_dmg_denom * 100.0,
+    ];
+    let tmode_denom = agg.turret_mode_ticks.iter().sum::<u64>().max(1) as f64;
+    let turret_mode_share_pct = [
+        agg.turret_mode_ticks[0] as f64 / tmode_denom * 100.0,
+        agg.turret_mode_ticks[1] as f64 / tmode_denom * 100.0,
+        agg.turret_mode_ticks[2] as f64 / tmode_denom * 100.0,
     ];
 
     let total_min = (agg.total_sec / 60.0).max(0.001);
@@ -413,6 +427,7 @@ fn run_batch(
         },
         beacon_ttk_med_sec: percentile_f32(&mut agg.beacon_ttk_sec, 0.50),
         dmg_share_pct: global_dmg_share_pct,
+        turret_mode_share_pct,
         pressure_field_drone_deaths: agg.pressure_field_drone_deaths,
         pressure_field_deaths_by_src: agg.pressure_field_deaths_by_src,
         pressure_field_deaths_by_profile: agg.pressure_field_deaths_by_profile,
@@ -510,7 +525,7 @@ fn print_report(r: &AggregatedReport) {
             p.dmg_share_pct[0],
             p.dmg_share_pct[1],
             p.dmg_share_pct[2],
-            p.dmg_share_pct[3],
+            p.dmg_share_pct[3] + p.dmg_share_pct[4] + p.dmg_share_pct[5],
         );
     }
     println!(
@@ -520,7 +535,22 @@ fn print_report(r: &AggregatedReport) {
         r.dmg_share_pct[0],
         r.dmg_share_pct[1],
         r.dmg_share_pct[2],
+        r.dmg_share_pct[3] + r.dmg_share_pct[4] + r.dmg_share_pct[5],
+    );
+    println!(
+        "  dmg_share_by_unit: Raider={:.1}% Archer={:.1}% Titan={:.1}% | TurretAuto={:.1}% Plasma={:.1}% Siege={:.1}%",
+        r.dmg_share_pct[0],
+        r.dmg_share_pct[1],
+        r.dmg_share_pct[2],
         r.dmg_share_pct[3],
+        r.dmg_share_pct[4],
+        r.dmg_share_pct[5],
+    );
+    println!(
+        "  turret_mode_share (Lv2-3): Auto={:.1}% Plasma={:.1}% Siege={:.1}%",
+        r.turret_mode_share_pct[0],
+        r.turret_mode_share_pct[1],
+        r.turret_mode_share_pct[2],
     );
 
     println!("\n[2] Pacing & Survival:");

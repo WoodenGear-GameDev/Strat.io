@@ -512,7 +512,13 @@ impl World {
                 continue;
             }
             let slot = match b.kind {
-                2 => 0,
+                2 => {
+                    if b.level >= 2 {
+                        let m = usize::from(b.meta & 0x03).min(2);
+                        self.metrics.turret_mode_ticks[m] += 1;
+                    }
+                    0
+                }
                 3 => 1,
                 1 => 2,
                 6 => 3,

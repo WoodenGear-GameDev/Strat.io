@@ -388,7 +388,7 @@ input:focus { border-color: var(--md-primary); }
 /* --- In-Game HUD --- */
 .hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; }
 .panel {
-  background: rgba(26, 28, 32, 0.72);
+  background: rgba(26, 28, 32, 0.5);
   border: 1px solid var(--md-outline-variant);
   border-radius: var(--md-radius-card);
   backdrop-filter: blur(16px);
@@ -475,7 +475,7 @@ input:focus { border-color: var(--md-primary); }
   height: 26px;
   border-radius: 10px;
   border: 1px solid var(--md-outline);
-  background: rgba(40, 44, 50, 0.72);
+  background: rgba(40, 44, 50, 0.52);
   color: var(--md-on-surface-variant);
   display: grid;
   place-items: center;
@@ -494,7 +494,7 @@ input:focus { border-color: var(--md-primary); }
   padding: 3px 10px;
   border-radius: 14px;
   border: 1px solid var(--md-outline);
-  background: rgba(26, 28, 32, 0.72);
+  background: rgba(26, 28, 32, 0.5);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: var(--md-on-surface-variant);
@@ -549,7 +549,9 @@ input:focus { border-color: var(--md-primary); }
   padding: 0 12px;
   border-radius: var(--md-radius-pill);
   border: 1px solid var(--md-outline-variant);
-  background: var(--md-surface-container);
+  background: rgba(31, 34, 39, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   color: var(--md-on-surface-variant);
   font-size: 12px;
   font-weight: 700;
@@ -575,7 +577,7 @@ input:focus { border-color: var(--md-primary); }
   gap: 8px;
   padding: 7px;
   border-radius: var(--md-radius-card);
-  background: rgba(40, 44, 50, 0.78);
+  background: rgba(40, 44, 50, 0.56);
   border: 1px solid rgba(52, 229, 181, 0.45);
   box-shadow: var(--md-shadow-md);
   z-index: 14;
@@ -591,7 +593,7 @@ input:focus { border-color: var(--md-primary); }
   max-width: min(360px, calc(100vw - 24px));
   padding: 12px 14px;
   border-radius: 22px;
-  background: rgba(40, 44, 50, 0.8);
+  background: rgba(40, 44, 50, 0.58);
   border: 1px solid var(--md-outline);
   box-shadow: var(--md-shadow-md);
   display: flex;
@@ -677,7 +679,7 @@ input:focus { border-color: var(--md-primary); }
   gap: 6px;
   padding: 6px 8px;
   border-radius: 24px;
-  background: rgba(31, 34, 39, 0.76);
+  background: rgba(31, 34, 39, 0.54);
   border: 1px solid var(--md-outline);
   box-shadow: var(--md-shadow-md);
   overflow-x: auto;

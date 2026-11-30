@@ -170,7 +170,12 @@ impl World {
                                 if !protected {
                                     let is_turret_shot = (20..=22).contains(&p.src_tag);
                                     let dmg_amt = if is_turret_shot {
-                                        (f32::from(p.damage) * turret_b_mult).round().max(1.0) as u16
+                                        let mult = if p.building_dmg_mult > 0.0 {
+                                            p.building_dmg_mult
+                                        } else {
+                                            turret_b_mult
+                                        };
+                                        (f32::from(p.damage) * mult).round().max(1.0) as u16
                                     } else {
                                         p.damage
                                     };
@@ -222,8 +227,8 @@ impl World {
                     }
                 }
 
-                if p.splash_radius > 0.0 {
-                    let splash_dmg = (p.damage / 2).max(1);
+                if p.splash_radius > 0.0 && p.splash_dmg_ratio > 0.0 {
+                    let splash_dmg = (f32::from(p.damage) * p.splash_dmg_ratio).round().max(1.0) as u16;
                     unit_grid.for_each_in_radius(
                         impact_x,
                         impact_y,
@@ -284,7 +289,9 @@ impl World {
                             0 => 0,
                             1 => 1,
                             2 => 2,
-                            20..=22 => 3,
+                            20 => 3,
+                            21 => 4,
+                            22 => 5,
                             _ => 1,
                         };
                         self.metrics.profile_dmg_by_src[p_idx][s_idx] += u64::from(dealt);

@@ -43,6 +43,31 @@ struct ReporterConfig {
     http: reqwest::Client,
 }
 
+struct LatestSnapshot {
+    pending: std::sync::Mutex<Option<Vec<u8>>>,
+    notify: tokio::sync::Notify,
+}
+
+impl LatestSnapshot {
+    fn new() -> Self {
+        Self {
+            pending: std::sync::Mutex::new(None),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn set(&self, bytes: Vec<u8>) {
+        if let Ok(mut guard) = self.pending.lock() {
+            *guard = Some(bytes);
+        }
+        self.notify.notify_one();
+    }
+
+    fn take(&self) -> Option<Vec<u8>> {
+        self.pending.lock().ok().and_then(|mut g| g.take())
+    }
+}
+
 enum RoomEvent {
     Join {
         conn_id: ConnId,
@@ -50,7 +75,8 @@ enum RoomEvent {
         name: String,
         skin_id: u16,
         team_id: u8,
-        tx: mpsc::UnboundedSender<Vec<u8>>,
+        ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
+        snap_slot: std::sync::Arc<LatestSnapshot>,
     },
     Command {
         conn_id: ConnId,
@@ -131,12 +157,27 @@ async fn handle_socket(
     jwt_secret: String,
 ) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let snap_slot = std::sync::Arc::new(LatestSnapshot::new());
+    let snap_slot_writer = snap_slot.clone();
 
     let writer = tokio::spawn(async move {
-        while let Some(bytes) = out_rx.recv().await {
-            if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
-                break;
+        loop {
+            tokio::select! {
+                biased;
+                maybe_ctrl = ctrl_rx.recv() => {
+                    let Some(bytes) = maybe_ctrl else { break; };
+                    if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+                _ = snap_slot_writer.notify.notified() => {
+                    while let Some(bytes) = snap_slot_writer.take() {
+                        if ws_tx.send(Message::Binary(bytes.into())).await.is_err() {
+                            return;
+                        }
+                    }
+                }
             }
         }
     });
@@ -176,7 +217,8 @@ async fn handle_socket(
                             name,
                             skin_id: resolved_skin,
                             team_id,
-                            tx: out_tx.clone(),
+                            ctrl_tx: ctrl_tx.clone(),
+                            snap_slot: snap_slot.clone(),
                         })
                         .await;
                 }
@@ -198,7 +240,8 @@ async fn handle_socket(
 
 struct ClientSession {
     player_id: PlayerId,
-    tx: mpsc::UnboundedSender<Vec<u8>>,
+    ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
+    snap_slot: std::sync::Arc<LatestSnapshot>,
 }
 
 fn spawn_report_match(reporter: &ReporterConfig, ev: &GameOverEvent) {
@@ -256,9 +299,16 @@ async fn run_room(
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "logs/live.jsonl".to_string());
-    match world.enable_telemetry(&log_path) {
-        Ok(()) => info!("Telemetry logging enabled -> {log_path}"),
-        Err(e) => warn!("Failed to enable telemetry at {log_path}: {e}"),
+    if matches!(
+        log_path.to_ascii_lowercase().as_str(),
+        "off" | "none" | "false" | "0" | "disabled"
+    ) {
+        info!("Telemetry logging disabled (STRATIO_LOG_JSONL={log_path})");
+    } else {
+        match world.enable_telemetry(&log_path) {
+            Ok(()) => info!("Telemetry logging enabled -> {log_path}"),
+            Err(e) => warn!("Failed to enable telemetry at {log_path}: {e}"),
+        }
     }
     let mut sessions: HashMap<ConnId, ClientSession> = HashMap::new();
     let mut interval = tokio::time::interval(Duration::from_millis(tick_ms));
@@ -301,7 +351,7 @@ async fn run_room(
                                     reason: ev.reason,
                                 }
                                 .encode();
-                                let _ = session.tx.send(msg);
+                                let _ = session.ctrl_tx.send(msg);
                             }
                         }
                     }
@@ -309,7 +359,7 @@ async fn run_room(
                 if world.players.len() != prev_players {
                     let meta = world.build_player_meta().encode();
                     for s in sessions.values() {
-                        let _ = s.tx.send(meta.clone());
+                        let _ = s.ctrl_tx.send(meta.clone());
                     }
                 }
 
@@ -320,7 +370,7 @@ async fn run_room(
                         if let Some(encoded) =
                             world.encode_snapshot_for_player(session.player_id, &meta)
                         {
-                            let _ = session.tx.send(encoded);
+                            session.snap_slot.set(encoded);
                         }
                     }
                 }
@@ -330,7 +380,7 @@ async fn run_room(
                     last_lb_sent = tick_start;
                     let lb = world.build_leaderboard().encode();
                     for session in sessions.values() {
-                        let _ = session.tx.send(lb.clone());
+                        let _ = session.ctrl_tx.send(lb.clone());
                     }
                 }
 
@@ -375,7 +425,8 @@ fn handle_room_event(
             name,
             skin_id,
             team_id,
-            tx,
+            ctrl_tx,
+            snap_slot,
         } => {
             if sessions.contains_key(&conn_id) {
                 return;
@@ -387,13 +438,20 @@ fn handle_room_event(
                 tick_rate: world.config.world.tick_rate,
             }
             .encode();
-            let _ = tx.send(welcome);
+            let _ = ctrl_tx.send(welcome);
 
-            sessions.insert(conn_id, ClientSession { player_id, tx });
+            sessions.insert(
+                conn_id,
+                ClientSession {
+                    player_id,
+                    ctrl_tx,
+                    snap_slot,
+                },
+            );
 
             let meta = world.build_player_meta().encode();
             for s in sessions.values() {
-                let _ = s.tx.send(meta.clone());
+                let _ = s.ctrl_tx.send(meta.clone());
             }
         }
         RoomEvent::Command { conn_id, msg } => {
@@ -406,12 +464,12 @@ fn handle_room_event(
                     server_tick: world.tick,
                 }
                 .encode();
-                let _ = session.tx.send(pong);
+                let _ = session.ctrl_tx.send(pong);
                 return;
             }
             if let Some(err_code) = world.apply_command(session.player_id, msg) {
                 let err = ServerMessage::ActionError { code: err_code }.encode();
-                let _ = session.tx.send(err);
+                let _ = session.ctrl_tx.send(err);
             }
         }
         RoomEvent::Disconnect { conn_id } => {
@@ -419,7 +477,7 @@ fn handle_room_event(
                 world.remove_player(session.player_id);
                 let meta = world.build_player_meta().encode();
                 for s in sessions.values() {
-                    let _ = s.tx.send(meta.clone());
+                    let _ = s.ctrl_tx.send(meta.clone());
                 }
             }
         }

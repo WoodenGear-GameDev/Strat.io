@@ -224,6 +224,11 @@ impl World {
             } else {
                 (0, 0)
             };
+            let reconfig_ds = if b.hp > 0 && b.kind == 2 && b.reconfig_left_sec > 0.0 {
+                (b.reconfig_left_sec * 10.0).ceil().clamp(1.0, 255.0) as u8
+            } else {
+                0
+            };
             buildings.push(SnapshotBuilding {
                 id: b.id,
                 owner_id: b.owner_id,
@@ -237,6 +242,7 @@ impl World {
                 angle: b.angle,
                 repair_ds,
                 repair_total_ds,
+                reconfig_ds,
             });
         }
         // Global Beacon spawn telegraphs visible through fog of war (hp = 0, max_hp = remaining deciseconds)
@@ -397,7 +403,8 @@ impl World {
             + 2
             + heats.len() * SNAPSHOT_HEAT_BYTES
             + 2
-            + essence.len() * SNAPSHOT_ESSENCE_BYTES;
+            + essence.len() * SNAPSHOT_ESSENCE_BYTES
+            + 2;
         let mut out = Vec::with_capacity(cap);
         write_snapshot_header(
             &mut out,
@@ -437,6 +444,7 @@ impl World {
             out.push(b.angle);
             out.push(b.repair_ds);
             out.push(b.repair_total_ds);
+            out.push(b.reconfig_ds);
         }
 
         out.extend_from_slice(&(units.len() as u16).to_le_bytes());
@@ -492,6 +500,8 @@ impl World {
             out.extend_from_slice(&e.y.to_le_bytes());
             out.extend_from_slice(&e.amount.to_le_bytes());
         }
+
+        out.extend_from_slice(&player.processed_cmd_seq.to_le_bytes());
 
         Some(out)
     }

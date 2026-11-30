@@ -154,7 +154,15 @@ export function drawBuildings(
     }
 
     if (state.interaction.kind === "building_card" && b.id === state.interaction.buildingId) {
-      const range = cfg?.levels[b.level - 1]?.range ?? 0;
+      let range = cfg?.levels[b.level - 1]?.range ?? 0;
+      if (b.kind === 2 && cfg?.modes) {
+        const tMode = b.meta & 0x03;
+        const mCfg = cfg.modes.find((m) => m.mode_id === tMode) ?? cfg.modes[0];
+        if (mCfg && b.level >= mCfg.min_level) {
+          const idx = Math.max(0, b.level - mCfg.min_level);
+          range = mCfg.levels[Math.min(idx, mCfg.levels.length - 1)]?.range ?? range;
+        }
+      }
       if (range > 0) {
         ctx.strokeStyle = "rgba(232, 197, 132, 0.30)";
         ctx.setLineDash([6, 6]);
@@ -270,18 +278,55 @@ export function drawBuildings(
           rad = prevRad + diff * 0.35;
         }
         state.turretRenderAngles.set(b.id, rad);
+        const tMode = b.meta & 0x03;
+        const reconfiguring = b.reconfigDs > 0;
         ctx.fillStyle = isOwn ? "#385b96" : isHive ? "#1b5e3a" : "#a6454c";
         ctx.beginPath();
         ctx.arc(x, y, 16, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(rad);
-        ctx.fillStyle = "#c2c7cf";
-        ctx.fillRect(0, -4.5, 29, 9);
-        ctx.strokeRect(0, -4.5, 29, 9);
+        if (reconfiguring) ctx.globalAlpha = 0.45;
+        if (tMode === 1) {
+          // Плазма / Мортира: широкий ствол с энергетическим ядром
+          ctx.fillStyle = "#94a3b8";
+          ctx.fillRect(2, -7.5, 22, 15);
+          ctx.strokeRect(2, -7.5, 22, 15);
+          ctx.fillStyle = isOwn ? "#38bdf8" : isHive ? "#4ade80" : "#fb7185";
+          ctx.beginPath();
+          ctx.arc(13, 0, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (tMode === 2) {
+          // Осадная / Рейлган: длинный рельсовый ствол с направляющими
+          ctx.fillStyle = "#cbd5e1";
+          ctx.fillRect(2, -3.5, 34, 7);
+          ctx.strokeRect(2, -3.5, 34, 7);
+          ctx.fillStyle = isOwn ? "#60a5fa" : "#f87171";
+          ctx.fillRect(6, -7.5, 21, 2.5);
+          ctx.fillRect(6, 5.0, 21, 2.5);
+        } else {
+          // Автопушка: сдвоенный тонкий ствол
+          ctx.fillStyle = "#c2c7cf";
+          ctx.fillRect(3, -5.5, 25, 3.6);
+          ctx.strokeRect(3, -5.5, 25, 3.6);
+          ctx.fillRect(3, 1.9, 25, 3.6);
+          ctx.strokeRect(3, 1.9, 25, 3.6);
+        }
         ctx.restore();
+
+        if (reconfiguring) {
+          const frac = Math.min(1, b.reconfigDs / 35);
+          ctx.save();
+          ctx.strokeStyle = "#f59e0b";
+          ctx.lineWidth = 3.2;
+          ctx.beginPath();
+          ctx.arc(x, y, 21, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+          ctx.stroke();
+          ctx.restore();
+        }
         break;
       }
       case 3: {
@@ -574,31 +619,49 @@ export function drawProjectiles(
     if (!isOwn && !isPointInVision(x, y, visionCircles)) continue;
 
     if (p.kind === 1) {
+      // Archer projectile
       ctx.fillStyle = isOwn ? "#e09f5a" : isHive ? "#22c55e" : "#c95b62";
       ctx.strokeStyle = "#0e1013";
       ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(x, y, 8, 0, Math.PI * 2);
+      ctx.arc(x, y, 5.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     } else if (p.kind === 2) {
-      ctx.fillStyle = isOwn ? "#81c995" : isHive ? "#4ade80" : "#f28b82";
-      ctx.strokeStyle = isHive ? "#0b2e1b" : "#10141c";
+      // Plasma mortar orb
+      ctx.fillStyle = isOwn ? "rgba(56, 189, 248, 0.28)" : isHive ? "rgba(74, 222, 128, 0.28)" : "rgba(251, 113, 133, 0.28)";
+      ctx.beginPath();
+      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = isOwn ? "#38bdf8" : isHive ? "#4ade80" : "#fb7185";
+      ctx.strokeStyle = "#0e1013";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(x, y, isHive ? 6 : 5, 0, Math.PI * 2);
+      ctx.arc(x, y, 6.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
-      if (isHive) {
-        ctx.fillStyle = "#dcfce7";
-        ctx.beginPath();
-        ctx.arc(x, y, 2.4, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.fillStyle = "#f0f9ff";
+      ctx.beginPath();
+      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.kind === 3) {
+      // Siege railgun slug
+      ctx.fillStyle = isOwn ? "#93c5fd" : isHive ? "#86efac" : "#fca5a5";
+      ctx.strokeStyle = "#0e1013";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+      ctx.fill();
     } else {
+      // Autocannon fast tracer
       ctx.fillStyle = isOwn ? "#e8c584" : isHive ? "#4ade80" : "#f28b82";
       ctx.beginPath();
-      ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+      ctx.arc(x, y, 3.6, 0, Math.PI * 2);
       ctx.fill();
     }
   }

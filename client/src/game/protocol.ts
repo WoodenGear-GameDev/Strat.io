@@ -25,6 +25,7 @@ export interface SnapshotBuilding {
   angle: number;
   repairDs: number;
   repairTotalDs: number;
+  reconfigDs: number;
 }
 
 export interface SnapshotUnit {
@@ -107,6 +108,7 @@ export type ServerMessage =
       attractors: SnapshotAttractor[];
       heats: SnapshotHeat[];
       essence: SnapshotEssence[];
+      ackCmdSeq: number;
     }
   | { type: "PlayerMeta"; players: PlayerMetaEntry[] }
   | { type: "MatchLeaderboard"; entries: LeaderboardEntry[] }
@@ -323,6 +325,7 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
           angle: readU8(),
           repairDs: readU8(),
           repairTotalDs: readU8(),
+          reconfigDs: readU8(),
         });
       }
 
@@ -406,6 +409,11 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
         }
       }
 
+      let ackCmdSeq = 0;
+      if (pos + 2 <= data.length) {
+        ackCmdSeq = readU16();
+      }
+
       return {
         type: "Snapshot",
         tick,
@@ -424,6 +432,7 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
         attractors,
         heats,
         essence,
+        ackCmdSeq,
       };
     }
     case 0x83: {

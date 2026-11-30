@@ -21,8 +21,9 @@
     "teleport_charge_sec": 1.05,
     "max_base_speed": 155.0,
     "turret_building_dmg_mult": 1.30,
-    "raider_fortified_dmg_mult": 0.55,
-    "raider_generator_dmg_mult": 1.15,
+    "turret_reconfig_sec": 3.5,
+    "raider_fortified_dmg_mult": 0.45,
+    "raider_generator_dmg_mult": 1.70,
     "drone_kill_score_mult": 0.04,
     "module_kill_score_mult": 0.20,
     "teleport_patrol_pull_speed": 320.0,
@@ -41,7 +42,7 @@
     "ring_margin": 60.0,
     "base_vision_extra": 360.0,
     "node_vision_extra": 220.0,
-    "unit_vision_radius": 290.0,
+    "unit_vision_radius": 360.0,
     "server_fog_pad": 36.0,
     "trophy_sell_refund_ratio": 0.5,
     "unit_kill_energy_refund_ratio": 0.35,
@@ -107,7 +108,7 @@
         },
         {
           "cost": 0.0,
-          "trophy_cost": 360.0,
+          "trophy_cost": 300.0,
           "energy_cap": 1050.0,
           "hp": 3000,
           "mass": 8.0,
@@ -177,47 +178,76 @@
         {
           "cost": 70.0,
           "trophy_cost": 0.0,
-          "hp": 360,
+          "hp": 300,
           "mass": 0.6,
           "income_per_sec": 0.0,
-          "fire_rate": 1.10,
-          "damage": 14.0,
-          "range": 310.0,
-          "projectile_speed": 620.0,
+          "fire_rate": 2.50,
+          "damage": 8.0,
+          "range": 280.0,
+          "projectile_speed": 780.0,
           "spawn_interval_sec": 0.0,
           "unit_cap_bonus": 0,
-          "shot_cost": 1.0,
-          "splash_radius": 18.0
+          "shot_cost": 0.5,
+          "splash_radius": 0.0
         },
         {
           "cost": 160.0,
           "trophy_cost": 0.0,
-          "hp": 620,
+          "hp": 520,
           "mass": 1.0,
           "income_per_sec": 0.0,
-          "fire_rate": 1.25,
-          "damage": 24.0,
-          "range": 340.0,
-          "projectile_speed": 660.0,
+          "fire_rate": 2.70,
+          "damage": 13.0,
+          "range": 300.0,
+          "projectile_speed": 820.0,
           "spawn_interval_sec": 0.0,
           "unit_cap_bonus": 0,
-          "shot_cost": 2.0,
-          "splash_radius": 22.0
+          "shot_cost": 1.0,
+          "splash_radius": 0.0
         },
         {
           "cost": 360.0,
           "trophy_cost": 0.0,
-          "hp": 860,
+          "hp": 740,
           "mass": 1.4,
           "income_per_sec": 0.0,
-          "fire_rate": 1.40,
-          "damage": 40.0,
-          "range": 370.0,
-          "projectile_speed": 700.0,
+          "fire_rate": 2.90,
+          "damage": 20.0,
+          "range": 320.0,
+          "projectile_speed": 860.0,
           "spawn_interval_sec": 0.0,
           "unit_cap_bonus": 0,
-          "shot_cost": 6.0,
-          "splash_radius": 32.0
+          "shot_cost": 2.0,
+          "splash_radius": 0.0
+        }
+      ],
+      "modes": [
+        {
+          "mode_id": 0,
+          "name": "Автопушка",
+          "min_level": 1,
+          "levels": [
+            { "damage": 8.0, "fire_rate": 2.50, "range": 280.0, "projectile_speed": 780.0, "shot_cost": 0.5, "splash_radius": 0.0, "splash_dmg_ratio": 0.0, "building_dmg_mult": 1.0 },
+            { "damage": 13.0, "fire_rate": 2.70, "range": 300.0, "projectile_speed": 820.0, "shot_cost": 1.0, "splash_radius": 0.0, "splash_dmg_ratio": 0.0, "building_dmg_mult": 1.0 },
+            { "damage": 20.0, "fire_rate": 2.90, "range": 320.0, "projectile_speed": 860.0, "shot_cost": 2.0, "splash_radius": 0.0, "splash_dmg_ratio": 0.0, "building_dmg_mult": 1.0 }
+          ]
+        },
+        {
+          "mode_id": 1,
+          "name": "Плазма",
+          "min_level": 2,
+          "levels": [
+            { "damage": 25.0, "fire_rate": 1.00, "range": 295.0, "projectile_speed": 580.0, "shot_cost": 2.5, "splash_radius": 32.0, "splash_dmg_ratio": 0.45, "building_dmg_mult": 1.0 },
+            { "damage": 40.0, "fire_rate": 1.10, "range": 315.0, "projectile_speed": 600.0, "shot_cost": 5.5, "splash_radius": 38.0, "splash_dmg_ratio": 0.45, "building_dmg_mult": 1.0 }
+          ]
+        },
+        {
+          "mode_id": 2,
+          "name": "Осадная",
+          "min_level": 3,
+          "levels": [
+            { "damage": 100.0, "fire_rate": 0.55, "range": 340.0, "projectile_speed": 920.0, "shot_cost": 10.0, "splash_radius": 0.0, "splash_dmg_ratio": 0.0, "building_dmg_mult": 1.35 }
+          ]
         }
       ],
       "effects": {}
@@ -241,7 +271,7 @@
           "unit_cap_bonus": 3
         },
         {
-          "cost": 210.0,
+          "cost": 175.0,
           "trophy_cost": 0.0,
           "hp": 480,
           "mass": 1.3,
@@ -303,8 +333,8 @@
       "name": "Рейдер",
       "cost": 12.0,
       "radius": 8.5,
-      "hp": 145.0,
-      "damage": 22.0,
+      "hp": 80.0,
+      "damage": 13.0,
       "attack_cooldown_sec": 0.48,
       "speed": 255.0,
       "range": 0.0,
@@ -321,12 +351,12 @@
       "name": "Стрелок",
       "cost": 18.0,
       "radius": 9.5,
-      "hp": 85.0,
-      "damage": 25.0,
+      "hp": 145.0,
+      "damage": 35.0,
       "attack_cooldown_sec": 0.73,
       "speed": 175.0,
       "range": 265.0,
-      "aggro_range": 330.0,
+      "aggro_range": 350.0,
       "supply_cost": 2,
       "spawn_interval_mult": 1.25,
       "projectile_speed": 540.0,
@@ -337,10 +367,10 @@
     "titan": {
       "kind_id": 2,
       "name": "Титан",
-      "cost": 85.0,
+      "cost": 75.0,
       "radius": 14.0,
-      "hp": 860.0,
-      "damage": 65.0,
+      "hp": 1050.0,
+      "damage": 75.0,
       "attack_cooldown_sec": 0.85,
       "speed": 150.0,
       "range": 0.0,
@@ -375,11 +405,11 @@
     "attractor_initial_delay_sec": 18.0,
     "attractor_spawn_interval_sec": 45.0,
     "attractor_telegraph_sec": 20.0,
-    "attractor_hp": 55000,
-    "attractor_hp_by_ring": [27500, 55000, 100000],
+    "attractor_hp": 20000,
+    "attractor_hp_by_ring": [10000, 20000, 38000],
     "attractor_radius": 36.0,
-    "attractor_trophy_reward": 1600.0,
-    "attractor_trophy_by_ring": [800.0, 1600.0, 2500.0],
+    "attractor_trophy_reward": 800.0,
+    "attractor_trophy_by_ring": [400.0, 800.0, 1400.0],
     "attractor_energy_reward": 700.0,
     "attractor_energy_by_ring": [350.0, 700.0, 1200.0],
     "attractor_score_by_ring": [300.0, 500.0, 750.0]

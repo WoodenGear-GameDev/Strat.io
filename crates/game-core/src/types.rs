@@ -72,6 +72,13 @@ pub struct SquadMissionState {
     pub prev_hp_tick: u64,
     pub recent_dps_pct_per_sec: f32,
     pub watched_kill_target: Option<(u8, EntityId, f32, f32)>, // (0=beacon, 1=player_hq, id, x, y)
+    /// Human-like teleport preparation phase (0=none, 1=offensive, 2=escape)
+    pub pending_tp_kind: u8,
+    pub pending_tp_target_id: PlayerId,
+    pub pending_tp_pos: (f32, f32),
+    pub pending_tp_enemy_pos: (f32, f32),
+    pub pending_tp_fire_tick: u64,
+    pub next_offensive_tp_tick: u64,
 }
 
 impl Default for SquadMissionState {
@@ -92,6 +99,12 @@ impl Default for SquadMissionState {
             prev_hp_tick: 0,
             recent_dps_pct_per_sec: 0.0,
             watched_kill_target: None,
+            pending_tp_kind: 0,
+            pending_tp_target_id: 0,
+            pending_tp_pos: (0.0, 0.0),
+            pending_tp_enemy_pos: (0.0, 0.0),
+            pending_tp_fire_tick: 0,
+            next_offensive_tp_tick: 0,
         }
     }
 }
@@ -174,6 +187,7 @@ pub struct PlayerState {
     pub escape_tp_was_lv3: bool,
     pub base_move_target: Option<(f32, f32)>,
     pub base_focus_building_id: EntityId,
+    pub processed_cmd_seq: u16,
 }
 
 impl PlayerState {
@@ -214,6 +228,8 @@ pub struct Building {
     pub repair_total_sec: f32,
     pub repair_hp_left: u32,
     pub repair_hp_accum: f32,
+    pub reconfig_left_sec: f32,
+    pub last_mode_switch_sec: f32,
     pub last_fire_target_owner: PlayerId,
     pub last_fire_elapsed: f32,
 }
@@ -263,6 +279,8 @@ pub struct Projectile {
     pub damage: u16,
     pub ttl: f32,
     pub splash_radius: f32,
+    pub splash_dmg_ratio: f32,
+    pub building_dmg_mult: f32,
 }
 
 #[derive(Debug, Clone, Copy)]

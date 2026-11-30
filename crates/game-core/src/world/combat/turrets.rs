@@ -36,16 +36,17 @@ impl World {
             let unit_grid = &self.unit_grid;
             let building_grid = &self.building_grid;
             let building_snap = &self.building_world_snap;
-            let turret_cfg = config.building_by_kind(2);
 
             for b in &mut self.buildings {
                 if b.kind != 2 {
                     continue;
                 }
-                let Some(cfg) = turret_cfg else {
+                if b.reconfig_left_sec > 0.0 {
+                    b.reconfig_left_sec = (b.reconfig_left_sec - dt).max(0.0);
                     continue;
-                };
-                let Some(lvl) = cfg.levels.get((b.level as usize).saturating_sub(1)) else {
+                }
+                let turret_mode = b.meta & 0x03;
+                let Some(lvl) = config.turret_mode_stats(b.level, turret_mode) else {
                     continue;
                 };
                 if lvl.fire_rate <= 0.0 || lvl.range <= 0.0 {
@@ -349,10 +350,12 @@ impl World {
                     let base_dmg = lvl.damage;
                     let proj_speed = lvl.projectile_speed.max(120.0);
                     let splash_r = lvl.splash_radius.max(0.0);
-                    let src_tag = match b.level {
-                        1 => SRC_TURRET_1,
-                        2 => SRC_TURRET_2,
-                        _ => SRC_TURRET_3,
+                    let splash_ratio = lvl.splash_dmg_ratio.clamp(0.0, 1.0);
+                    let b_dmg_mult = lvl.building_dmg_mult.max(0.1);
+                    let (src_tag, proj_kind) = match turret_mode {
+                        1 => (SRC_TURRET_2, 2), // Plasma
+                        2 => (SRC_TURRET_3, 3), // Siege
+                        _ => (SRC_TURRET_1, 0), // Autocannon
                     };
 
                     let dx = tx - bx;
@@ -381,7 +384,7 @@ impl World {
                     new_projectiles.push(Projectile {
                         id: 0,
                         owner_id,
-                        kind: 0,
+                        kind: proj_kind,
                         src_tag,
                         x: bx,
                         y: by,
@@ -395,6 +398,8 @@ impl World {
                         damage: dmg_u16,
                         ttl: flight_sec,
                         splash_radius: splash_r,
+                        splash_dmg_ratio: splash_ratio,
+                        building_dmg_mult: b_dmg_mult,
                     });
                 }
             }

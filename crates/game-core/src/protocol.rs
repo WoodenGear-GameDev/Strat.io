@@ -77,6 +77,7 @@ pub struct SnapshotBuilding {
     pub angle: u8,
     pub repair_ds: u8,
     pub repair_total_ds: u8,
+    pub reconfig_ds: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +172,7 @@ pub enum ServerMessage {
         attractors: Vec<SnapshotAttractor>,
         heats: Vec<SnapshotHeat>,
         essence: Vec<SnapshotEssence>,
+        ack_cmd_seq: u16,
     },
     PlayerMeta {
         players: Vec<PlayerMetaEntry>,
@@ -318,7 +320,7 @@ impl ClientMessage {
 
 pub const SNAPSHOT_HEADER_BYTES: usize = 26;
 pub const SNAPSHOT_ZONE_BYTES: usize = 21;
-pub const SNAPSHOT_BUILDING_BYTES: usize = 26;
+pub const SNAPSHOT_BUILDING_BYTES: usize = 27;
 pub const SNAPSHOT_UNIT_BYTES: usize = 22;
 pub const SNAPSHOT_PROJECTILE_BYTES: usize = 17;
 pub const SNAPSHOT_TELEPORT_BYTES: usize = 13;
@@ -422,6 +424,7 @@ impl ServerMessage {
                 attractors,
                 heats,
                 essence,
+                ack_cmd_seq,
             } => {
                 write_snapshot_header(
                     &mut out,
@@ -461,6 +464,7 @@ impl ServerMessage {
                     out.push(b.angle);
                     out.push(b.repair_ds);
                     out.push(b.repair_total_ds);
+                    out.push(b.reconfig_ds);
                 }
 
                 out.extend_from_slice(&(units.len() as u16).to_le_bytes());
@@ -516,6 +520,8 @@ impl ServerMessage {
                     out.extend_from_slice(&e.y.to_le_bytes());
                     out.extend_from_slice(&e.amount.to_le_bytes());
                 }
+
+                out.extend_from_slice(&ack_cmd_seq.to_le_bytes());
             }
             Self::PlayerMeta { players } => {
                 out.push(0x83);

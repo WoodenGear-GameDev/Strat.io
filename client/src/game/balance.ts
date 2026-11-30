@@ -23,12 +23,31 @@ export interface BuildingEffectsConfig {
   engine_cost_mult?: number;
 }
 
+export interface TurretModeLevelConfig {
+  damage: number;
+  fire_rate: number;
+  range: number;
+  projectile_speed: number;
+  shot_cost?: number;
+  splash_radius?: number;
+  splash_dmg_ratio?: number;
+  building_dmg_mult?: number;
+}
+
+export interface TurretModeConfig {
+  mode_id: number;
+  name: string;
+  min_level: number;
+  levels: TurretModeLevelConfig[];
+}
+
 export interface BuildingConfig {
   kind_id: number;
   name: string;
   radius: number;
   max_per_player?: number;
   levels: BuildingLevelConfig[];
+  modes?: TurretModeConfig[];
   effects?: BuildingEffectsConfig;
 }
 

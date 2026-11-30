@@ -141,8 +141,11 @@ pub struct SimMetrics {
     pub profile_lv3_factories_ticks: [u64; NUM_BOT_PROFILES],
     pub profile_lv3_generators_ticks: [u64; NUM_BOT_PROFILES],
     pub profile_lv3_nodes_ticks: [u64; NUM_BOT_PROFILES],
-    /// Per-profile damage dealt by source: [0]=Raider, [1]=Gunner, [2]=Titan, [3]=Turret
-    pub profile_dmg_by_src: [[u64; 4]; NUM_BOT_PROFILES],
+    /// Per-profile damage dealt by source: [0]=Raider, [1]=Gunner, [2]=Titan, [3]=TurretAuto, [4]=TurretPlasma, [5]=TurretSiege
+    pub profile_dmg_by_src: [[u64; 6]; NUM_BOT_PROFILES],
+    /// Live Lv2-3 turret mode ticks: [0]=Autocannon, [1]=Plasma, [2]=Siege
+    #[serde(default)]
+    pub turret_mode_ticks: [u64; 3],
     /// Cross-ring kill breakdown: [0]=r2_to_r1, [1]=r3_to_r2, [2]=r3_to_r1
     pub cross_ring_kills_by_pair: [u32; 3],
     /// Cross-ring kill cause: [0]=drones, [1]=turrets_or_combo

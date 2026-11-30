@@ -110,12 +110,12 @@ impl BalanceConfig {
             match kind_id {
                 1 => UnitFastStats {
                     radius: 9.5,
-                    hp: 85.0,
-                    damage: 25.0,
+                    hp: 145.0,
+                    damage: 35.0,
                     attack_cooldown_sec: 0.73,
                     speed: 175.0,
                     range: 265.0,
-                    aggro_range: 330.0,
+                    aggro_range: 350.0,
                     cost: 18.0,
                     supply_cost: 2,
                     spawn_interval_mult: 1.25,
@@ -126,13 +126,13 @@ impl BalanceConfig {
                 },
                 2 => UnitFastStats {
                     radius: 14.0,
-                    hp: 860.0,
-                    damage: 65.0,
+                    hp: 1050.0,
+                    damage: 75.0,
                     attack_cooldown_sec: 0.85,
                     speed: 150.0,
                     range: 0.0,
                     aggro_range: 290.0,
-                    cost: 85.0,
+                    cost: 75.0,
                     supply_cost: 3,
                     spawn_interval_mult: 2.4,
                     projectile_speed: 0.0,
@@ -142,8 +142,8 @@ impl BalanceConfig {
                 },
                 _ => UnitFastStats {
                     radius: 8.5,
-                    hp: 145.0,
-                    damage: 22.0,
+                    hp: 80.0,
+                    damage: 13.0,
                     attack_cooldown_sec: 0.48,
                     speed: 255.0,
                     range: 0.0,
@@ -203,6 +203,38 @@ impl BalanceConfig {
         (self.node_hex_radius().max(1) as f32) * self.world.hex_size * 1.7320508
     }
 
+    pub fn turret_mode_stats(&self, level: u8, mode: u8) -> Option<TurretModeLevelConfig> {
+        let cfg = self.building_by_kind(2)?;
+        if let Some(m) = cfg.modes.iter().find(|m| m.mode_id == mode) {
+            if level >= m.min_level {
+                let idx = (level as usize).saturating_sub(m.min_level.max(1) as usize);
+                if let Some(st) = m.levels.get(idx).or_else(|| m.levels.last()) {
+                    return Some(st.clone());
+                }
+            }
+        }
+        // Fallback to Autocannon (mode 0) or legacy BuildingLevelConfig
+        if mode != 0 {
+            if let Some(m) = cfg.modes.iter().find(|m| m.mode_id == 0) {
+                let idx = (level as usize).saturating_sub(m.min_level.max(1) as usize);
+                if let Some(st) = m.levels.get(idx).or_else(|| m.levels.last()) {
+                    return Some(st.clone());
+                }
+            }
+        }
+        let lvl = cfg.levels.get((level as usize).saturating_sub(1))?;
+        Some(TurretModeLevelConfig {
+            damage: lvl.damage,
+            fire_rate: lvl.fire_rate,
+            range: lvl.range,
+            projectile_speed: lvl.projectile_speed,
+            shot_cost: lvl.shot_cost,
+            splash_radius: lvl.splash_radius,
+            splash_dmg_ratio: if lvl.splash_radius > 0.0 { 0.5 } else { 0.0 },
+            building_dmg_mult: self.world.turret_building_dmg_mult.max(0.1),
+        })
+    }
+
     #[inline]
     pub fn hq_zone_radius(&self, level: u8) -> f32 {
         if level <= 1 {
@@ -250,6 +282,8 @@ pub struct WorldConfig {
     pub max_base_speed: f32,
     #[serde(default = "default_turret_building_dmg_mult")]
     pub turret_building_dmg_mult: f32,
+    #[serde(default = "default_turret_reconfig_sec")]
+    pub turret_reconfig_sec: f32,
     #[serde(default = "default_raider_fortified_dmg_mult")]
     pub raider_fortified_dmg_mult: f32,
     #[serde(default = "default_raider_generator_dmg_mult")]
@@ -390,11 +424,14 @@ fn default_max_base_speed() -> f32 {
 fn default_turret_building_dmg_mult() -> f32 {
     1.30
 }
+fn default_turret_reconfig_sec() -> f32 {
+    3.5
+}
 fn default_raider_fortified_dmg_mult() -> f32 {
-    0.55
+    0.45
 }
 fn default_raider_generator_dmg_mult() -> f32 {
-    1.15
+    1.70
 }
 fn default_drone_kill_score_mult() -> f32 {
     0.04
@@ -451,7 +488,7 @@ fn default_node_vision_extra() -> f32 {
     220.0
 }
 fn default_unit_vision_radius() -> f32 {
-    290.0
+    360.0
 }
 fn default_server_fog_pad() -> f32 {
     36.0
@@ -542,7 +579,42 @@ pub struct BuildingConfig {
     pub max_per_player: Option<u32>,
     pub levels: Vec<BuildingLevelConfig>,
     #[serde(default)]
+    pub modes: Vec<TurretModeConfig>,
+    #[serde(default)]
     pub effects: BuildingEffectsConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TurretModeConfig {
+    pub mode_id: u8,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_min_level")]
+    pub min_level: u8,
+    pub levels: Vec<TurretModeLevelConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TurretModeLevelConfig {
+    pub damage: f32,
+    pub fire_rate: f32,
+    pub range: f32,
+    pub projectile_speed: f32,
+    #[serde(default)]
+    pub shot_cost: f32,
+    #[serde(default)]
+    pub splash_radius: f32,
+    #[serde(default)]
+    pub splash_dmg_ratio: f32,
+    #[serde(default = "default_building_dmg_mult")]
+    pub building_dmg_mult: f32,
+}
+
+fn default_min_level() -> u8 {
+    1
+}
+fn default_building_dmg_mult() -> f32 {
+    1.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -693,11 +765,11 @@ impl Default for PveConfig {
             attractor_initial_delay_sec: 18.0,
             attractor_spawn_interval_sec: 45.0,
             attractor_telegraph_sec: 20.0,
-            attractor_hp: 55000,
-            attractor_hp_by_ring: [27500, 55000, 100000],
+            attractor_hp: 20000,
+            attractor_hp_by_ring: [10000, 20000, 38000],
             attractor_radius: 36.0,
-            attractor_trophy_reward: 1600.0,
-            attractor_trophy_by_ring: [800.0, 1600.0, 2500.0],
+            attractor_trophy_reward: 800.0,
+            attractor_trophy_by_ring: [400.0, 800.0, 1400.0],
             attractor_energy_reward: 700.0,
             attractor_energy_by_ring: [350.0, 700.0, 1200.0],
             attractor_score_by_ring: [300.0, 500.0, 750.0],

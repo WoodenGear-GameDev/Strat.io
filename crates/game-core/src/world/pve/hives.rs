@@ -304,6 +304,7 @@ impl World {
             escape_tp_was_lv3: false,
             base_move_target: None,
             base_focus_building_id: 0,
+            processed_cmd_seq: 0,
         };
 
         let zone = Zone {
@@ -337,6 +338,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            reconfig_left_sec: 0.0,
+            last_mode_switch_sec: -100.0,
             last_fire_target_owner: 0,
             last_fire_elapsed: -100.0,
         };
@@ -462,6 +465,7 @@ impl World {
         let Some((rel_x, rel_y)) = pos else {
             return false;
         };
+        let lvl = if kind == 2 { 1 } else { lvl };
         let hp = self
             .config
             .building_by_kind(kind)
@@ -495,6 +499,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            reconfig_left_sec: 0.0,
+            last_mode_switch_sec: -100.0,
             last_fire_target_owner: 0,
             last_fire_elapsed: -100.0,
         });

@@ -62,6 +62,8 @@ impl World {
                             damage,
                             ttl: flight_sec,
                             splash_radius: 0.0,
+                            splash_dmg_ratio: 0.0,
+                            building_dmg_mult: 1.0,
                         });
                     } else {
                         unit_damage_events.push((ti, damage, u.owner_id, u.kind));
@@ -139,6 +141,8 @@ impl World {
                             damage: b_dmg,
                             ttl: flight_sec,
                             splash_radius: 0.0,
+                            splash_dmg_ratio: 0.0,
+                            building_dmg_mult: 1.0,
                         });
                     } else {
                         building_damage_events.push((bi, b_dmg, u.owner_id, u.kind));

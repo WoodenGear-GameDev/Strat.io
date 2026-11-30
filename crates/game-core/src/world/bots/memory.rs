@@ -17,6 +17,8 @@ pub(super) struct OwnBuildingInfo {
     pub hp: u32,
     pub max_hp: u32,
     pub repairing: bool,
+    pub reconfig_left_sec: f32,
+    pub last_mode_switch_sec: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -160,7 +162,6 @@ impl World {
         let mut own_turret_power = 0.0_f32;
         let mut vision_circles = Vec::with_capacity(24);
 
-        let turret_cfg = self.config.building_by_kind(2);
         let node_vr = self.beacon_ext_radius() + self.config.world.node_vision_extra;
         let unit_vr = self.config.world.unit_vision_radius;
 
@@ -186,6 +187,8 @@ impl World {
                 hp: b.hp,
                 max_hp: b.max_hp,
                 repairing: b.repair_left_sec > 0.0,
+                reconfig_left_sec: b.reconfig_left_sec,
+                last_mode_switch_sec: b.last_mode_switch_sec,
             });
             match b.kind {
                 0 => {
@@ -203,8 +206,8 @@ impl World {
                         2 => 7.2,
                         _ => 11.5,
                     };
-                    if let Some(lvl) = turret_cfg.and_then(|c| c.levels.get(usize::from(b.level.saturating_sub(1)))) {
-                        turret_dps_drain += lvl.shot_cost * lvl.fire_rate;
+                    if let Some(st) = self.config.turret_mode_stats(b.level, b.meta & 0x03) {
+                        turret_dps_drain += st.shot_cost * st.fire_rate;
                     }
                 }
                 3 => {

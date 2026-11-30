@@ -109,7 +109,7 @@ export function applySnapshotToState(
   state.unitMotion.beginSnapshot();
   for (const u of msg.units) {
     nextUnitsScratch.set(u.id, u);
-    state.unitMotion.push(u.id, u.x, u.y, serverDtSec, 1250);
+    state.unitMotion.push(u.id, u.x, u.y, serverDtSec, tickDelta, 1250);
   }
   state.unitMotion.endSnapshot();
   for (const [id, oldU] of state.units) {
@@ -130,7 +130,7 @@ export function applySnapshotToState(
   state.zoneMotion.beginSnapshot();
   for (const z of msg.zones) {
     nextZonesScratch.set(z.playerId, z);
-    state.zoneMotion.push(z.playerId, z.x, z.y, serverDtSec, 1200);
+    state.zoneMotion.push(z.playerId, z.x, z.y, serverDtSec, tickDelta, 1200);
     const oldZ = state.zones.get(z.playerId);
     if (oldZ && Math.hypot(z.x - oldZ.x, z.y - oldZ.y) > 220) {
       state.teleportFlashes.push(
@@ -405,7 +405,7 @@ export function applySnapshotToState(
   state.projectileMotion.beginSnapshot();
   for (const p of msg.projectiles) {
     state.projectiles.set(p.id, p);
-    state.projectileMotion.push(p.id, p.x, p.y, serverDtSec, 1500);
+    state.projectileMotion.push(p.id, p.x, p.y, serverDtSec, tickDelta, 1500);
   }
   state.projectileMotion.endSnapshot();
 
@@ -415,7 +415,7 @@ export function applySnapshotToState(
   for (const e of msg.essence) {
     seenEssenceScratch.add(e.id);
     state.essence.set(e.id, e);
-    state.essenceMotion.push(e.id, e.x, e.y, serverDtSec, 900);
+    state.essenceMotion.push(e.id, e.x, e.y, serverDtSec, tickDelta, 900);
   }
   state.essenceMotion.endSnapshot();
   for (const [id, oldE] of state.essence) {

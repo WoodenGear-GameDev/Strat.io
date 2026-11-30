@@ -73,6 +73,8 @@ impl World {
             repair_total_sec: 0.0,
             repair_hp_left: 0,
             repair_hp_accum: 0.0,
+            reconfig_left_sec: 0.0,
+            last_mode_switch_sec: -100.0,
             last_fire_target_owner: 0,
             last_fire_elapsed: -100.0,
         });
