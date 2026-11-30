@@ -38,10 +38,12 @@
 | `0x87` | `Pong` | `client_time_ms: u32`, `server_tick: u32` | Ответ на `Ping`. |
 
 ### Детализация массивов в `0x82 Snapshot`
-- **Зоны (`zones`):** `player_id: u32`, `x: f32`, `y: f32`, `radius: f32`, `team_id: u8`, `skin_id: u16`, `flags: u8` *(бит 0 = защита новичка)*.
-- **Постройки (`buildings`):** `id: u32`, `owner_id: u32`, `kind: u8`, `level: u8`, `rel_x: f32`, `rel_y: f32`, `hp: u16`, `max_hp: u16`, `angle: u8` *(угол поворота турели `0..255`)*.
-- **Юниты (`units`):** `id: u32`, `owner_id: u32`, `kind: u8`, `x: f32`, `y: f32`, `hp: u16`, `max_hp: u16`.
-- **Снаряды (`projectiles`):** `id: u32`, `owner_id: u32`, `x: f32`, `y: f32`.
+Количества элементов и ID кодируются беззнаковым `varu32` (LEB128); координаты квантуются в `i16`/`u16` (`×4.0` для мировых координат и радиусов, `×16.0` для `rel_x`/`rel_y` построек), а опциональные поля (щит зоны, текущий `hp` при `hp == max_hp`, угол не-турелей, `repair_*`, `reconfig_ds`) опускаются при нулевых/полных значениях.
+- **Зоны (`zones`):** `player_id: varu32`, `x: f32`, `y: f32`, `radius_q: u16` (`×4`), `team_id: u8`, `skin_id: varu32`, `flags: u8`, опционально `shield_u8: u8` *(если `flags & 1 != 0`)*.
+- **Постройки (`buildings`):** `id: varu32`, `owner_id: varu32`, `packed: u8` (`kind:3b | level:2b | damaged:1b | repair:1b | reconfig:1b`), `meta: u8`, `rel_x_q: i16` (`×16`), `rel_y_q: i16` (`×16`), `max_hp: varu32`, опционально `hp: varu32`, `angle: u8` *(для `kind == 2 && hp > 0`)*, `repair_ds: u8, repair_total_ds: u8`, `reconfig_ds: u8`.
+- **Юниты (`units`):** `id: varu32`, `owner_id: varu32`, `packed: u8` (`squad:4b | intruder:1b | kind:2b | damaged:1b`), `x_q: i16` (`×4`), `y_q: i16` (`×4`), `max_hp: varu32`, опционально `hp: varu32`.
+- **Снаряды (`projectiles`):** `id: varu32`, `owner_id: varu32`, `kind: u8`, `x_q: i16` (`×4`), `y_q: i16` (`×4`).
+- **Телепорты (`teleports`), маяки (`attractors`), зоны боя (`heats`), орбы эссенции (`essence`):** аналогично используют `varu32` и квантованные `i16`/`u16` (`×4`), завершаясь полем `ack_cmd_seq: u16`.
 
 ---
 

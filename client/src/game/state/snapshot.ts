@@ -89,15 +89,18 @@ export function applySnapshotToState(
     if (rawInterval >= 12 && rawInterval <= 900) {
       const expectedMs = baseInterval * tickDelta;
       const jitter = Math.abs(rawInterval - expectedMs);
-      state.packetLossJitterMs = state.packetLossJitterMs * 0.8 + jitter * 0.2;
+      state.packetLossJitterMs = state.packetLossJitterMs * 0.85 + Math.min(120, jitter) * 0.15;
+      // EntityMotionTracker.push() splits multi-tick drops down to 1 nominal tick,
+      // so the interpolation window only needs 1 nominal tick plus a tight jitter cushion.
+      const maxInterval = Math.min(95, baseInterval * 1.8);
       const targetInterval = Math.min(
-        260,
-        Math.max(baseInterval * 0.9, Math.min(rawInterval, expectedMs) + state.packetLossJitterMs * 0.35),
+        maxInterval,
+        Math.max(baseInterval * 0.9, baseInterval + Math.min(25, state.packetLossJitterMs * 0.25)),
       );
       state.tickIntervalMs = state.tickIntervalMs * 0.72 + targetInterval * 0.28;
     }
   } else {
-    state.tickIntervalMs = Math.max(30, Math.min(260, baseInterval));
+    state.tickIntervalMs = Math.max(30, Math.min(95, baseInterval));
   }
   state.lastSnapArrivalMs = now;
   state.snapshotTime = now;

@@ -258,6 +258,11 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
     pos += 2;
     return v;
   };
+  const readI16 = (): number => {
+    const v = view.getInt16(pos, true);
+    pos += 2;
+    return v;
+  };
   const readU32 = (): number => {
     const v = view.getUint32(pos, true);
     pos += 4;
@@ -267,6 +272,17 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
     const v = view.getFloat32(pos, true);
     pos += 4;
     return v;
+  };
+  const readVarU32 = (): number => {
+    let val = 0;
+    let shift = 0;
+    while (pos < data.length) {
+      const b = data[pos++];
+      val |= (b & 0x7f) << shift;
+      if ((b & 0x80) === 0) return val >>> 0;
+      shift += 7;
+    }
+    return val >>> 0;
   };
   const readString = (): string => {
     const len = readU16();
@@ -294,117 +310,153 @@ export function decodeServerMessage(data: Uint8Array): ServerMessage | null {
       const unitCap = readU16();
       const teleportCdSec = readU8();
 
-      const zoneCount = readU16();
+      const zoneCount = readVarU32();
       const zones: SnapshotZone[] = [];
       for (let i = 0; i < zoneCount; i++) {
+        const playerId = readVarU32();
+        const x = readF32();
+        const y = readF32();
+        const radius = readU16() * 0.25;
+        const teamId = readU8();
+        const skinId = readVarU32();
+        const flags = readU8();
+        const shieldU8 = (flags & 1) !== 0 ? readU8() : 0;
         zones.push({
-          playerId: readU32(),
-          x: readF32(),
-          y: readF32(),
-          radius: readF32(),
-          teamId: readU8(),
-          skinId: readU16(),
-          flags: readU8(),
-          shieldU8: readU8(),
+          playerId,
+          x,
+          y,
+          radius,
+          teamId,
+          skinId,
+          flags,
+          shieldU8,
         });
       }
 
-      const buildingCount = readU16();
+      const buildingCount = readVarU32();
       const buildings: SnapshotBuilding[] = [];
       for (let i = 0; i < buildingCount; i++) {
+        const id = readVarU32();
+        const ownerId = readVarU32();
+        const packed = readU8();
+        const kind = packed & 0x07;
+        const level = (packed >> 3) & 0x03;
+        const isDamaged = (packed & 0x20) !== 0;
+        const hasRepair = (packed & 0x40) !== 0;
+        const hasReconfig = (packed & 0x80) !== 0;
+        const meta = readU8();
+        const relX = readI16() * 0.0625;
+        const relY = readI16() * 0.0625;
+        const maxHp = readVarU32();
+        const hp = isDamaged ? readVarU32() : maxHp;
+        const angle = kind === 2 && hp > 0 ? readU8() : 0;
+        const repairDs = hasRepair ? readU8() : 0;
+        const repairTotalDs = hasRepair ? readU8() : 0;
+        const reconfigDs = hasReconfig ? readU8() : 0;
         buildings.push({
-          id: readU32(),
-          ownerId: readU32(),
-          kind: readU8(),
-          level: readU8(),
-          meta: readU8(),
-          relX: readF32(),
-          relY: readF32(),
-          hp: readU16(),
-          maxHp: readU16(),
-          angle: readU8(),
-          repairDs: readU8(),
-          repairTotalDs: readU8(),
-          reconfigDs: readU8(),
+          id,
+          ownerId,
+          kind,
+          level,
+          meta,
+          relX,
+          relY,
+          hp,
+          maxHp,
+          angle,
+          repairDs,
+          repairTotalDs,
+          reconfigDs,
         });
       }
 
-      const unitLen = readU16();
+      const unitLen = readVarU32();
       const units: SnapshotUnit[] = [];
       for (let i = 0; i < unitLen; i++) {
+        const id = readVarU32();
+        const ownerId = readVarU32();
+        const packed = readU8();
+        const intruder = (packed & 0x10) !== 0;
+        const squad = (packed & 0x0f) | (intruder ? 0x80 : 0);
+        const kind = (packed >> 5) & 0x03;
+        const isDamaged = (packed & 0x80) !== 0;
+        const x = readI16() * 0.25;
+        const y = readI16() * 0.25;
+        const maxHp = readVarU32();
+        const hp = isDamaged ? readVarU32() : maxHp;
         units.push({
-          id: readU32(),
-          ownerId: readU32(),
-          kind: readU8(),
-          squad: readU8(),
-          x: readF32(),
-          y: readF32(),
-          hp: readU16(),
-          maxHp: readU16(),
+          id,
+          ownerId,
+          kind,
+          squad,
+          x,
+          y,
+          hp,
+          maxHp,
         });
       }
 
-      const projLen = readU16();
+      const projLen = readVarU32();
       const projectiles: SnapshotProjectile[] = [];
       for (let i = 0; i < projLen; i++) {
         projectiles.push({
-          id: readU32(),
-          ownerId: readU32(),
+          id: readVarU32(),
+          ownerId: readVarU32(),
           kind: readU8(),
-          x: readF32(),
-          y: readF32(),
+          x: readI16() * 0.25,
+          y: readI16() * 0.25,
         });
       }
 
       const teleports: SnapshotTeleport[] = [];
-      if (pos + 2 <= data.length) {
-        const tpLen = readU16();
+      if (pos < data.length) {
+        const tpLen = readVarU32();
         for (let i = 0; i < tpLen; i++) {
           teleports.push({
-            ownerId: readU32(),
-            targetX: readF32(),
-            targetY: readF32(),
+            ownerId: readVarU32(),
+            targetX: readI16() * 0.25,
+            targetY: readI16() * 0.25,
             progressU8: readU8(),
           });
         }
       }
 
       const attractors: SnapshotAttractor[] = [];
-      if (pos + 2 <= data.length) {
-        const attrLen = readU16();
+      if (pos < data.length) {
+        const attrLen = readVarU32();
         for (let i = 0; i < attrLen; i++) {
           attractors.push({
-            id: readU32(),
-            x: readF32(),
-            y: readF32(),
-            hp: readU32(),
-            maxHp: readU32(),
-            radius: readF32(),
+            id: readVarU32(),
+            x: readI16() * 0.25,
+            y: readI16() * 0.25,
+            hp: readVarU32(),
+            maxHp: readVarU32(),
+            radius: readU16() * 0.25,
           });
         }
       }
 
       const heats: SnapshotHeat[] = [];
-      if (pos + 2 <= data.length) {
-        const heatLen = readU16();
+      if (pos < data.length) {
+        const heatLen = readVarU32();
         for (let i = 0; i < heatLen; i++) {
           heats.push({
-            x: readF32(),
-            y: readF32(),
+            x: readI16() * 0.25,
+            y: readI16() * 0.25,
             intensityU8: readU8(),
           });
         }
       }
 
       const essence: SnapshotEssence[] = [];
-      if (pos + 2 <= data.length) {
-        const essenceLen = readU16();
+      if (pos < data.length) {
+        const essenceLen = readVarU32();
         for (let i = 0; i < essenceLen; i++) {
           essence.push({
-            id: readU32(),
-            x: readF32(),
-            y: readF32(),
-            amount: readU16(),
+            id: readVarU32(),
+            x: readI16() * 0.25,
+            y: readI16() * 0.25,
+            amount: readVarU32(),
           });
         }
       }

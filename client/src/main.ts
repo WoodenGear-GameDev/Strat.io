@@ -121,6 +121,12 @@ transport.onOpen(() => {
   transport.send(encodeJoin(payload, skinId, 0));
 });
 
+transport.onSend((bytes) => {
+  if (bytes.length > 0 && state.playerId !== null) {
+    state.recordSentCommand(bytes[0]);
+  }
+});
+
 transport.onMessage((bytes) => {
   const msg = decodeServerMessage(bytes);
   if (!msg) return;
@@ -131,6 +137,10 @@ transport.onMessage((bytes) => {
       state.playerId = msg.playerId;
       state.mapRadius = msg.mapRadius;
       state.tickRate = msg.tickRate;
+      state.nextCmdSeq = 0;
+      state.pendingCmdTimes.length = 0;
+      state.cmdAckMs = 0;
+      hud.setCmdAck(0);
       renderer.resetCamera();
       hud.resetUiState();
       setAppScreen({ kind: "playing" });
@@ -168,6 +178,7 @@ transport.onMessage((bytes) => {
           tpsStartTime = snapNow;
         }
       }
+      state.resolveAckedCommands(msg.ackCmdSeq, snapNow);
       state.applySnapshot(msg);
       if (state.pendingToasts.length > 0) {
         for (const t of state.pendingToasts) {
@@ -175,6 +186,7 @@ transport.onMessage((bytes) => {
         }
         state.pendingToasts.length = 0;
       }
+      hud.setCmdAck(state.cmdAckMs);
       hud.updateSnapshotStats();
       break;
     }

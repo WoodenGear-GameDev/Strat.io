@@ -18,7 +18,7 @@ import {
   hitTestOwnBuildingForState,
   resolveBuildPreviewForState,
 } from "./placement.ts";
-import { EntityMotionTracker } from "./net.ts";
+import { EntityMotionTracker, isSeqAcked } from "./net.ts";
 import {
   canUpgradeHqOf,
   collectBuildingsByKindOf,
@@ -66,6 +66,9 @@ export class ClientGameState {
   unitCap = 0;
   teleportCdSec = 0;
   pingMs = 0;
+  cmdAckMs = 0;
+  nextCmdSeq = 0;
+  pendingCmdTimes: Array<{ seq: number; sentAt: number }> = [];
 
   focus: CommandTarget = "base";
   reinforceSquad = 1;
@@ -301,6 +304,41 @@ export class ClientGameState {
     return validateTeleportTargetOf(this, tx, ty, zonePositions);
   }
 
+  recordSentCommand(opcode: number): void {
+    if (
+      opcode !== 0x02 &&
+      opcode !== 0x03 &&
+      opcode !== 0x04 &&
+      opcode !== 0x05 &&
+      opcode !== 0x07 &&
+      opcode !== 0x0a &&
+      opcode !== 0x0b &&
+      opcode !== 0x0c &&
+      opcode !== 0x0d
+    ) {
+      return;
+    }
+    this.nextCmdSeq = (this.nextCmdSeq + 1) & 0xffff;
+    this.pendingCmdTimes.push({ seq: this.nextCmdSeq, sentAt: performance.now() });
+    if (this.pendingCmdTimes.length > 64) {
+      this.pendingCmdTimes.shift();
+    }
+  }
+
+  resolveAckedCommands(ackSeq: number, now: number): void {
+    if (this.pendingCmdTimes.length === 0) return;
+    let writeIdx = 0;
+    for (let i = 0; i < this.pendingCmdTimes.length; i++) {
+      const item = this.pendingCmdTimes[i];
+      if (isSeqAcked(ackSeq, item.seq)) {
+        this.cmdAckMs = Math.max(0, Math.round(now - item.sentAt));
+      } else {
+        this.pendingCmdTimes[writeIdx++] = item;
+      }
+    }
+    this.pendingCmdTimes.length = writeIdx;
+  }
+
   reset(): void {
     this.playerId = null;
     this.tick = 0;
@@ -309,6 +347,9 @@ export class ClientGameState {
     this.energy = 0;
     this.trophies = 0;
     this.teleportCdSec = 0;
+    this.cmdAckMs = 0;
+    this.nextCmdSeq = 0;
+    this.pendingCmdTimes.length = 0;
     this.focus = "base";
     this.reinforceSquad = 1;
     this.droneOrder = null;

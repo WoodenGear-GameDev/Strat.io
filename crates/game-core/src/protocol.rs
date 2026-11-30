@@ -319,14 +319,161 @@ impl ClientMessage {
 }
 
 pub const SNAPSHOT_HEADER_BYTES: usize = 26;
-pub const SNAPSHOT_ZONE_BYTES: usize = 21;
-pub const SNAPSHOT_BUILDING_BYTES: usize = 27;
-pub const SNAPSHOT_UNIT_BYTES: usize = 22;
-pub const SNAPSHOT_PROJECTILE_BYTES: usize = 17;
-pub const SNAPSHOT_TELEPORT_BYTES: usize = 13;
-pub const SNAPSHOT_ATTRACTOR_BYTES: usize = 24;
-pub const SNAPSHOT_HEAT_BYTES: usize = 9;
-pub const SNAPSHOT_ESSENCE_BYTES: usize = 14;
+pub const SNAPSHOT_ZONE_BYTES: usize = 16;
+pub const SNAPSHOT_BUILDING_BYTES: usize = 14;
+pub const SNAPSHOT_UNIT_BYTES: usize = 12;
+pub const SNAPSHOT_PROJECTILE_BYTES: usize = 10;
+pub const SNAPSHOT_TELEPORT_BYTES: usize = 7;
+pub const SNAPSHOT_ATTRACTOR_BYTES: usize = 14;
+pub const SNAPSHOT_HEAT_BYTES: usize = 5;
+pub const SNAPSHOT_ESSENCE_BYTES: usize = 9;
+
+const SNAP_POS_SCALE: f32 = 4.0;
+const SNAP_REL_SCALE: f32 = 16.0;
+
+#[inline]
+fn write_varu32(out: &mut Vec<u8>, mut val: u32) {
+    while val >= 0x80 {
+        out.push(((val as u8) & 0x7f) | 0x80);
+        val >>= 7;
+    }
+    out.push(val as u8);
+}
+
+#[inline]
+fn quantize_i16(val: f32, scale: f32) -> i16 {
+    (val * scale)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+#[inline]
+fn quantize_u16(val: f32, scale: f32) -> u16 {
+    (val * scale).round().clamp(0.0, f32::from(u16::MAX)) as u16
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_snapshot_body(
+    out: &mut Vec<u8>,
+    zones: &[SnapshotZone],
+    buildings: &[SnapshotBuilding],
+    units: &[SnapshotUnit],
+    projectiles: &[SnapshotProjectile],
+    teleports: &[SnapshotTeleport],
+    attractors: &[SnapshotAttractor],
+    heats: &[SnapshotHeat],
+    essence: &[SnapshotEssence],
+    ack_cmd_seq: u16,
+) {
+    write_varu32(out, zones.len() as u32);
+    for z in zones {
+        write_varu32(out, z.player_id);
+        out.extend_from_slice(&z.x.to_le_bytes());
+        out.extend_from_slice(&z.y.to_le_bytes());
+        out.extend_from_slice(&quantize_u16(z.radius, SNAP_POS_SCALE).to_le_bytes());
+        out.push(z.team_id);
+        write_varu32(out, u32::from(z.skin_id));
+        out.push(z.flags);
+        if (z.flags & 1) != 0 {
+            out.push(z.shield_u8);
+        }
+    }
+
+    write_varu32(out, buildings.len() as u32);
+    for b in buildings {
+        write_varu32(out, b.id);
+        write_varu32(out, b.owner_id);
+        let is_damaged = b.hp < b.max_hp;
+        let has_repair = b.repair_ds > 0 || b.repair_total_ds > 0;
+        let has_reconfig = b.reconfig_ds > 0;
+        let packed = (b.kind & 0x07)
+            | ((b.level & 0x03) << 3)
+            | (if is_damaged { 0x20 } else { 0 })
+            | (if has_repair { 0x40 } else { 0 })
+            | (if has_reconfig { 0x80 } else { 0 });
+        out.push(packed);
+        out.push(b.meta);
+        out.extend_from_slice(&quantize_i16(b.rel_x, SNAP_REL_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(b.rel_y, SNAP_REL_SCALE).to_le_bytes());
+        write_varu32(out, u32::from(b.max_hp));
+        if is_damaged {
+            write_varu32(out, u32::from(b.hp));
+        }
+        if b.kind == 2 && b.hp > 0 {
+            out.push(b.angle);
+        }
+        if has_repair {
+            out.push(b.repair_ds);
+            out.push(b.repair_total_ds);
+        }
+        if has_reconfig {
+            out.push(b.reconfig_ds);
+        }
+    }
+
+    write_varu32(out, units.len() as u32);
+    for u in units {
+        write_varu32(out, u.id);
+        write_varu32(out, u.owner_id);
+        let is_damaged = u.hp < u.max_hp;
+        let intruder = (u.squad & 0x80) != 0;
+        let packed = (u.squad & 0x0f)
+            | (if intruder { 0x10 } else { 0 })
+            | ((u.kind & 0x03) << 5)
+            | (if is_damaged { 0x80 } else { 0 });
+        out.push(packed);
+        out.extend_from_slice(&quantize_i16(u.x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(u.y, SNAP_POS_SCALE).to_le_bytes());
+        write_varu32(out, u32::from(u.max_hp));
+        if is_damaged {
+            write_varu32(out, u32::from(u.hp));
+        }
+    }
+
+    write_varu32(out, projectiles.len() as u32);
+    for p in projectiles {
+        write_varu32(out, p.id);
+        write_varu32(out, p.owner_id);
+        out.push(p.kind);
+        out.extend_from_slice(&quantize_i16(p.x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(p.y, SNAP_POS_SCALE).to_le_bytes());
+    }
+
+    write_varu32(out, teleports.len() as u32);
+    for t in teleports {
+        write_varu32(out, t.owner_id);
+        out.extend_from_slice(&quantize_i16(t.target_x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(t.target_y, SNAP_POS_SCALE).to_le_bytes());
+        out.push(t.progress_u8);
+    }
+
+    write_varu32(out, attractors.len() as u32);
+    for a in attractors {
+        write_varu32(out, a.id);
+        out.extend_from_slice(&quantize_i16(a.x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(a.y, SNAP_POS_SCALE).to_le_bytes());
+        write_varu32(out, a.hp);
+        write_varu32(out, a.max_hp);
+        out.extend_from_slice(&quantize_u16(a.radius, SNAP_POS_SCALE).to_le_bytes());
+    }
+
+    write_varu32(out, heats.len() as u32);
+    for h in heats {
+        out.extend_from_slice(&quantize_i16(h.x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(h.y, SNAP_POS_SCALE).to_le_bytes());
+        out.push(h.intensity_u8);
+    }
+
+    write_varu32(out, essence.len() as u32);
+    for e in essence {
+        write_varu32(out, e.id);
+        out.extend_from_slice(&quantize_i16(e.x, SNAP_POS_SCALE).to_le_bytes());
+        out.extend_from_slice(&quantize_i16(e.y, SNAP_POS_SCALE).to_le_bytes());
+        write_varu32(out, u32::from(e.amount));
+    }
+
+    out.extend_from_slice(&ack_cmd_seq.to_le_bytes());
+}
 
 #[allow(clippy::too_many_arguments)]
 pub fn write_snapshot_header(
@@ -437,91 +584,18 @@ impl ServerMessage {
                     *unit_cap,
                     *teleport_cd_sec,
                 );
-
-                out.extend_from_slice(&(zones.len() as u16).to_le_bytes());
-                for z in zones {
-                    out.extend_from_slice(&z.player_id.to_le_bytes());
-                    out.extend_from_slice(&z.x.to_le_bytes());
-                    out.extend_from_slice(&z.y.to_le_bytes());
-                    out.extend_from_slice(&z.radius.to_le_bytes());
-                    out.push(z.team_id);
-                    out.extend_from_slice(&z.skin_id.to_le_bytes());
-                    out.push(z.flags);
-                    out.push(z.shield_u8);
-                }
-
-                out.extend_from_slice(&(buildings.len() as u16).to_le_bytes());
-                for b in buildings {
-                    out.extend_from_slice(&b.id.to_le_bytes());
-                    out.extend_from_slice(&b.owner_id.to_le_bytes());
-                    out.push(b.kind);
-                    out.push(b.level);
-                    out.push(b.meta);
-                    out.extend_from_slice(&b.rel_x.to_le_bytes());
-                    out.extend_from_slice(&b.rel_y.to_le_bytes());
-                    out.extend_from_slice(&b.hp.to_le_bytes());
-                    out.extend_from_slice(&b.max_hp.to_le_bytes());
-                    out.push(b.angle);
-                    out.push(b.repair_ds);
-                    out.push(b.repair_total_ds);
-                    out.push(b.reconfig_ds);
-                }
-
-                out.extend_from_slice(&(units.len() as u16).to_le_bytes());
-                for u in units {
-                    out.extend_from_slice(&u.id.to_le_bytes());
-                    out.extend_from_slice(&u.owner_id.to_le_bytes());
-                    out.push(u.kind);
-                    out.push(u.squad);
-                    out.extend_from_slice(&u.x.to_le_bytes());
-                    out.extend_from_slice(&u.y.to_le_bytes());
-                    out.extend_from_slice(&u.hp.to_le_bytes());
-                    out.extend_from_slice(&u.max_hp.to_le_bytes());
-                }
-
-                out.extend_from_slice(&(projectiles.len() as u16).to_le_bytes());
-                for p in projectiles {
-                    out.extend_from_slice(&p.id.to_le_bytes());
-                    out.extend_from_slice(&p.owner_id.to_le_bytes());
-                    out.push(p.kind);
-                    out.extend_from_slice(&p.x.to_le_bytes());
-                    out.extend_from_slice(&p.y.to_le_bytes());
-                }
-
-                out.extend_from_slice(&(teleports.len() as u16).to_le_bytes());
-                for t in teleports {
-                    out.extend_from_slice(&t.owner_id.to_le_bytes());
-                    out.extend_from_slice(&t.target_x.to_le_bytes());
-                    out.extend_from_slice(&t.target_y.to_le_bytes());
-                    out.push(t.progress_u8);
-                }
-
-                out.extend_from_slice(&(attractors.len() as u16).to_le_bytes());
-                for a in attractors {
-                    out.extend_from_slice(&a.id.to_le_bytes());
-                    out.extend_from_slice(&a.x.to_le_bytes());
-                    out.extend_from_slice(&a.y.to_le_bytes());
-                    out.extend_from_slice(&a.hp.to_le_bytes());
-                    out.extend_from_slice(&a.max_hp.to_le_bytes());
-                    out.extend_from_slice(&a.radius.to_le_bytes());
-                }
-
-                out.extend_from_slice(&(heats.len() as u16).to_le_bytes());
-                for h in heats {
-                    out.extend_from_slice(&h.x.to_le_bytes());
-                    out.extend_from_slice(&h.y.to_le_bytes());
-                    out.push(h.intensity_u8);
-                }
-
-                out.extend_from_slice(&(essence.len() as u16).to_le_bytes());
-                for e in essence {
-                    out.extend_from_slice(&e.id.to_le_bytes());
-                    out.extend_from_slice(&e.x.to_le_bytes());
-                    out.extend_from_slice(&e.y.to_le_bytes());
-                    out.extend_from_slice(&e.amount.to_le_bytes());
-                }
-
-                out.extend_from_slice(&ack_cmd_seq.to_le_bytes());
+                write_snapshot_body(
+                    &mut out,
+                    zones,
+                    buildings,
+                    units,
+                    projectiles,
+                    teleports,
+                    attractors,
+                    heats,
+                    essence,
+                    *ack_cmd_seq,
+                );
             }
             Self::PlayerMeta { players } => {
                 out.push(0x83);
@@ -570,5 +644,96 @@ impl ServerMessage {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_snapshot_packs_smaller_than_legacy_and_encodes_conditionally() {
+        let msg = ServerMessage::Snapshot {
+            tick: 120,
+            score: 500,
+            r_eq: 1200.0,
+            energy: 250.5,
+            trophies: 40.0,
+            unit_count: 2,
+            unit_cap: 10,
+            teleport_cd_sec: 0,
+            zones: vec![SnapshotZone {
+                player_id: 1,
+                x: 100.0,
+                y: -200.0,
+                radius: 95.0,
+                team_id: 0,
+                skin_id: 2,
+                flags: 1,
+                shield_u8: 200,
+            }],
+            buildings: vec![
+                SnapshotBuilding {
+                    id: 10,
+                    owner_id: 1,
+                    kind: 1,
+                    level: 2,
+                    meta: 0,
+                    rel_x: 34.0,
+                    rel_y: -18.5,
+                    hp: 400,
+                    max_hp: 400,
+                    angle: 0,
+                    repair_ds: 0,
+                    repair_total_ds: 0,
+                    reconfig_ds: 0,
+                },
+                SnapshotBuilding {
+                    id: 11,
+                    owner_id: 1,
+                    kind: 2,
+                    level: 3,
+                    meta: 1,
+                    rel_x: -50.0,
+                    rel_y: 25.0,
+                    hp: 300,
+                    max_hp: 600,
+                    angle: 128,
+                    repair_ds: 15,
+                    repair_total_ds: 30,
+                    reconfig_ds: 12,
+                },
+            ],
+            units: vec![SnapshotUnit {
+                id: 100,
+                owner_id: 1,
+                kind: 0,
+                squad: 1,
+                x: 312.25,
+                y: -410.5,
+                hp: 145,
+                max_hp: 145,
+            }],
+            projectiles: vec![SnapshotProjectile {
+                id: 200,
+                owner_id: 1,
+                kind: 0,
+                x: 330.0,
+                y: -400.0,
+            }],
+            teleports: vec![],
+            attractors: vec![],
+            heats: vec![],
+            essence: vec![SnapshotEssence {
+                id: 300,
+                x: 55.5,
+                y: 77.25,
+                amount: 12,
+            }],
+            ack_cmd_seq: 7,
+        };
+        let bytes = msg.encode();
+        assert_eq!(bytes[0], 0x82);
+        assert!(bytes.len() < 120, "unexpectedly large compact snapshot: {}", bytes.len());
     }
 }

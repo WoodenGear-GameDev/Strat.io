@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::protocol::{
-    write_snapshot_header, LeaderboardEntry, PlayerMetaEntry, ServerMessage, SnapshotAttractor,
-    SnapshotBuilding, SnapshotEssence, SnapshotHeat, SnapshotProjectile, SnapshotTeleport,
-    SnapshotUnit, SnapshotZone, SNAPSHOT_ATTRACTOR_BYTES, SNAPSHOT_BUILDING_BYTES,
-    SNAPSHOT_ESSENCE_BYTES, SNAPSHOT_HEADER_BYTES, SNAPSHOT_HEAT_BYTES, SNAPSHOT_PROJECTILE_BYTES,
-    SNAPSHOT_TELEPORT_BYTES, SNAPSHOT_UNIT_BYTES, SNAPSHOT_ZONE_BYTES,
+    write_snapshot_body, write_snapshot_header, LeaderboardEntry, PlayerMetaEntry, ServerMessage,
+    SnapshotAttractor, SnapshotBuilding, SnapshotEssence, SnapshotHeat, SnapshotProjectile,
+    SnapshotTeleport, SnapshotUnit, SnapshotZone, SNAPSHOT_ATTRACTOR_BYTES,
+    SNAPSHOT_BUILDING_BYTES, SNAPSHOT_ESSENCE_BYTES, SNAPSHOT_HEADER_BYTES, SNAPSHOT_HEAT_BYTES,
+    SNAPSHOT_PROJECTILE_BYTES, SNAPSHOT_TELEPORT_BYTES, SNAPSHOT_UNIT_BYTES, SNAPSHOT_ZONE_BYTES,
 };
 use crate::types::PlayerId;
 
@@ -417,91 +417,18 @@ impl World {
             player.unit_cap,
             0,
         );
-
-        out.extend_from_slice(&(zones.len() as u16).to_le_bytes());
-        for z in &zones {
-            out.extend_from_slice(&z.player_id.to_le_bytes());
-            out.extend_from_slice(&z.x.to_le_bytes());
-            out.extend_from_slice(&z.y.to_le_bytes());
-            out.extend_from_slice(&z.radius.to_le_bytes());
-            out.push(z.team_id);
-            out.extend_from_slice(&z.skin_id.to_le_bytes());
-            out.push(z.flags);
-            out.push(z.shield_u8);
-        }
-
-        out.extend_from_slice(&(buildings.len() as u16).to_le_bytes());
-        for b in &buildings {
-            out.extend_from_slice(&b.id.to_le_bytes());
-            out.extend_from_slice(&b.owner_id.to_le_bytes());
-            out.push(b.kind);
-            out.push(b.level);
-            out.push(b.meta);
-            out.extend_from_slice(&b.rel_x.to_le_bytes());
-            out.extend_from_slice(&b.rel_y.to_le_bytes());
-            out.extend_from_slice(&b.hp.to_le_bytes());
-            out.extend_from_slice(&b.max_hp.to_le_bytes());
-            out.push(b.angle);
-            out.push(b.repair_ds);
-            out.push(b.repair_total_ds);
-            out.push(b.reconfig_ds);
-        }
-
-        out.extend_from_slice(&(units.len() as u16).to_le_bytes());
-        for u in &units {
-            out.extend_from_slice(&u.id.to_le_bytes());
-            out.extend_from_slice(&u.owner_id.to_le_bytes());
-            out.push(u.kind);
-            out.push(u.squad);
-            out.extend_from_slice(&u.x.to_le_bytes());
-            out.extend_from_slice(&u.y.to_le_bytes());
-            out.extend_from_slice(&u.hp.to_le_bytes());
-            out.extend_from_slice(&u.max_hp.to_le_bytes());
-        }
-
-        out.extend_from_slice(&(projectiles.len() as u16).to_le_bytes());
-        for p in &projectiles {
-            out.extend_from_slice(&p.id.to_le_bytes());
-            out.extend_from_slice(&p.owner_id.to_le_bytes());
-            out.push(p.kind);
-            out.extend_from_slice(&p.x.to_le_bytes());
-            out.extend_from_slice(&p.y.to_le_bytes());
-        }
-
-        out.extend_from_slice(&(teleports.len() as u16).to_le_bytes());
-        for t in &teleports {
-            out.extend_from_slice(&t.owner_id.to_le_bytes());
-            out.extend_from_slice(&t.target_x.to_le_bytes());
-            out.extend_from_slice(&t.target_y.to_le_bytes());
-            out.push(t.progress_u8);
-        }
-
-        out.extend_from_slice(&(attractors.len() as u16).to_le_bytes());
-        for a in &attractors {
-            out.extend_from_slice(&a.id.to_le_bytes());
-            out.extend_from_slice(&a.x.to_le_bytes());
-            out.extend_from_slice(&a.y.to_le_bytes());
-            out.extend_from_slice(&a.hp.to_le_bytes());
-            out.extend_from_slice(&a.max_hp.to_le_bytes());
-            out.extend_from_slice(&a.radius.to_le_bytes());
-        }
-
-        out.extend_from_slice(&(heats.len() as u16).to_le_bytes());
-        for h in &heats {
-            out.extend_from_slice(&h.x.to_le_bytes());
-            out.extend_from_slice(&h.y.to_le_bytes());
-            out.push(h.intensity_u8);
-        }
-
-        out.extend_from_slice(&(essence.len() as u16).to_le_bytes());
-        for e in &essence {
-            out.extend_from_slice(&e.id.to_le_bytes());
-            out.extend_from_slice(&e.x.to_le_bytes());
-            out.extend_from_slice(&e.y.to_le_bytes());
-            out.extend_from_slice(&e.amount.to_le_bytes());
-        }
-
-        out.extend_from_slice(&player.processed_cmd_seq.to_le_bytes());
+        write_snapshot_body(
+            &mut out,
+            &zones,
+            &buildings,
+            &units,
+            &projectiles,
+            &teleports,
+            &attractors,
+            &heats,
+            &essence,
+            player.processed_cmd_seq,
+        );
 
         Some(out)
     }

@@ -4,6 +4,7 @@ export class WsTransport {
   private messageHandler: ((data: Uint8Array) => void) | null = null;
   private openHandler: (() => void) | null = null;
   private closeHandler: ((ev: CloseEvent) => void) | null = null;
+  private sendHandler: ((data: Uint8Array) => void) | null = null;
 
   connect(url: string): void {
     this.close();
@@ -35,9 +36,14 @@ export class WsTransport {
   send(data: Uint8Array): boolean {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(data);
+      this.sendHandler?.(data);
       return true;
     }
     return false;
+  }
+
+  onSend(handler: (data: Uint8Array) => void): void {
+    this.sendHandler = handler;
   }
 
   onMessage(handler: (data: Uint8Array) => void): void {

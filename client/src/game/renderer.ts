@@ -89,6 +89,11 @@ export class CanvasRenderer {
     state.snapElapsedSec = Math.min(0.6, elapsedMs / 1000);
     state.snapExtraSec = elapsedMs > intervalMs ? (elapsedMs - intervalMs) / 1000 : 0;
 
+    state.zoneMotion.commitFrame(alpha, state.snapExtraSec);
+    state.unitMotion.commitFrame(alpha, state.snapExtraSec);
+    state.projectileMotion.commitFrame(alpha, state.snapExtraSec);
+    state.essenceMotion.commitFrame(alpha, state.snapExtraSec);
+
     const zonePositions = this.collectZonePositions(state, alpha);
     const visionCircles = state.getVisionCircles(alpha, zonePositions);
     this.camera.update(state, alpha, visionCircles, now);

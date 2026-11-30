@@ -540,6 +540,10 @@ export class HudController {
     this.setDom(el("hud-ping"), "text", pingMs.toString());
   }
 
+  setCmdAck(cmdAckMs: number): void {
+    this.setDom(el("hud-cmd-ack"), "text", cmdAckMs.toString());
+  }
+
   resetUiState(): void {
     if (this.toastTimer !== undefined) {
       window.clearTimeout(this.toastTimer);
@@ -553,6 +557,7 @@ export class HudController {
     this.confirmBar.classList.add("hidden");
     this.squadBar.classList.add("hidden");
     this.btnTeleport.disabled = false;
+    this.setCmdAck(0);
     this.keys.clear();
     this.setDom(this.hudLeaderboard, "html", "");
   }
