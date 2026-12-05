@@ -9,7 +9,7 @@
 - **Ядро и серверы (Rust):** фиксированная `stable`-версия и таргет `wasm32-unknown-unknown` в `rust-toolchain.toml`.
   - Сериализация: `serde` + `postcard` (бинарный формат, 1 WebSocket-фрейм = 1 сообщение).
   - Сеть и API: `tokio`, `axum` (REST + WebSocket).
-  - БД: PostgreSQL через `sqlx` (исключительно в `stratio-meta`).
+  - БД: SQLite (WAL) через `sqlx` (исключительно в `stratio-meta`).
   - Сборка WASM: `wasm-pack --target web`. Для релизов — отдельный профиль `[profile.wasm-release]` (`opt-level = "s"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`). Для dev — `wasm-pack --dev` и `console_error_panic_hook` под `#[cfg(debug_assertions)]`.
 - **Клиент (TypeScript):** `pnpm`, `Vite`, строгий `TypeScript` (`strict: true`, `noUncheckedIndexedAccess: true`), `PixiJS v8` (процедурный атлас + `ParticleContainer`), чистый DOM/CSS для HUD.
 - **Скрипт проверки:** кроссплатформенный `scripts/verify.mjs` на Node.js.
@@ -22,7 +22,7 @@
 
 | Компонент | Роль | Доступ к БД | Зона ответственности |
 | :--- | :--- | :---: | :--- |
-| **`stratio-meta`** | Control Plane | PostgreSQL | Гостевые/аккаунт-сессии, профили, глобальный рейтинг, история матчей, реестр активных игровых нод в памяти, матчмейкинг, выдача подписанных `join_token`. |
+| **`stratio-meta`** | Control Plane | SQLite (WAL) | Гостевые/аккаунт-сессии, профили, глобальный рейтинг, история матчей, реестр активных игровых нод в памяти, матчмейкинг, выдача подписанных `join_token`. |
 | **`stratio-game`** | Data Plane | Нет | Авторитарная симуляция арен на `20 Гц`, бинарный `/ws`, Fog of War, боты/Ульи. Поднимается в 2+ экземплярах (`node-1`, `node-2`) в `docker-compose.yml`. |
 | **Reverse Proxy** | Точка входа | Нет | `/` — статика `client/dist`; `/api/*` — `stratio-meta`; `/ws/{node_id}` — нужная нода `stratio-game`. |
 
@@ -32,7 +32,7 @@
 2. **Вход в матч:** клиент запрашивает `POST /api/matchmaking/join` у `stratio-meta`, получает `{ ws_url, join_token }`. Токен содержит `{ player_id, nickname, room_id, exp }` и подписан HMAC-SHA256.
 3. **Валидация на игровой ноде:** клиент передаёт `join_token` в `ClientMsg::Join`. `stratio-game` проверяет подпись и `exp` локально без сетевых запросов.
 4. **Итоги матча:** при `GameOver` игровая нода асинхронно отправляет `POST /internal/match-result` в `stratio-meta` (не блокируя тик `20 Гц`).
-5. **Локальный режим разработки:** флаг `DEV_OPEN_AUTH=1` в `stratio-game` отключает проверку `join_token` и позволяет разрабатывать игровой цикл без поднятия `stratio-meta` и PostgreSQL.
+5. **Локальный режим разработки:** флаг `DEV_OPEN_AUTH=1` в `stratio-game` отключает проверку `join_token` и позволяет разрабатывать игровой цикл без поднятия `stratio-meta`.
 
 ### Будущие режимы поверх того же ядра (на старте не создаются)
 
@@ -52,7 +52,7 @@ stratio/
 ├── scripts/
 │   └── verify.mjs                   # clippy -D warnings -> wasm-pack --dev -> tsc --noEmit
 ├── deploy/
-│   └── docker-compose.yml           # postgres, stratio-meta, 2x stratio-game, caddy/nginx
+│   └── docker-compose.yml           # stratio-meta (SQLite), 2x stratio-game, caddy/nginx
 ├── docs/
 │   ├── architecture.md              # Этот документ
 │   ├── roadmap.md                   # План реализации
@@ -75,7 +75,7 @@ stratio/
 │   │       ├── predict.rs           # Клиентская валидация, pending_cmds, сверка по last_ack_seq
 │   │       └── pipeline.rs          # Тонкий оркестратор фиксированного тика (~40 строк)
 │   ├── stratio-game/                # Data Plane: Axum /ws, 20 Гц, TCP_NODELAY, watch-канал, FoW
-│   ├── stratio-meta/                # Control Plane: Axum REST, SQLx/PostgreSQL, реестр нод
+│   ├── stratio-meta/                # Control Plane: Axum REST, SQLx/SQLite, реестр нод
 │   ├── stratio-wasm/                # Клиентское ядро: FFI, декодер, интерполяция, камера, ввод, Vec<f32>
 │   └── stratio-ai/                  # [Этап 4] 15 PvP-ботов (память 40 с, 7 профилей -> Vec<Action>)
 └── client/
@@ -144,10 +144,11 @@ stratio/
 
 ## 6. Карта делегирования на тиммейтов (изолированные зоны)
 
-Критическое ядро (`stratio-protocol`, `stratio-core`, `stratio-game`, `stratio-wasm`) поддерживается централизованно. Другим двум разработчикам отдаются только листовые модули с жёстким правилом одной папки:
+Критическое ядро (`stratio-protocol`, `stratio-core`, `stratio-game`, `stratio-wasm`, базовый транспорт и рендер клиента) поддерживается централизованно. Остальные зоны распределены между двумя разработчиками, чтобы ядро не тратило время на дублирующую работу:
 
-1. **`crates/stratio-meta` + `deploy/docker-compose.yml`:** REST API на Axum, миграции PostgreSQL, выдача HMAC `join_token`, реестр нод и конфиг обратного прокси по DTO из `stratio-protocol/src/api.rs`. Не пересекается с игровой симуляцией.
-2. **`client/src/hud/`:** вся DOM/CSS вёрстка (ресурсы, тулбар, карточка здания, миникарта, лидерборд, экран `GameOver`, мобильный адаптив) поверх контракта `HudState` + `onHudAction`. Тестируется автономно через `?mock=1` без установки Rust.
-3. **`client/src/render/`:** процедурный атлас PixiJS v8, визуальные эффекты (выстрелы, щиты, зарядка телепорта, телеграфы, маска тумана) поверх фиксированных `stride` в `Float32Array`. Тестируется через `?mock=1`.
-4. **`client/src/input/touch.ts`:** перевод мобильных Pointer Events (свайп, щипок, блокировка драга за базой, подтверждение телепорта) в готовые методы `ClientApp`.
-5. **`crates/stratio-ai/src/profiles/`** *(Этап 4)*: реализация 7 профилей поведения ботов поверх read-only среза обзора с возвратом `Vec<Action>`.
+1. **Разработчик 1 — Мета-сервер и UI (`crates/stratio-meta/`, `deploy/docker-compose.yml`, `client/src/hud/`):**
+   - REST API на Axum, миграции SQLite (WAL), аккаунты, глобальные лидерборды, выдача HMAC `join_token`, реестр нод и конфиг обратного прокси по DTO из `stratio-protocol/src/api.rs`.
+   - Весь DOM/CSS-визуал интерфейса (ресурсы, тулбар, карточка здания, миникарта, экраны аккаунта и лидерборда, `GameOver`, мобильный адаптив) поверх контракта `HudState` + `onHudAction` (тестируется автономно через `?mock=1`).
+2. **Разработчик 2 — PvE, структуры и боты (`crates/stratio-ai/`, PvE-модули):**
+   - PvE-механики (Ульи, Аттракторы) и игровые структуры поверх стабилизированного каркаса `stratio-core`.
+   - `crates/stratio-ai/`: интеллект ботов и 7 профилей поведения поверх read-only среза обзора с возвратом `Vec<Action>`.
