@@ -1,0 +1,4 @@
+[package]
+name = "stratio-meta"
+version.workspace = true
+edition.workspace = true
