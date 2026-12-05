@@ -1,0 +1,11 @@
+[package]
+name = "stratio-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+console_error_panic_hook.workspace = true
