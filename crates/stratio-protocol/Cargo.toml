@@ -1,0 +1,6 @@
+[package]
+name = "stratio-protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
