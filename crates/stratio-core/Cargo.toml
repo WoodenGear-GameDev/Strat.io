@@ -1,0 +1,4 @@
+[package]
+name = "stratio-core"
+version.workspace = true
+edition.workspace = true
