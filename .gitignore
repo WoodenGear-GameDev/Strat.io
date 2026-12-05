@@ -1,6 +1,7 @@
 target/
 node_modules/
 client/dist/
+client/src/wasm/
 *.db
 *.db-shm
 *.db-wal
