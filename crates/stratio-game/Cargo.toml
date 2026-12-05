@@ -1,0 +1,4 @@
+[package]
+name = "stratio-game"
+version.workspace = true
+edition.workspace = true
