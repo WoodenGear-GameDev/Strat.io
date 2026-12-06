@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::metrics::BotProfileId;
-use crate::types::{PlayerId, Projectile, SquadOrder};
+use crate::types::{PlayerId, Projectile};
 
 use super::super::hex::polar_move_dir;
 use super::super::World;
 use super::targeting::steer_around_buildings;
-use super::{formation_offset, UnitStepCtx};
+use super::{BuildingTarget, UnitStepCtx, ORDER_ENGAGE_R, ORDER_LEASH_R};
 
 const PATROL_CLOSE_MARGIN: f32 = 45.0;
 const PATROL_DEFENSE_MARGIN: f32 = 385.0;
@@ -567,7 +567,32 @@ impl World {
             })
             .collect();
 
-        let mut garrison_alert: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
+        // Resolve squad focus_building_id once per player/squad per tick (and clear dead focus IDs).
+        let mut focus_targets: HashMap<(PlayerId, u8), BuildingTarget> = HashMap::new();
+        for (&pid, p) in &mut self.players {
+            if p.is_hive {
+                continue;
+            }
+            for (&sid, ord) in &mut p.squads {
+                if ord.focus_building_id != 0 {
+                    if let Some((bi, (fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind))) = self
+                        .building_world_snap
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, s)| s.map(|b| (idx, b)))
+                        .find(|(_, b)| b.0 == ord.focus_building_id && b.5 > 0 && b.1 != pid)
+                    {
+                        ord.target_x = fx;
+                        ord.target_y = fy;
+                        focus_targets.insert((pid, sid), (fb_id, bi, f_owner, fx, fy, f_br, f_kind));
+                    } else {
+                        ord.focus_building_id = 0;
+                    }
+                }
+            }
+        }
+
+        let mut garrison_alerts: HashMap<PlayerId, Vec<(f32, f32)>> = HashMap::new();
         let mut hostile_turret_senders: HashSet<(PlayerId, PlayerId)> = HashSet::new();
         let ring1_r2 = ring1_r * ring1_r;
         for (&def_pid, &(pcx, pcy, p_base_r)) in &base_patrol_circles {
@@ -607,14 +632,7 @@ impl World {
                     return;
                 }
                 if d2 <= inner_r2 || unit_hostile_to.get(other_i).copied().unwrap_or(0) == def_pid {
-                    garrison_alert
-                        .entry(def_pid)
-                        .and_modify(|cur| {
-                            if d2 < cur.2 {
-                                *cur = (ox, oy, d2);
-                            }
-                        })
-                        .or_insert((ox, oy, d2));
+                    garrison_alerts.entry(def_pid).or_default().push((ox, oy));
                 }
             });
 
@@ -651,20 +669,14 @@ impl World {
                         return;
                     }
                     hostile_turret_senders.insert((def_pid, b_owner));
-                    garrison_alert
-                        .entry(def_pid)
-                        .and_modify(|cur| {
-                            if d2 < cur.2 {
-                                *cur = (bx, by, d2);
-                            }
-                        })
-                        .or_insert((bx, by, d2));
+                    garrison_alerts.entry(def_pid).or_default().push((bx, by));
                 });
         }
 
         {
             let ctx = UnitStepCtx {
                 aggro_r,
+                map_r,
                 ring1_r2,
                 players: &self.players,
                 grid: &self.unit_grid,
@@ -675,6 +687,8 @@ impl World {
                 unit_hostile_to: &unit_hostile_to,
                 building_shooting_owner: &building_shooting_owner,
                 hostile_turret_senders: &hostile_turret_senders,
+                focus_targets: &focus_targets,
+                shielded_zones: &shielded_zones,
             };
             let zones = &self.zones;
             let units = &mut self.units;
@@ -801,54 +815,39 @@ impl World {
                 } else {
                     unit_base_speed
                 };
+                let unit_aggro_r = unit_stats.aggro_range;
                 let damage = unit_base_dmg.round() as u16;
 
-                let raw_order = raw_order.map(|mut o| {
-                    if o.focus_building_id != 0 {
-                        if let Some((_, _, fx, fy, _, fhp, _)) = ctx
-                            .building_snapshot
-                            .iter()
-                            .flatten()
-                            .copied()
-                            .find(|b| b.0 == o.focus_building_id)
-                        {
-                            if fhp > 0 {
-                                o.target_x = fx;
-                                o.target_y = fy;
+                let raw_order = if owner_is_hive {
+                    raw_order.map(|mut o| {
+                        if o.focus_building_id != 0 {
+                            if let Some((_, _, fx, fy, _, fhp, _)) = ctx
+                                .building_snapshot
+                                .iter()
+                                .flatten()
+                                .copied()
+                                .find(|b| b.0 == o.focus_building_id)
+                            {
+                                if fhp > 0 {
+                                    o.target_x = fx;
+                                    o.target_y = fy;
+                                }
                             }
                         }
-                    }
-                    o
-                });
+                        o
+                    })
+                } else {
+                    raw_order
+                };
 
                 let mut squad_slot = 0_u16;
-                let squad_order = raw_order.map(|o| {
+                if raw_order.is_some() {
                     let c = squad_counters.entry((u.owner_id, u.squad)).or_insert(0);
-                    let slot = *c;
+                    squad_slot = *c;
                     *c += 1;
-                    squad_slot = slot;
-                    let (slot_ox, slot_oy) = formation_offset(slot);
-                    SquadOrder {
-                        target_x: o.target_x + slot_ox,
-                        target_y: o.target_y + slot_oy,
-                        focus_building_id: o.focus_building_id,
-                        target_owner_id: o.target_owner_id,
-                    }
-                });
-                let strict_manual = squad_order.is_some() && !owner_is_bot;
+                }
                 let has_focus_building = raw_order.is_some_and(|o| o.focus_building_id != 0);
-                // When a player gives a clear ground target point (focus_building_id == 0),
-                // drones fly strictly toward the target point without aggroing along the way,
-                // then engage enemies once orbiting around the target point.
-                let at_manual_target = strict_manual
-                    && !has_focus_building
-                    && (u.target_id != 0
-                        || raw_order.is_some_and(|o| {
-                            let dx = o.target_x - u.x;
-                            let dy = o.target_y - u.y;
-                            dx * dx + dy * dy <= 116.0 * 116.0
-                        }));
-                let dist_to_order_sq = squad_order.map(|o| {
+                let dist_to_order_sq = raw_order.map(|o| {
                     let dx = o.target_x - u.x;
                     let dy = o.target_y - u.y;
                     dx * dx + dy * dy
@@ -856,10 +855,16 @@ impl World {
                 if u.is_reinforce && dist_to_order_sq.is_some_and(|d2| d2 <= 160.0 * 160.0) {
                     u.is_reinforce = false;
                 }
-                let hold_course = if u.target_id != 0 {
+                let hold_course = if has_focus_building {
                     false
+                } else if let Some(d2) = dist_to_order_sq {
+                    if u.target_id != 0 {
+                        d2 > ORDER_LEASH_R * ORDER_LEASH_R
+                    } else {
+                        d2 > ORDER_ENGAGE_R * ORDER_ENGAGE_R
+                    }
                 } else {
-                    strict_manual || dist_to_order_sq.is_some_and(|d2| d2 > 85.0 * 85.0)
+                    false
                 };
 
                 let unit_hit_r = if is_ranged {
@@ -868,28 +873,30 @@ impl World {
                     my_r * 2.0 + 4.5
                 };
 
-                // Recalled drones (including Hive punitive squads recalled after destroying all generators)
-                // fly straight back to their home base without re-aggroing along the way.
-                let returning_home = !owner_is_bot
-                    && u.squad == 0
+                // Recalled drones fly straight back to their home base without re-aggroing along the way.
+                let returning_home = u.squad == 0
                     && u.target_id == 0
                     && raw_order.is_none()
                     && base_patrol_circles.get(&u.owner_id).is_some_and(|&(bcx, bcy, br)| {
                         let dx = u.x - bcx;
                         let dy = u.y - bcy;
-                        let home_r = if garrison_alert.contains_key(&u.owner_id) {
+                        let home_r = if garrison_alerts.contains_key(&u.owner_id) {
                             br + PATROL_DEFENSE_MARGIN
                         } else {
                             br + 95.0
                         };
                         dx * dx + dy * dy > home_r * home_r
                     });
-                let en_route_manual = strict_manual
-                    && !has_focus_building
-                    && u.target_id == 0
-                    && !at_manual_target;
+                // While charging teleport, garrison drones pull into the base without re-aggroing.
+                let charging_tp = u.squad == 0
+                    && ctx
+                        .players
+                        .get(&u.owner_id)
+                        .is_some_and(|p| p.pending_teleport.is_some());
+                // Melee units en route to an order point hold blind course; ranged units fire back in range.
+                let blind_march = !owner_is_hive && hold_course && !is_ranged;
 
-                let target = if returning_home {
+                let target = if returning_home || charging_tp {
                     u.target_id = 0;
                     super::UnitTarget {
                         unit: None,
@@ -897,7 +904,7 @@ impl World {
                         bypass: None,
                         hold_course: false,
                     }
-                } else if en_route_manual {
+                } else if blind_march {
                     u.target_id = 0;
                     super::UnitTarget {
                         unit: None,
@@ -912,11 +919,9 @@ impl World {
                         u,
                         &ctx,
                         raw_order,
-                        squad_order,
-                        strict_manual,
-                        at_manual_target,
                         hold_course,
                         is_ranged,
+                        unit_aggro_r,
                         attack_range,
                         my_r,
                         unit_hit_r,
@@ -1022,11 +1027,6 @@ impl World {
                     }
                 } else if target.unit.is_none() && target.building.is_none() && u.owner_id != 0 {
                     if let Some(z) = zones.get(&u.owner_id) {
-                        let charging_tp = u.squad == 0
-                            && ctx
-                                .players
-                                .get(&u.owner_id)
-                                .is_some_and(|p| p.pending_teleport.is_some());
                         if !charging_tp {
                             if u.squad == 0 {
                                 if returning_home {
@@ -1039,12 +1039,21 @@ impl World {
                                     vx = dir_x * speed;
                                     vy = dir_y * speed;
                                     move_goal = Some((pcx, pcy));
-                                } else if let Some(&(ax, ay, _)) = garrison_alert.get(&u.owner_id) {
-                                    let (dir_x, dir_y) =
-                                        polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
-                                    vx = dir_x * speed;
-                                    vy = dir_y * speed;
-                                    move_goal = Some((ax, ay));
+                                } else if let Some(alerts) = garrison_alerts.get(&u.owner_id) {
+                                    let mut best_alert: Option<(f32, f32, f32)> = None;
+                                    for &(ax, ay) in alerts {
+                                        let d2 = (ax - u.x) * (ax - u.x) + (ay - u.y) * (ay - u.y);
+                                        if best_alert.is_none_or(|(_, _, bd2)| d2 < bd2) {
+                                            best_alert = Some((ax, ay, d2));
+                                        }
+                                    }
+                                    if let Some((ax, ay, _)) = best_alert {
+                                        let (dir_x, dir_y) =
+                                            polar_move_dir(u.x, u.y, ax, ay, min_safe_r);
+                                        vx = dir_x * speed;
+                                        vy = dir_y * speed;
+                                        move_goal = Some((ax, ay));
+                                    }
                                 } else {
                                     let total =
                                         garrison_counts.get(&u.owner_id).copied().unwrap_or(1).max(1);
@@ -1189,10 +1198,6 @@ impl World {
                     my_r,
                     max_sep_query,
                     max_b_coll_r,
-                    unit_stats.coll_bounce_building,
-                    strict_manual,
-                    target.building.map(|b| b.0).unwrap_or(0),
-                    target.bypass.is_some(),
                 );
 
                 // Physical circular shield barrier: enemy non-Hive drones bump & bounce off protected bases
@@ -1230,7 +1235,7 @@ impl World {
                 u.knockback_vy *= kb_damp;
 
                 // Keep idle garrison (squad 0) strictly above min_safe_r + 15 px even while base moves along border
-                if u.squad == 0 && squad_order.is_none() && min_safe_r > 0.0 {
+                if u.squad == 0 && raw_order.is_none() && min_safe_r > 0.0 {
                     let safe_r = min_safe_r + 15.0;
                     let ur = u.x.hypot(u.y);
                     if ur < safe_r && ur > 0.001 {
