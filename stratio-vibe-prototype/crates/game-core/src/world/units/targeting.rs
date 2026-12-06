@@ -2,9 +2,9 @@ use crate::spatial::raycast_first_enemy_building;
 use crate::types::{EntityId, PlayerId, SquadOrder, Unit};
 
 use super::super::World;
-use super::{PatrolZone, UnitStepCtx, UnitTarget};
-
-type BuildingTarget = (EntityId, usize, PlayerId, f32, f32, f32, u8);
+use super::{
+    BuildingTarget, PatrolZone, UnitStepCtx, UnitTarget, ORDER_LEASH_R, ORDER_SEARCH_R,
+};
 
 fn is_point_blocked_by_building(
     wx: f32,
@@ -37,6 +37,35 @@ fn is_point_blocked_by_building(
             true
         });
     blocked
+}
+
+fn is_bypass_point_blocked(
+    wx: f32,
+    wy: f32,
+    u_owner: PlayerId,
+    my_r: f32,
+    owner_is_hive: bool,
+    ignore_bid: EntityId,
+    ctx: &UnitStepCtx<'_>,
+) -> bool {
+    let max_r = (ctx.map_r - my_r).max(0.0);
+    if wx * wx + wy * wy > max_r * max_r {
+        return true;
+    }
+    if !owner_is_hive {
+        for &(sz_owner, sx, sy, sr) in ctx.shielded_zones {
+            if sz_owner == u_owner {
+                continue;
+            }
+            let min_d = sr + my_r + 4.0;
+            let dx = wx - sx;
+            let dy = wy - sy;
+            if dx * dx + dy * dy < min_d * min_d {
+                return true;
+            }
+        }
+    }
+    is_point_blocked_by_building(wx, wy, u_owner, my_r, ignore_bid, ctx)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -90,7 +119,7 @@ fn resolve_building_los_or_bypass(
             if (wx - u.x) * gx + (wy - u.y) * gy <= 0.0 {
                 continue;
             }
-            if is_point_blocked_by_building(wx, wy, u.owner_id, my_r, cand.0, ctx) {
+            if is_bypass_point_blocked(wx, wy, u.owner_id, my_r, owner_is_hive, cand.0, ctx) {
                 continue;
             }
             let los_after_bypass = raycast_first_enemy_building(
@@ -153,7 +182,13 @@ fn resolve_building_los_or_bypass(
                 let min_stop_angle = if h_center_or_side { 0.16 } else { 0.28 };
                 if dtheta.abs() > min_stop_angle {
                     let orbit_r = base_r + my_r + 18.0;
-                    let sign = if dtheta >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+                    let sign = if dtheta.abs() > 2.6 {
+                        if (u.id & 1) == 0 { 1.0_f32 } else { -1.0_f32 }
+                    } else if dtheta >= 0.0 {
+                        1.0_f32
+                    } else {
+                        -1.0_f32
+                    };
                     let step = if u_r < orbit_r - 6.0 {
                         0.22
                     } else {
@@ -170,7 +205,7 @@ fn resolve_building_los_or_bypass(
                         if owner_is_hive && (wx * wx + wy * wy) >= ctx.ring1_r2 {
                             continue;
                         }
-                        if is_point_blocked_by_building(wx, wy, u.owner_id, my_r, 0, ctx) {
+                        if is_bypass_point_blocked(wx, wy, u.owner_id, my_r, owner_is_hive, 0, ctx) {
                             continue;
                         }
                         chosen = Some((wx, wy));
@@ -253,7 +288,7 @@ pub(super) fn steer_around_buildings(
                 return false;
             }
         }
-        !is_point_blocked_by_building(wx, wy, u.owner_id, my_r, 0, ctx)
+        !is_bypass_point_blocked(wx, wy, u.owner_id, my_r, owner_is_hive, 0, ctx)
     };
 
     let px = -dir_y;
@@ -323,11 +358,9 @@ impl World {
         u: &mut Unit,
         ctx: &UnitStepCtx<'_>,
         raw_order: Option<SquadOrder>,
-        squad_order: Option<SquadOrder>,
-        strict_manual: bool,
-        at_manual_target: bool,
         hold_course: bool,
         is_ranged: bool,
+        unit_aggro_r: f32,
         attack_range: f32,
         my_r: f32,
         unit_hit_r: f32,
@@ -479,53 +512,34 @@ impl World {
 
         // 0. Squad focus_building_id (SetSquadTarget): break through to the focused enemy building,
         // ignoring enemy drones; if blocked by another enemy module on the ray, chew through the blocker first.
-        if let Some(ro) = raw_order {
-            if ro.focus_building_id != 0 {
-                if let Some((fb_id, f_owner, fx, fy, f_br, _f_hp, f_kind)) = ctx
-                    .building_snapshot
-                    .iter()
-                    .flatten()
-                    .copied()
-                    .find(|b| b.0 == ro.focus_building_id && b.5 > 0 && b.1 != u.owner_id)
-                {
-                    if !ctx.is_protected_for(u.owner_id, f_owner) {
-                        if let Some(cand) = ctx
-                            .building_snapshot
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(bi, s)| s.map(|b| (bi, b)))
-                            .find(|(_, b)| b.0 == fb_id)
-                            .map(|(bi, _)| (fb_id, bi, f_owner, fx, fy, f_br, f_kind))
-                        {
-                            let (resolved, bypass) =
-                                resolve_building_los_or_bypass(u, ctx, los_pad, my_r, false, cand);
-                            u.target_id = resolved.0;
-                            u.target_idx = resolved.1;
-                            u.target_is_building = true;
-                            return UnitTarget {
-                                unit: None,
-                                building: Some(resolved),
-                                bypass,
-                                hold_course: false,
-                            };
-                        }
-                    }
-                    // Focused building is currently shielded: fly to target without aggroing on distractors
-                    u.target_id = 0;
-                    return UnitTarget {
-                        unit: None,
-                        building: None,
-                        bypass: None,
-                        hold_course: true,
-                    };
-                }
+        if let Some(&cand) = ctx.focus_targets.get(&(u.owner_id, u.squad)) {
+            if !ctx.is_protected_for(u.owner_id, cand.2) {
+                let (resolved, bypass) =
+                    resolve_building_los_or_bypass(u, ctx, los_pad, my_r, false, cand);
+                u.target_id = resolved.0;
+                u.target_idx = resolved.1;
+                u.target_is_building = true;
+                return UnitTarget {
+                    unit: None,
+                    building: Some(resolved),
+                    bypass,
+                    hold_course: false,
+                };
             }
+            // Focused building is currently shielded: fly to target without aggroing on distractors
+            u.target_id = 0;
+            return UnitTarget {
+                unit: None,
+                building: None,
+                bypass: None,
+                hold_course: true,
+            };
         }
 
         // 1. O(1) validation of cached target (avoids 75%+ of spatial queries).
-        // Once aggroed onto a target, stay committed within generous chase range (no tight patrol/order leash ping-pong)
-        // until the target dies, raises a shield, or the player issues a new command (which clears u.target_id = 0).
-        let chase_r = (ctx.aggro_r * 1.85).max(380.0);
+        // Stay committed within chase/leash range until the target dies, raises a shield,
+        // leaves the order leash, or the player issues a new command.
+        let chase_r = (unit_aggro_r * 1.85).max(380.0);
         if u.target_id != 0 {
             if patrol_zone.is_some_and(|pz| {
                 let d2 = (u.x - pz.cx) * (u.x - pz.cx) + (u.y - pz.cy) * (u.y - pz.cy);
@@ -537,12 +551,21 @@ impl World {
         }
         if u.target_id != 0 {
             if !u.target_is_building {
-                if let Some(&(other_id, other_owner, ox, oy, other_hp, _, _other_r)) =
+                if hold_course && !is_ranged {
+                    u.target_id = 0;
+                } else if let Some(&(other_id, other_owner, ox, oy, other_hp, _, _other_r)) =
                     ctx.unit_snapshot.get(u.target_idx)
                 {
                     let within_patrol = patrol_zone
                         .is_none_or(|pz| ctx.is_patrol_unit_threat(u.target_idx, u.owner_id, ox, oy, pz));
+                    let within_order = hold_course
+                        || raw_order.is_none_or(|o| {
+                            let odx = ox - o.target_x;
+                            let ody = oy - o.target_y;
+                            odx * odx + ody * ody <= ORDER_LEASH_R * ORDER_LEASH_R
+                        });
                     if within_patrol
+                        && within_order
                         && other_id == u.target_id
                         && other_hp > 0
                         && other_owner != u.owner_id
@@ -558,7 +581,7 @@ impl World {
                                     unit: Some((other_id, u.target_idx, ox, oy)),
                                     building: None,
                                     bypass: None,
-                                    hold_course: false,
+                                    hold_course,
                                 };
                             }
                         } else {
@@ -585,7 +608,14 @@ impl World {
                             pz,
                         )
                     });
+                    let within_order = raw_order.is_none_or(|o| {
+                        let odx = bx - o.target_x;
+                        let ody = by - o.target_y;
+                        let lim = ORDER_LEASH_R + br;
+                        odx * odx + ody * ody <= lim * lim
+                    });
                     if patrol_ok
+                        && within_order
                         && bid == u.target_id
                         && bhp > 0
                         && b_owner != u.owner_id
@@ -604,7 +634,7 @@ impl World {
                                 false,
                                 (bid, u.target_idx, b_owner, bx, by, br, bkind),
                             );
-                            if bypass.is_some() || !should_rescan {
+                            if !should_rescan {
                                 if patrol_zone.is_none_or(|pz| {
                                     ctx.is_patrol_cached_building_valid(
                                         resolved.1,
@@ -623,11 +653,7 @@ impl World {
                                         unit: None,
                                         building: Some(resolved),
                                         bypass,
-                                        hold_course: if at_manual_target {
-                                            false
-                                        } else {
-                                            hold_course
-                                        },
+                                        hold_course: false,
                                     };
                                 }
                                 u.target_id = 0;
@@ -650,13 +676,6 @@ impl World {
             } else {
                 u.target_id = 0;
             }
-        } else if !should_rescan && !at_manual_target {
-            return UnitTarget {
-                unit: None,
-                building: None,
-                bypass: None,
-                hold_course,
-            };
         }
 
         let target = Self::find_unit_target(
@@ -664,18 +683,19 @@ impl World {
             u,
             ctx,
             raw_order,
-            squad_order,
             patrol_zone,
-            strict_manual,
-            at_manual_target,
             hold_course,
             is_ranged,
+            unit_aggro_r,
             attack_range,
             my_r,
             unit_hit_r,
         );
 
-        if let Some((uid, idx, _, _)) = target.unit {
+        if target.hold_course {
+            // Ranged march-by shots do not lock target_id so the unit stays on course cleanly.
+            u.target_id = 0;
+        } else if let Some((uid, idx, _, _)) = target.unit {
             u.target_id = uid;
             u.target_idx = idx;
             u.target_is_building = false;
@@ -694,246 +714,181 @@ impl World {
         i: usize,
         u: &Unit,
         ctx: &UnitStepCtx<'_>,
-        _raw_order: Option<SquadOrder>,
-        squad_order: Option<SquadOrder>,
+        raw_order: Option<SquadOrder>,
         patrol_zone: Option<PatrolZone>,
-        strict_manual: bool,
-        at_manual_target: bool,
-        mut hold_course: bool,
+        hold_course: bool,
         is_ranged: bool,
-        attack_range: f32,
+        unit_aggro_r: f32,
+        _attack_range: f32,
         my_r: f32,
         unit_hit_r: f32,
     ) -> UnitTarget {
-        let mut best_edge_dist = ctx.aggro_r;
+        let mut best_edge_dist = unit_aggro_r;
         let mut target_unit: Option<(EntityId, usize, f32, f32)> = None;
-        let mut target_building: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> = None;
+        let mut target_building: Option<BuildingTarget> = None;
 
-        if at_manual_target {
-            // Arrived at manual order point or already engaged in combat:
-            // continuously attack the nearest enemy object (unit or building) around self (u.x, u.y)
-            // without snapping back to the order point.
-            let scan_r = ctx.aggro_r.max(260.0);
-            let mut best_u_d = scan_r;
-            ctx.grid.for_each_in_radius(u.x, u.y, scan_r, |other_i, ox, oy, d2| {
-                if other_i == i {
-                    return;
-                }
-                let (other_id, other_owner, _, _, other_hp, _, other_r) =
-                    ctx.unit_snapshot[other_i];
-                if other_owner == u.owner_id || other_hp == 0 {
-                    return;
-                }
-                if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
-                    return;
-                }
-                let edge_d = (d2.sqrt() - other_r).max(0.0);
-                if edge_d <= best_u_d {
-                    best_u_d = edge_d;
-                    target_unit = Some((other_id, other_i, ox, oy));
-                }
-            });
+        let titan_building_prio = patrol_zone.is_none()
+            && u.kind == 2
+            && u.owner_id != 0
+            && !hold_course;
 
-            let mut best_b_d = scan_r;
+        // 1. Titan siege role: prioritize enemy buildings (Turrets -> HQ -> others)
+        if titan_building_prio {
+            let mut best_prio: u8 = u8::MAX;
+            let mut best_b_edge = unit_aggro_r;
             ctx.b_grid
-                .for_each_in_radius(u.x, u.y, scan_r, |bi, bx, by, d2| {
+                .for_each_in_radius(u.x, u.y, unit_aggro_r, |bi, bx, by, d2| {
                     let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
                     else {
                         return;
                     };
-                    if b_owner == u.owner_id || bhp == 0 || ctx.is_protected_for(u.owner_id, b_owner) {
+                    if b_owner == u.owner_id || bhp == 0 {
                         return;
                     }
+                    if let Some(o) = raw_order {
+                        let odx = bx - o.target_x;
+                        let ody = by - o.target_y;
+                        let lim = ORDER_SEARCH_R + br;
+                        if odx * odx + ody * ody > lim * lim {
+                            return;
+                        }
+                    }
+                    if ctx.is_protected_for(u.owner_id, b_owner) {
+                        return;
+                    }
+                    let prio: u8 = match bkind {
+                        2 => 0,
+                        0 => 1,
+                        _ => 2,
+                    };
                     let edge_d = (d2.sqrt() - br).max(0.0);
-                    if edge_d <= best_b_d {
-                        best_b_d = edge_d;
+                    if edge_d <= unit_aggro_r
+                        && (prio < best_prio || (prio == best_prio && edge_d < best_b_edge))
+                    {
+                        best_prio = prio;
+                        best_b_edge = edge_d;
                         target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
                     }
                 });
+        }
 
-            // Pick whichever is closer to the drone (unit vs building); Titans still prefer buildings if nearby
-            if target_unit.is_some() && target_building.is_some() {
-                if u.kind == 2 || best_b_d <= best_u_d + 24.0 {
-                    target_unit = None;
-                } else {
-                    target_building = None;
-                }
-            }
-            if target_unit.is_some() || target_building.is_some() {
-                hold_course = false;
-            }
-        } else {
-            let titan_building_prio = patrol_zone.is_none()
-                && u.kind == 2
-                && u.owner_id != 0
-                && !strict_manual
-                && !hold_course;
-
-            // 1. Titan siege role: prioritize enemy buildings (Turrets -> HQ -> others)
-            if titan_building_prio {
-                let mut best_prio: u8 = u8::MAX;
-                let mut best_b_edge = ctx.aggro_r;
-                ctx.b_grid
-                    .for_each_in_radius(u.x, u.y, ctx.aggro_r, |bi, bx, by, d2| {
-                        let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
-                        else {
-                            return;
-                        };
-                        if b_owner == u.owner_id || bhp == 0 {
-                            return;
-                        }
-                        if let Some(o) = squad_order {
-                            let odx = bx - o.target_x;
-                            let ody = by - o.target_y;
-                            let lim = 220.0 + br;
-                            if odx * odx + ody * ody > lim * lim {
-                                return;
-                            }
-                        }
-                        if ctx.is_protected_for(u.owner_id, b_owner) {
-                            return;
-                        }
-                        let prio: u8 = match bkind {
-                            2 => 0,
-                            0 => 1,
-                            _ => 2,
-                        };
-                        let edge_d = (d2.sqrt() - br).max(0.0);
-                        if edge_d <= ctx.aggro_r
-                            && (prio < best_prio || (prio == best_prio && edge_d < best_b_edge))
-                        {
-                            best_prio = prio;
-                            best_b_edge = edge_d;
-                            target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
-                        }
-                    });
-            }
-
-            // 2. Unit search by role
-            let titan_in_b_hit = target_building.is_some_and(|(_, _, _, bx, by, br, _)| {
-                let dx = bx - u.x;
-                let dy = by - u.y;
-                let hit_d = my_r + br + 8.0;
-                dx * dx + dy * dy <= hit_d * hit_d
-            });
-            let unit_search_r = if strict_manual {
-                // While en route under manual order, never chase enemy drones; only strike point-blank collisions
+        // 2. Unit search by role (while en route: only ranged units fire back within attack range)
+        let titan_in_b_hit = target_building.is_some_and(|(_, _, _, bx, by, br, _)| {
+            let dx = bx - u.x;
+            let dy = by - u.y;
+            let hit_d = my_r + br + 8.0;
+            dx * dx + dy * dy <= hit_d * hit_d
+        });
+        let unit_search_r = if hold_course {
+            if is_ranged { unit_hit_r } else { 0.0 }
+        } else if titan_building_prio && target_building.is_some() {
+            if titan_in_b_hit {
                 0.0
-            } else if hold_course {
-                unit_hit_r
-            } else if titan_building_prio && target_building.is_some() {
-                if titan_in_b_hit {
-                    0.0
-                } else {
-                    45.0
-                }
-            } else if patrol_zone.is_some() {
-                ctx.aggro_r
-            } else if u.kind == 0 {
-                ctx.aggro_r.min(85.0)
             } else {
-                ctx.aggro_r
-            };
-
-            if unit_search_r > 0.0 {
-                let mut best_u_edge = unit_search_r;
-                ctx.grid
-                    .for_each_in_radius(u.x, u.y, unit_search_r, |other_i, ox, oy, d2| {
-                        if other_i == i {
-                            return;
-                        }
-                        let (other_id, other_owner, _, _, other_hp, _, other_r) =
-                            ctx.unit_snapshot[other_i];
-                        if other_owner == u.owner_id || other_hp == 0 {
-                            return;
-                        }
-                        let max_d = best_u_edge + other_r + 0.01;
-                        if d2 > max_d * max_d {
-                            return;
-                        }
-                        if !hold_course {
-                            if let Some(o) = squad_order {
-                                let odx = ox - o.target_x;
-                                let ody = oy - o.target_y;
-                                if odx * odx + ody * ody > 210.0 * 210.0 {
-                                    return;
-                                }
-                            }
-                        }
-                        if let Some(pz) = patrol_zone {
-                            if !ctx.is_patrol_unit_threat(other_i, u.owner_id, ox, oy, pz) {
-                                return;
-                            }
-                        }
-                        if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
-                            return;
-                        }
-                        let edge_d = (d2.sqrt() - other_r).max(0.0);
-                        if edge_d <= best_u_edge {
-                            best_u_edge = edge_d;
-                            target_unit = Some((other_id, other_i, ox, oy));
-                        }
-                    });
-                if target_unit.is_some() {
-                    best_edge_dist = best_u_edge;
-                }
+                45.0
             }
+        } else if patrol_zone.is_some() {
+            unit_aggro_r
+        } else if u.kind == 0 {
+            unit_aggro_r.min(85.0)
+        } else {
+            unit_aggro_r
+        };
 
-            if !titan_building_prio
-                && u.owner_id != 0
-                && target_unit.is_none()
-                && (patrol_zone.is_some() || strict_manual || !hold_course)
-            {
-                let b_search_r = if strict_manual {
-                    (if is_ranged { attack_range } else { my_r + 6.0 }) + 32.0
-                } else {
-                    ctx.aggro_r
-                };
-                ctx.b_grid
-                    .for_each_in_radius(u.x, u.y, b_search_r, |bi, bx, by, d2| {
-                        let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
-                        else {
-                            return;
-                        };
-                        if b_owner == u.owner_id || bhp == 0 {
-                            return;
-                        }
-                        if let Some(pz) = patrol_zone {
-                            if !ctx.is_patrol_turret_threat(bi, u.owner_id, bx, by, br, pz) {
+        if unit_search_r > 0.0 {
+            let mut best_u_edge = unit_search_r;
+            ctx.grid
+                .for_each_in_radius(u.x, u.y, unit_search_r, |other_i, ox, oy, d2| {
+                    if other_i == i {
+                        return;
+                    }
+                    let (other_id, other_owner, _, _, other_hp, _, other_r) =
+                        ctx.unit_snapshot[other_i];
+                    if other_owner == u.owner_id || other_hp == 0 {
+                        return;
+                    }
+                    let max_d = if hold_course {
+                        best_u_edge + 0.01
+                    } else {
+                        best_u_edge + other_r + 0.01
+                    };
+                    if d2 > max_d * max_d {
+                        return;
+                    }
+                    if !hold_course {
+                        if let Some(o) = raw_order {
+                            let odx = ox - o.target_x;
+                            let ody = oy - o.target_y;
+                            if odx * odx + ody * ody > ORDER_SEARCH_R * ORDER_SEARCH_R {
                                 return;
                             }
                         }
-                        let max_d = best_edge_dist + br + 0.01;
-                        if d2 > max_d * max_d {
+                    }
+                    if let Some(pz) = patrol_zone {
+                        if !ctx.is_patrol_unit_threat(other_i, u.owner_id, ox, oy, pz) {
                             return;
                         }
-                        if strict_manual {
-                            let hit_d = if is_ranged {
-                                attack_range + br
-                            } else {
-                                my_r + br + 6.0
-                            };
-                            if d2 > hit_d * hit_d {
-                                return;
-                            }
-                        } else if let Some(o) = squad_order {
-                            let odx = bx - o.target_x;
-                            let ody = by - o.target_y;
-                            let lim = 210.0 + br;
-                            if odx * odx + ody * ody > lim * lim {
-                                return;
-                            }
-                        }
-                        if ctx.is_protected_for(u.owner_id, b_owner) {
-                            return;
-                        }
-                        let edge_d = (d2.sqrt() - br).max(0.0);
-                        if edge_d <= best_edge_dist {
-                            best_edge_dist = edge_d;
-                            target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
-                        }
-                    });
+                    }
+                    if other_owner != 0 && ctx.is_protected_for(u.owner_id, other_owner) {
+                        return;
+                    }
+                    let edge_d = if hold_course {
+                        d2.sqrt()
+                    } else {
+                        (d2.sqrt() - other_r).max(0.0)
+                    };
+                    if edge_d <= best_u_edge {
+                        best_u_edge = edge_d;
+                        target_unit = Some((other_id, other_i, ox, oy));
+                    }
+                });
+            if target_unit.is_some() {
+                best_edge_dist = best_u_edge;
+                target_building = None;
             }
+        }
+
+        // 3. Building search for non-Titan units (never while en route)
+        if !titan_building_prio
+            && u.owner_id != 0
+            && target_unit.is_none()
+            && (patrol_zone.is_some() || !hold_course)
+        {
+            ctx.b_grid
+                .for_each_in_radius(u.x, u.y, unit_aggro_r, |bi, bx, by, d2| {
+                    let Some((bid, b_owner, _, _, br, bhp, bkind)) = ctx.building_snapshot[bi]
+                    else {
+                        return;
+                    };
+                    if b_owner == u.owner_id || bhp == 0 {
+                        return;
+                    }
+                    if let Some(pz) = patrol_zone {
+                        if !ctx.is_patrol_turret_threat(bi, u.owner_id, bx, by, br, pz) {
+                            return;
+                        }
+                    }
+                    let max_d = best_edge_dist + br + 0.01;
+                    if d2 > max_d * max_d {
+                        return;
+                    }
+                    if let Some(o) = raw_order {
+                        let odx = bx - o.target_x;
+                        let ody = by - o.target_y;
+                        let lim = ORDER_SEARCH_R + br;
+                        if odx * odx + ody * ody > lim * lim {
+                            return;
+                        }
+                    }
+                    if ctx.is_protected_for(u.owner_id, b_owner) {
+                        return;
+                    }
+                    let edge_d = (d2.sqrt() - br).max(0.0);
+                    if edge_d <= best_edge_dist {
+                        best_edge_dist = edge_d;
+                        target_building = Some((bid, bi, b_owner, bx, by, br, bkind));
+                    }
+                });
         }
 
         // Physical LoS enforcement: bypass around single obstructing neighbor if an open flank
