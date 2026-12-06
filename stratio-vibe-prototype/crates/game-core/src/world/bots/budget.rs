@@ -96,8 +96,13 @@ impl EnergyBudget {
             }
             return None;
         }
-        // Always unpause paused barracks quickly once we have enough for a spawn + reserve
-        if !self.starved_for_combat && view.energy >= self.reserve + resume_buf {
+        // Unpause paused barracks with hysteresis in combat to avoid rapid pause/unpause chatter
+        let resume_need = if view.in_combat || view.enemy_threat_power > 0.5 {
+            self.reserve + resume_buf * 2.0
+        } else {
+            self.reserve + resume_buf
+        };
+        if !self.starved_for_combat && view.energy >= resume_need {
             for b in &view.own_buildings {
                 if b.kind == 3 && (b.meta & 0x01) != 0 {
                     return Some(ClientMessage::ConfigureBuilding {
