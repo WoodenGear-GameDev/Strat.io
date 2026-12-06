@@ -7,5 +7,6 @@ edition.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+stratio-protocol.workspace = true
 wasm-bindgen.workspace = true
 console_error_panic_hook.workspace = true
