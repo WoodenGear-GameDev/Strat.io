@@ -152,52 +152,8 @@ impl World {
         }
         mission.prev_total_hp = view.own_total_hp;
         mission.prev_hp_tick = view.tick;
-
-        // 2. Post-kill orb sweep detector: if a Beacon, Hive, or Enemy HQ within 600 px of our squad died,
-        // arm `orb_sweep_until_tick = now + 90` (4.5s) to wait out 0.4s pickup delay and vacuum all orbs.
-        let squad_pos = view
-            .live_squads
-            .first()
-            .map(|&(_, _, sx, sy)| (sx, sy))
-            .unwrap_or((view.own_zone.x, view.own_zone.y));
-
-        if let Some((kind, wid, wx, wy)) = mission.watched_kill_target {
-            let still_alive = match kind {
-                0 => view.attractors.iter().any(|a| a.id == wid),
-                _ => view.visible_zones.iter().any(|&(zid, _, _, _, _, _)| zid == wid),
-            };
-            if !still_alive && (kind == 0 || view.has_vision(wx, wy)) {
-                let d = (wx - squad_pos.0).hypot(wy - squad_pos.1);
-                if d <= 650.0 {
-                    mission.orb_sweep_until_tick = view.tick + 90;
-                    mission.target_pos = Some((wx, wy));
-                }
-                mission.watched_kill_target = None;
-            }
-        }
-
-        // Refresh watched target near our squad (active Beacon or visible enemy/Hive zone within 600 px)
-        let mut new_watch: Option<(u8, EntityId, f32, f32, f32)> = None;
-        for a in &view.attractors {
-            if a.telegraph_left_sec <= 0.0 {
-                let d = (a.x - squad_pos.0).hypot(a.y - squad_pos.1);
-                if d <= 600.0 && new_watch.is_none_or(|(_, _, _, _, bd)| d < bd) {
-                    new_watch = Some((0, a.id, a.x, a.y, d));
-                }
-            }
-        }
-        for &(zid, zx, zy, _, _, shield_sec) in &view.visible_zones {
-            if shield_sec > 0.5 {
-                continue;
-            }
-            let d = (zx - squad_pos.0).hypot(zy - squad_pos.1);
-            if d <= 600.0 && new_watch.is_none_or(|(_, _, _, _, bd)| d < bd) {
-                new_watch = Some((1, zid, zx, zy, d));
-            }
-        }
-        if let Some((k, id, x, y, _)) = new_watch {
-            mission.watched_kill_target = Some((k, id, x, y));
-        }
+        mission.orb_sweep_until_tick = 0;
+        mission.watched_kill_target = None;
     }
 
     // =========================================================================
@@ -220,22 +176,22 @@ impl World {
 
         // 1. Emergency DefensiveEscapeTP with short 0.4-0.6s reflex reaction delay
         if !view.pending_teleport {
-            if let Some((tx, ty)) = self.eval_escape_tp(pid, view, profile, budget, memory, mission) {
-                if mission.pending_tp_kind != 2 {
-                    mission.pending_tp_kind = 2;
-                    mission.pending_tp_target_id = 0;
-                    mission.pending_tp_pos = (tx, ty);
-                    mission.pending_tp_fire_tick = view.tick + self.rng.gen_range(8..=12);
-                    return actions; // Reserve energy during reflex preparation
-                }
+            if mission.pending_tp_kind == 2 {
                 if view.tick >= mission.pending_tp_fire_tick {
+                    let (tx, ty) = mission.pending_tp_pos;
                     mission.pending_tp_kind = 0;
-                    actions.push(BotAction::EscapeTp(tx, ty));
-                    return actions;
+                    if self.is_escape_tp_spot_valid(pid, view, tx, ty) {
+                        actions.push(BotAction::EscapeTp(tx, ty));
+                    }
                 }
                 return actions;
-            } else if mission.pending_tp_kind == 2 {
-                mission.pending_tp_kind = 0;
+            }
+            if let Some((tx, ty)) = self.eval_escape_tp(pid, view, profile, budget, memory, mission) {
+                mission.pending_tp_kind = 2;
+                mission.pending_tp_target_id = 0;
+                mission.pending_tp_pos = (tx, ty);
+                mission.pending_tp_fire_tick = view.tick + self.rng.gen_range(8..=12);
+                return actions; // Reserve energy during reflex preparation
             }
         }
 
@@ -541,8 +497,13 @@ impl World {
                         if avail_e >= e_cost && view.trophies >= t_cost {
                             return Some(ClientMessage::UpgradeBuilding { building_id: b.id });
                         }
-                        // At HQ Lv1, save energy for Barrack Lv2 once we have 3 gens + 1-2 combat modules
-                        if view.hq_lvl == 1 && combat_total >= 1 && view.energy >= e_cost * 0.65 {
+                        // At HQ Lv1, save energy for Barrack Lv2 once we have 3 gens + 1-2 combat modules (unless under attack)
+                        if view.hq_lvl == 1
+                            && combat_total >= 1
+                            && !view.in_combat
+                            && view.enemy_threat_power <= 1.0
+                            && view.energy >= e_cost * 0.65
+                        {
                             return None;
                         }
                     }
@@ -900,6 +861,34 @@ impl World {
         }
 
         best.map(|(_, tx, ty)| (tx, ty))
+    }
+
+    fn is_escape_tp_spot_valid(&self, pid: PlayerId, view: &BotView, tx: f32, ty: f32) -> bool {
+        let ring_border = match view.hq_lvl {
+            0 | 1 => 0.0,
+            2 => self.config.world.ring1_radius,
+            _ => self.config.world.ring2_radius,
+        };
+        let min_r = if ring_border > 0.0 {
+            (ring_border + view.own_zone.radius + self.config.world.ring_margin)
+                .max(self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius))
+        } else {
+            0.0
+        };
+        let max_r = (self.config.world.map_radius - view.own_zone.radius - 40.0).max(min_r);
+        let tr = tx.hypot(ty);
+        if tr < min_r || tr > max_r || !view.has_vision(tx, ty) || !self.bot_tp_point_clear(view, tx, ty) {
+            return false;
+        }
+        let wcfg = &self.config.world;
+        let r_eq = self.equilibrium_radius(pid);
+        let dist = (tx - view.own_zone.x).hypot(ty - view.own_zone.y);
+        let cost = (wcfg.teleport_base_cost
+            + (view.combat_level_sum as f32) * wcfg.teleport_module_cost
+            + dist * wcfg.teleport_dist_factor
+            + (tr - r_eq).abs() * wcfg.teleport_ring_penalty)
+            .round();
+        view.energy >= cost
     }
 
     fn eval_base_focus_and_move(
@@ -1362,7 +1351,10 @@ impl World {
             }),
             SquadMission::SiegeBase | SquadMission::RaidHive => memory
                 .get(&mission.target_player_id)
-                .is_some_and(|kt| (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32) < 0.15),
+                .is_some_and(|kt| {
+                    (view.survival_sec - kt.observed_at_sec) <= 5.0
+                        && (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32) < 0.15
+                }),
             _ => false,
         };
 
@@ -1404,8 +1396,8 @@ impl World {
 
         // 1. Check critical interrupt: DefendHome
         let defend_prop = self.eval_mission_defend_home(view, mission, finishing_critical_obj);
-        // 2. Check orb vacuuming (post-kill sweep or rich visible orb cluster)
-        let orb_prop = self.eval_mission_vacuum_orbs(view, profile, mission, squad_pos);
+        // 2. Essence orbs removed (instant trophy payout)
+        let orb_prop: Option<MissionProposal> = None;
         // 3. Check Beacon contest
         let beacon_prop = if wave_ready {
             self.eval_mission_contest_beacon(view, profile, squad_pos)
@@ -2128,22 +2120,27 @@ impl World {
             }
         }
 
+        let ring1_r = self.config.world.ring1_radius;
+        let ring2_r = self.config.world.ring2_radius;
         let min_scout_r = if profile.prefer_border_camp || view.hq_lvl <= 1 {
             0.0
         } else if view.hq_lvl == 2 {
-            self.config.world.ring1_radius - 60.0
+            ring1_r + 20.0
         } else {
-            self.config.world.ring2_radius - 60.0
+            ring2_r + 20.0
         };
         let max_scout_r = match view.hq_lvl {
-            0 | 1 => self.config.world.ring1_radius - 120.0,
-            2 => self.config.world.ring2_radius - 120.0,
+            0 | 1 => ring1_r - 120.0,
+            2 => ring2_r - 120.0,
             _ => self.config.world.map_radius - 200.0,
         };
 
         let in_own_ring = |x: f32, y: f32| {
             let r = x.hypot(y);
-            r >= min_scout_r && r <= max_scout_r + 300.0
+            r >= min_scout_r
+                && r <= max_scout_r + 300.0
+                && (profile.prefer_border_camp
+                    || self.pressure_survival(view, r, 4.0, ring1_r, ring2_r) >= 0.70)
         };
 
         // Priority: fresh Combat Heat -> Top-3 in own ring -> next unvisited sector in own ring
@@ -2242,13 +2239,41 @@ impl World {
         cx.hypot(cy) >= border_r - 20.0
     }
 
-    /// Checks teleport clearance strictly against zones visible in `BotView` (zero hidden-info peeks).
+    /// Checks teleport clearance strictly against zones & nodes visible in `BotView`
+    /// plus own Nodes against the inner ring border (matches `cmd_teleport_zone` UI validation).
     fn bot_tp_point_clear(&self, view: &BotView, tx: f32, ty: f32) -> bool {
         let clear = self.config.world.teleport_zone_clearance + 8.0;
         for &(_, ox, oy, or, _, _) in &view.visible_zones {
             let min_d = view.own_zone.radius + or + clear;
             if (tx - ox).powi(2) + (ty - oy).powi(2) < min_d * min_d {
                 return false;
+            }
+        }
+        let ext_r = self.beacon_ext_radius();
+        let node_clear = self.config.world.teleport_node_clearance + 8.0;
+        let min_node_d = view.own_zone.radius + ext_r + node_clear;
+        let min_node_d2 = min_node_d * min_node_d;
+        for &(_, _, bkind, bx, by, _) in &view.visible_enemy_buildings {
+            if bkind == 5 && (tx - bx).powi(2) + (ty - by).powi(2) < min_node_d2 {
+                return false;
+            }
+        }
+        if view.hq_lvl >= 2 {
+            let ring_border = if view.hq_lvl == 2 {
+                self.config.world.ring1_radius
+            } else {
+                self.config.world.ring2_radius
+            };
+            let own_node_min_r = ring_border + ext_r + 20.0;
+            let own_node_min_r2 = own_node_min_r * own_node_min_r;
+            for b in &view.own_buildings {
+                if b.kind == 5 {
+                    let nx = tx + b.rel_x;
+                    let ny = ty + b.rel_y;
+                    if nx * nx + ny * ny < own_node_min_r2 {
+                        return false;
+                    }
+                }
             }
         }
         true

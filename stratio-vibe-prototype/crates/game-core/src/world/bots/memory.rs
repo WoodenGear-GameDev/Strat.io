@@ -298,7 +298,11 @@ impl World {
         let viewer_ring = Self::ring_for_radius_with(own_zone.x.hypot(own_zone.y), ring1_r, ring2_r);
         let intruder_r = base_vr + self.config.world.intruder_detect_bonus;
         let intruder_r2 = intruder_r * intruder_r;
-        let threat_r = own_zone.radius + 280.0;
+        let threat_r = if player.is_in_combat() {
+            own_zone.radius + 280.0
+        } else {
+            own_zone.radius + 120.0
+        };
         let threat_r2 = threat_r * threat_r;
 
         let mut enemy_threat_power = 0.0_f32;
