@@ -20,10 +20,6 @@ use stratio_protocol::{
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
-// Лимиты безопасности входящего трафика (см. docs/architecture.md, раздел 4).
-const MAX_WS_FRAME_BYTES: usize = 4 * 1024;
-const MAX_CMDS_PER_TICK: u8 = 16;
-
 // Внутренний ID TCP/WebSocket-соединения (отличается от игрового PlayerId).
 type ConnId = u64;
 
@@ -64,6 +60,8 @@ struct AppState {
     next_conn_id: Arc<AtomicU64>,
     // Флаг `DEV_OPEN_AUTH=1` разрешает вход без подписанного join_token.
     dev_open_auth: bool,
+    // Сетевые лимиты из единого `BalanceConfig`.
+    max_ws_frame_bytes: usize,
 }
 
 // Обёртка над TcpListener, чтобы на КАЖДОМ принятом соединении включать TCP_NODELAY.
@@ -112,6 +110,7 @@ async fn main() -> ExitCode {
         room_tx,
         next_conn_id: Arc::new(AtomicU64::new(1)),
         dev_open_auth,
+        max_ws_frame_bytes: cfg.net.max_ws_frame_bytes,
     };
 
     // Единственный HTTP-маршрут: апгрейд до бинарного WebSocket.
@@ -140,10 +139,10 @@ async fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-// Обработчик `GET /ws`: задаёт жёсткий лимит фрейма 4 КБ до начала обмена данными.
+// Обработчик `GET /ws`: задаёт жёсткий лимит фрейма из `BalanceConfig::net` до начала обмена данными.
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
-    ws.max_frame_size(MAX_WS_FRAME_BYTES)
-        .max_message_size(MAX_WS_FRAME_BYTES)
+    ws.max_frame_size(state.max_ws_frame_bytes)
+        .max_message_size(state.max_ws_frame_bytes)
         .on_upgrade(move |socket| handle_socket(socket, state))
 }
 
@@ -199,7 +198,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             continue;
         };
 
-        if payload.len() > MAX_WS_FRAME_BYTES {
+        if payload.len() > state.max_ws_frame_bytes {
             break;
         }
 
@@ -341,9 +340,9 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                         }
                     }
                     RoomCmd::MoveDot { conn_id, seq, target_x, target_y } => {
-                        // Применяем команду, только если игрок не превысил лимит 16 команд/тик.
+                        // Применяем команду, только если игрок не превысил лимит команд за тик из `cfg.net`.
                         if let Some(player) = players.get_mut(&conn_id)
-                            && player.cmds_this_tick < MAX_CMDS_PER_TICK
+                            && player.cmds_this_tick < cfg.net.max_cmds_per_tick
                         {
                             player.cmds_this_tick += 1;
                             world.set_move_target(player.player_id, seq, target_x, target_y, &cfg);
