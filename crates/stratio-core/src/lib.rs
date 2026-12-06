@@ -1,133 +1,190 @@
-use stratio_protocol::{BalanceConfig, DotSnap, PlayerId};
+//! Чистое детерминированное игровое ядро Stratio (`stratio-core`).
+//!
+//! Зависит строго от `stratio-protocol`. Не использует сеть, файлы, системные часы
+//! и недетерминированный RNG — время передаётся только параметром `dt: f32`.
 
-struct Dot {
-    player_id: PlayerId,
-    x: f32,
-    y: f32,
-    target_x: f32,
-    target_y: f32,
-    last_ack_seq: u32,
-}
+pub mod economy;
+pub mod grid;
+pub mod state;
 
-pub struct World {
-    tick: u32,
-    next_player_id: PlayerId,
-    dots: Vec<Dot>,
-}
+pub use grid::PlacementError;
+pub use state::{Building, PlayerBase, World};
+
+use stratio_protocol::{
+    BalanceConfig, BaseSnap, BuildingHpSnap, ClientMsg, PlayerId, SelfState, ServerMsg,
+};
 
 impl World {
+    /// Создаёт пустую игровую комнату.
     pub fn new() -> Self {
         Self {
             tick: 0,
             next_player_id: 1,
-            dots: Vec::new(),
+            bases: Vec::new(),
         }
     }
 
+    /// Спавнит базу нового игрока в Кольце 1 с детерминированным разбросом
+    /// по золотому углу (без RNG) и возвращает выданный `PlayerId`.
     pub fn spawn_player(&mut self, cfg: &BalanceConfig) -> PlayerId {
         let player_id = self.next_player_id;
         self.next_player_id = self.next_player_id.wrapping_add(1).max(1);
 
-        // Детерминированный разброс по золотому углу внутри Кольца 1 (без RNG).
+        // Детерминированный разброс по золотому углу внутри зоны спавна Кольца 1.
         let idx = player_id as f32;
         let angle = idx * 2.399_963_1;
         let radius = cfg.spawn_max_radius * (0.35 + 0.55 * ((idx * 0.618_034) % 1.0));
-        let (x, y) = clamp_to_circle(
-            angle.cos() * radius,
-            angle.sin() * radius,
-            (cfg.arena_radius - cfg.dot_radius).max(0.0),
-        );
+        let max_r = (cfg.arena_radius - cfg.core.zone_radius).max(0.0);
+        let (x, y) = clamp_to_circle(angle.cos() * radius, angle.sin() * radius, max_r);
 
         debug_assert!(x.is_finite() && y.is_finite());
 
-        self.dots.push(Dot {
-            player_id,
-            x,
-            y,
-            target_x: x,
-            target_y: y,
-            last_ack_seq: 0,
-        });
-
+        self.bases.push(PlayerBase::new_at(player_id, x, y, cfg));
         player_id
     }
 
+    /// Удаляет базу игрока из комнаты (при отключении или гибели).
     pub fn remove_player(&mut self, player_id: PlayerId) {
-        self.dots.retain(|dot| dot.player_id != player_id);
+        self.bases.retain(|b| b.player_id != player_id);
     }
 
-    pub fn set_move_target(
+    /// Применяет клиентскую команду к базе игрока `player_id`.
+    ///
+    /// Даже если команда отклонена правилами (не хватило Энергии или занят слот),
+    /// `last_ack_seq` всё равно обновляется — так клиент узнаёт, что сервер уже
+    /// обработал этот `seq`, и может сверять/убирать локального призрака.
+    pub fn apply_command(
         &mut self,
         player_id: PlayerId,
-        seq: u32,
-        target_x: f32,
-        target_y: f32,
+        msg: &ClientMsg,
         cfg: &BalanceConfig,
     ) {
-        if !target_x.is_finite() || !target_y.is_finite() {
+        let Some(base) = self.bases.iter_mut().find(|b| b.player_id == player_id) else {
             return;
-        }
+        };
 
-        let max_r = (cfg.arena_radius - cfg.dot_radius).max(0.0);
-        let (tx, ty) = clamp_to_circle(target_x, target_y, max_r);
-
-        if let Some(dot) = self.dots.iter_mut().find(|d| d.player_id == player_id) {
-            dot.target_x = tx;
-            dot.target_y = ty;
-            dot.last_ack_seq = seq;
+        match *msg {
+            ClientMsg::Build { seq, kind, addr } => {
+                let _ = economy::try_build(base, kind, addr, cfg);
+                base.last_ack_seq = seq;
+            }
+            ClientMsg::Upgrade { seq, addr } => {
+                let _ = economy::try_upgrade(base, addr, cfg);
+                base.last_ack_seq = seq;
+            }
+            ClientMsg::Repair { seq, addr } => {
+                let _ = economy::try_toggle_repair(base, addr);
+                base.last_ack_seq = seq;
+            }
+            ClientMsg::Sell { seq, addr } => {
+                let _ = economy::try_sell(base, addr, cfg);
+                base.last_ack_seq = seq;
+            }
+            ClientMsg::Join { .. } | ClientMsg::Ping { .. } => {}
         }
     }
 
+    /// Продвигает симуляцию мира на один фиксированный тик `dt` (в секундах).
     pub fn step(&mut self, dt: f32, cfg: &BalanceConfig) {
         debug_assert!(dt.is_finite() && dt >= 0.0);
         self.tick = self.tick.wrapping_add(1);
 
-        let max_step = cfg.dot_speed * dt;
-        let max_r = (cfg.arena_radius - cfg.dot_radius).max(0.0);
+        let max_r_sq = cfg.arena_radius * cfg.arena_radius + 1.0;
 
-        for dot in &mut self.dots {
-            let dx = dot.target_x - dot.x;
-            let dy = dot.target_y - dot.y;
-            let dist_sq = dx * dx + dy * dy;
-
-            if dist_sq <= max_step * max_step {
-                dot.x = dot.target_x;
-                dot.y = dot.target_y;
-            } else {
-                let dist = dist_sq.sqrt();
-                dot.x += (dx / dist) * max_step;
-                dot.y += (dy / dist) * max_step;
+        for base in &mut self.bases {
+            // Обратный отсчёт стартового щита неуязвимости.
+            if base.shield_sec > 0.0 {
+                base.shield_sec = (base.shield_sec - dt).max(0.0);
             }
 
-            let (cx, cy) = clamp_to_circle(dot.x, dot.y, max_r);
-            dot.x = cx;
-            dot.y = cy;
+            // Экономический тик: пассивный доход (с паузой при оверкапе) и ремонт.
+            economy::tick_economy(base, dt, cfg);
 
-            debug_assert!(dot.x.is_finite() && dot.y.is_finite());
-            debug_assert!(dot.x * dot.x + dot.y * dot.y <= cfg.arena_radius * cfg.arena_radius + 1.0);
+            debug_assert!(base.x.is_finite() && base.y.is_finite());
+            debug_assert!(base.x * base.x + base.y * base.y <= max_r_sq);
+            debug_assert!(base.shield_sec.is_finite() && base.shield_sec >= 0.0);
         }
     }
 
-    pub fn snapshot_dots(&self) -> Vec<DotSnap> {
-        self.dots
+    /// Текущий номер тика симуляции.
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// Срез всех активных баз (для трекинга версий `BaseLayout` на сервере).
+    pub fn bases(&self) -> &[PlayerBase] {
+        &self.bases
+    }
+
+    /// Формирует `SelfState` (Энергия, лимит, доход, флаг оверкапа) для указанного игрока.
+    pub fn self_state(&self, player_id: PlayerId, cfg: &BalanceConfig) -> Option<SelfState> {
+        let base = self.bases.iter().find(|b| b.player_id == player_id)?;
+        let energy_cap = economy::compute_energy_cap(&base.buildings, cfg);
+        let income_per_sec = economy::compute_income_per_sec(&base.buildings, cfg);
+        Some(SelfState {
+            energy: base.energy,
+            energy_cap,
+            income_per_sec,
+            is_overcap: base.energy > energy_cap + 1e-3,
+        })
+    }
+
+    /// Собирает компактные срезы позиций и щитов всех баз для `ServerMsg::Snapshot`.
+    pub fn base_snaps(&self) -> Vec<BaseSnap> {
+        self.bases
             .iter()
-            .map(|d| DotSnap {
-                player_id: d.player_id,
-                x: d.x,
-                y: d.y,
+            .map(|b| BaseSnap {
+                player_id: b.player_id,
+                x: b.x,
+                y: b.y,
+                shield_sec: b.shield_sec,
+                layout_version: b.layout_version,
             })
             .collect()
     }
 
-    pub fn last_ack_seq(&self, player_id: PlayerId) -> u32 {
-        self.dots
-            .iter()
-            .find(|d| d.player_id == player_id)
-            .map_or(0, |d| d.last_ack_seq)
+    /// Собирает обновления HP только для повреждённых или чинящихся зданий.
+    ///
+    /// Когда все здания целые, возвращает пустой `Vec`, экономя трафик `20 Гц`.
+    pub fn hp_updates(&self) -> Vec<BuildingHpSnap> {
+        let mut updates = Vec::new();
+        for base in &self.bases {
+            for b in &base.buildings {
+                if b.repairing || b.hp < b.max_hp {
+                    updates.push(BuildingHpSnap {
+                        player_id: base.player_id,
+                        addr: b.addr,
+                        hp: b.hp,
+                        repairing: b.repairing,
+                    });
+                }
+            }
+        }
+        updates
     }
 
-    pub fn tick(&self) -> u32 {
-        self.tick
+    /// Собирает событийное сообщение `ServerMsg::BaseLayout` для конкретной базы.
+    pub fn base_layout(&self, player_id: PlayerId) -> Option<ServerMsg> {
+        let base = self.bases.iter().find(|b| b.player_id == player_id)?;
+        let buildings = base
+            .buildings
+            .iter()
+            .copied()
+            .map(Building::to_layout_item)
+            .collect();
+        Some(ServerMsg::BaseLayout {
+            player_id: base.player_id,
+            layout_version: base.layout_version,
+            buildings,
+        })
+    }
+
+    /// Возвращает последний подтверждённый `seq` команд игрока.
+    pub fn last_ack_seq(&self, player_id: PlayerId) -> u32 {
+        self.bases
+            .iter()
+            .find(|b| b.player_id == player_id)
+            .map_or(0, |b| b.last_ack_seq)
     }
 }
 
@@ -137,6 +194,7 @@ impl Default for World {
     }
 }
 
+/// Удерживает точку `(x, y)` внутри круга радиуса `max_radius`.
 fn clamp_to_circle(x: f32, y: f32, max_radius: f32) -> (f32, f32) {
     let dist_sq = x * x + y * y;
     let max_sq = max_radius * max_radius;

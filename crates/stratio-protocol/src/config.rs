@@ -24,6 +24,35 @@ pub struct NetConfig {
     pub rtt_ema_alpha: f32,
 }
 
+// Параметры одного уровня Ядра (в Этапе 1 используется только Ур. 1;
+// в Этапе 2 эта же структура ляжет в массив уровней Ядра 1..3).
+#[derive(Debug, Clone, Copy)]
+pub struct CoreLevelConfig {
+    /// Максимальный запас здоровья Ядра Ур. 1.
+    pub hp: f32,
+    /// Базовая ёмкость хранилища Энергии, которую даёт Ядро.
+    pub energy_cap: f32,
+    /// Пассивный доход Энергии от Ядра (единиц в секунду).
+    pub income_per_sec: f32,
+    /// Доступное кольцо застройки вокруг Ядра в гексах (`1` = 6 соседних гексов).
+    pub build_rings: u8,
+    /// Визуальный радиус зоны застройки и стартового щита (в мировых единицах).
+    pub zone_radius: f32,
+}
+
+// Параметры одного уровня Генератора (Ур. 1 или Ур. 2).
+#[derive(Debug, Clone, Copy)]
+pub struct GeneratorLevelConfig {
+    /// Цена постройки (для Ур. 1) или апгрейда (для Ур. 2) в Энергии.
+    pub cost: f32,
+    /// Прибавка к лимиту Энергии игрока.
+    pub energy_cap: f32,
+    /// Максимальное здоровье Генератора на этом уровне.
+    pub hp: f32,
+    /// Пассивный доход Энергии (единиц в секунду).
+    pub income_per_sec: f32,
+}
+
 // Корневой конфиг баланса и сетевого протокола (общий для сервера и клиента).
 #[derive(Debug, Clone, Copy)]
 pub struct BalanceConfig {
@@ -32,9 +61,21 @@ pub struct BalanceConfig {
     pub ring2_radius: f32,
     pub spawn_max_radius: f32,
     pub tick_rate_hz: u16,
-    // Временные параметры точки для Шага 1.1 (удалятся в Шаге 1.2).
-    pub dot_speed: f32,
-    pub dot_radius: f32,
+    /// Длина стороны flat-top гекса (`a` в спецификации).
+    pub hex_size: f32,
+    /// Стартовый запас Энергии при спавне базы.
+    pub starting_energy: f32,
+    /// Длительность стартового щита неуязвимости Ядра (в секундах).
+    pub spawn_protection_sec: f32,
+    /// Доля стоимости, возвращаемая при продаже целого (100% HP) здания.
+    pub sell_refund_ratio: f32,
+    /// Расход Энергии на восстановление 1 единицы HP при ремонте.
+    pub repair_energy_per_hp: f32,
+    /// Время полного ремонта здания с 0% до 100% HP (в секундах).
+    pub repair_full_duration_sec: f32,
+    pub core: CoreLevelConfig,
+    /// Параметры Генератора для Ур. 1 (`[0]`) и Ур. 2 (`[1]`).
+    pub generator_levels: [GeneratorLevelConfig; 2],
     pub net: NetConfig,
 }
 
@@ -46,8 +87,33 @@ impl BalanceConfig {
             ring2_radius: 3300.0,
             spawn_max_radius: 1350.0,
             tick_rate_hz: 20,
-            dot_speed: 320.0,
-            dot_radius: 20.0,
+            hex_size: 34.0,
+            starting_energy: 140.0,
+            spawn_protection_sec: 40.0,
+            sell_refund_ratio: 0.75,
+            repair_energy_per_hp: 0.35,
+            repair_full_duration_sec: 10.0,
+            core: CoreLevelConfig {
+                hp: 1400.0,
+                energy_cap: 400.0,
+                income_per_sec: 3.0,
+                build_rings: 1,
+                zone_radius: 95.0,
+            },
+            generator_levels: [
+                GeneratorLevelConfig {
+                    cost: 20.0,
+                    energy_cap: 50.0,
+                    hp: 120.0,
+                    income_per_sec: 1.8,
+                },
+                GeneratorLevelConfig {
+                    cost: 45.0,
+                    energy_cap: 90.0,
+                    hp: 200.0,
+                    income_per_sec: 3.1,
+                },
+            ],
             net: NetConfig {
                 max_ws_frame_bytes: 4 * 1024,
                 max_cmds_per_tick: 16,
@@ -60,6 +126,15 @@ impl BalanceConfig {
                 jitter_ema_alpha: 0.15,
                 rtt_ema_alpha: 0.2,
             },
+        }
+    }
+
+    /// Удобный доступ к параметрам Генератора по 1-based уровню (`1` или `2`).
+    pub const fn generator_level(&self, level: u8) -> Option<&GeneratorLevelConfig> {
+        match level {
+            1 => Some(&self.generator_levels[0]),
+            2 => Some(&self.generator_levels[1]),
+            _ => None,
         }
     }
 }

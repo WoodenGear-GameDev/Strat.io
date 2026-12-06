@@ -1,105 +1,102 @@
+//! Тонкий фасад клиентского WebAssembly-ядра (`stratio-wasm`).
+//!
+//! Этот файл отвечает только за `#[wasm_bindgen]` FFI-границу с TypeScript,
+//! маршрутизацию сетевых сообщений и обработку ввода, а тяжёлая логика вынесена
+//! в специализированные подмодули:
+//! - `camera.rs` — 2D-камера (зум в курсор, панорама, `screen_to_world`);
+//! - `interp.rs` — буфер интерполяции снапшотов с оценкой джиттера;
+//! - `predict.rs` — очередь `pending_cmds` и оптимистичный призрак стройки;
+//! - `render_buf.rs` — упаковка плоских `Vec<f32>` буферов для PixiJS v8.
+
+mod camera;
 mod config;
+mod interp;
+mod predict;
+mod render_buf;
 
 use std::collections::VecDeque;
 
+use camera::Camera;
 use config::CameraConfig;
+use interp::SnapshotBuffer;
+use predict::{PendingCmd, Predictor};
+use render_buf::RenderBuffers;
+use stratio_core::{Building, economy, grid};
 use stratio_protocol::{
-    BalanceConfig, ClientMsg, DotSnap, PROTOCOL_VERSION, PlayerId, ServerMsg, decode_server_msg,
-    encode_client_msg,
+    BalanceConfig, BuildingKind, ClientMsg, HexCoord, PROTOCOL_VERSION, PlayerId, SelfState,
+    ServerMsg, Slot, SlotAddr, decode_server_msg, encode_client_msg, hex::world_to_slot,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
-// Автоматически вызывается при загрузке `.wasm` в браузере.
-// В dev-сборке перенаправляет Rust-паники в читаемый стектрейс в DevTools;
-// в release-сборке код внутри `#[cfg(debug_assertions)]` полностью вырезается.
+/// Автоматически вызывается при загрузке `.wasm` в браузере.
+/// В dev-сборке перенаправляет Rust-паники в читаемый стектрейс в DevTools;
+/// в release-сборке код под `#[cfg(debug_assertions)]` полностью вырезается.
 #[wasm_bindgen(start)]
 pub fn wasm_start() {
     #[cfg(debug_assertions)]
     console_error_panic_hook::set_once();
 }
 
-// Один принятый снапшот вместе с локальной меткой времени браузера (`performance.now()`).
-struct TimedSnapshot {
-    recv_ms: f64,
-    dots: Vec<DotSnap>,
+/// Активный инструмент в руках игрока (переключается клавишами `1..4` или кнопками HUD).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolMode {
+    BuildGenerator = 0,
+    Upgrade = 1,
+    Repair = 2,
+    Sell = 3,
 }
 
-// Камера локального игрока: хранит мировую точку в центре его экрана и масштаб.
-struct Camera {
-    x: f32,
-    y: f32,
-    zoom: f32,
-    viewport_w: f32,
-    viewport_h: f32,
-    is_panning: bool,
-    last_pointer_x: f32,
-    last_pointer_y: f32,
-}
-
-impl Camera {
-    fn new(cam_cfg: &CameraConfig) -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            zoom: cam_cfg.default_zoom,
-            viewport_w: 1.0,
-            viewport_h: 1.0,
-            is_panning: false,
-            last_pointer_x: 0.0,
-            last_pointer_y: 0.0,
+impl ToolMode {
+    fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::BuildGenerator),
+            1 => Some(Self::Upgrade),
+            2 => Some(Self::Repair),
+            3 => Some(Self::Sell),
+            _ => None,
         }
     }
-
-    // Перевод экранных координат курсора (левый верхний угол = 0,0) в мировые координаты арены.
-    fn screen_to_world(&self, sx: f32, sy: f32) -> (f32, f32) {
-        let wx = self.x + (sx - self.viewport_w * 0.5) / self.zoom;
-        let wy = self.y + (sy - self.viewport_h * 0.5) / self.zoom;
-        (wx, wy)
-    }
-
-    // Зум колёсиком «в точку под курсором»: мировая точка под мышкой остаётся на месте.
-    fn zoom_at(&mut self, delta_y: f32, cursor_x: f32, cursor_y: f32, cam_cfg: &CameraConfig) {
-        if !delta_y.is_finite() || !cursor_x.is_finite() || !cursor_y.is_finite() {
-            return;
-        }
-        let (before_x, before_y) = self.screen_to_world(cursor_x, cursor_y);
-        // Плавный экспоненциальный зум: одинаково комфортный и для мыши, и для тачпада.
-        let factor = (-delta_y * cam_cfg.wheel_zoom_sensitivity).exp();
-        self.zoom = (self.zoom * factor).clamp(cam_cfg.min_zoom, cam_cfg.max_zoom);
-        let (after_x, after_y) = self.screen_to_world(cursor_x, cursor_y);
-        self.x += before_x - after_x;
-        self.y += before_y - after_y;
-    }
 }
 
-// Главное клиентское ядро в WebAssembly.
-// TypeScript только пробрасывает сюда байты WebSocket и события мыши,
-// а на каждом кадре читает готовые плоские буферы `Float32Array` для PixiJS.
+/// Авторитарная раскладка одной базы, полученная по событию `ServerMsg::BaseLayout`.
+struct ClientBaseLayout {
+    player_id: PlayerId,
+    buildings: Vec<Building>,
+}
+
+/// Главный класс клиентского ядра, экспортируемый в TypeScript через `wasm-bindgen`.
 #[wasm_bindgen]
 pub struct ClientApp {
     cfg: BalanceConfig,
     cam_cfg: CameraConfig,
+    /// ID нашего игрока (приходит один раз в `ServerMsg::Welcome`).
     self_player_id: Option<PlayerId>,
+    /// Длительность одного тика сервера в мс (`50.0` при `20 Гц`).
     tick_ms: f64,
+    /// Монотонный счётчик `seq` для исходящих команд игрока.
     next_seq: u32,
-    // Очередь исходящих бинарных пакетов (`postcard`), которые TS забирает и шлёт в WebSocket.
+    tool: ToolMode,
+    /// Последнее авторитарное состояние Энергии с сервера.
+    self_state: SelfState,
+    /// Кэш раскладок всех видимых баз (обновляется только при приходе `BaseLayout`).
+    layouts: Vec<ClientBaseLayout>,
+    predictor: Predictor,
+    snapshots: SnapshotBuffer,
+    /// Очередь сериализованных `postcard`-пакетов на отправку в WebSocket.
     outgoing: VecDeque<Vec<u8>>,
-    // Кольцевая история снапшотов для плавной интерполяции при пинге и джиттере.
-    snapshots: VecDeque<TimedSnapshot>,
-    last_snap_recv_ms: Option<f64>,
-    jitter_ms: f64,
-    // Состояние измерения RTT (Ping/Pong).
+    /// Состояние периодического `Ping`/`Pong` для замера RTT.
     last_ping_sent_ms: f64,
     rtt_ms: f32,
-    // Текущее время кадра (обновляется в `tick_frame`).
     now_ms: f64,
-    // Камера и флаг однократной центровки на собственной точке при первом спавне.
+    /// Последние экранные координаты курсора для расчёта превью под мышью.
+    cursor_x: f32,
+    cursor_y: f32,
+    has_cursor: bool,
     camera: Camera,
+    /// Флаг однократной автоцентровки камеры на своём Ядре при первом спавне.
     camera_centered: bool,
-    // Плоский буфер камеры: `[cam_x, cam_y, zoom]` (stride = 3).
-    camera_buf: [f32; 3],
-    // Плоский буфер точек: `[x, y, is_self]` на каждую точку (stride = 3).
-    dots_buf: Vec<f32>,
+    bufs: RenderBuffers,
 }
 
 #[wasm_bindgen]
@@ -115,27 +112,36 @@ impl ClientApp {
             self_player_id: None,
             tick_ms,
             next_seq: 1,
+            tool: ToolMode::BuildGenerator,
+            self_state: SelfState {
+                energy: cfg.starting_energy,
+                energy_cap: cfg.core.energy_cap,
+                income_per_sec: cfg.core.income_per_sec,
+                is_overcap: false,
+            },
+            layouts: Vec::new(),
+            predictor: Predictor::new(),
+            snapshots: SnapshotBuffer::new(cfg.net.max_snapshot_history),
             outgoing: VecDeque::new(),
-            snapshots: VecDeque::with_capacity(cfg.net.max_snapshot_history),
-            last_snap_recv_ms: None,
-            jitter_ms: 0.0,
             last_ping_sent_ms: -cfg.net.ping_interval_ms,
             rtt_ms: 0.0,
             now_ms: 0.0,
+            cursor_x: 0.0,
+            cursor_y: 0.0,
+            has_cursor: false,
             camera: Camera::new(&cam_cfg),
             camera_centered: false,
-            camera_buf: [0.0, 0.0, cam_cfg.default_zoom],
-            dots_buf: Vec::new(),
+            bufs: RenderBuffers::new(cam_cfg.default_zoom),
         }
     }
 
-    // Вызывается из `net.ts` при открытии WebSocket: ставит в очередь `ClientMsg::Join`.
+    /// Вызывается из `net.ts` при открытии WebSocket: сбрасывает прошлое состояние и шлёт `Join`.
     pub fn on_ws_open(&mut self) {
         self.self_player_id = None;
         self.camera_centered = false;
+        self.layouts.clear();
+        self.predictor.clear();
         self.snapshots.clear();
-        self.last_snap_recv_ms = None;
-        self.jitter_ms = 0.0;
 
         self.push_msg(&ClientMsg::Join {
             protocol_version: PROTOCOL_VERSION,
@@ -143,7 +149,7 @@ impl ClientApp {
         });
     }
 
-    // Принимает сырой бинарный фрейм от сервера, декодирует `postcard` и обновляет состояние.
+    /// Принимает сырой бинарный пакет от сервера, декодирует `postcard` и обновляет состояние.
     pub fn on_ws_bytes(&mut self, bytes: &[u8], now_ms: f64) {
         if now_ms.is_finite() {
             self.now_ms = now_ms;
@@ -160,36 +166,79 @@ impl ClientApp {
                 self.self_player_id = Some(player_id);
                 self.tick_ms = 1000.0 / f64::from(tick_rate_hz.max(1));
             }
-            ServerMsg::Snapshot { dots, .. } => {
-                // Оцениваем джиттер сети как сглаженное отклонение интервала между пакетами от `tick_ms`.
-                if let Some(prev_ms) = self.last_snap_recv_ms {
-                    let delta = (self.now_ms - prev_ms).max(0.0);
-                    let dev = (delta - self.tick_ms).abs();
-                    let alpha = self.cfg.net.jitter_ema_alpha;
-                    self.jitter_ms = self.jitter_ms * (1.0 - alpha) + dev * alpha;
-                }
-                self.last_snap_recv_ms = Some(self.now_ms);
+            ServerMsg::BaseLayout {
+                player_id,
+                layout_version: _,
+                buildings,
+            } => {
+                // Преобразуем сетевые элементы `BaseLayout` во внутренние `Building` ядра,
+                // чтобы дальше передавать их напрямую в `stratio_core::grid::check_placement`.
+                let converted: Vec<Building> = buildings
+                    .into_iter()
+                    .map(|item| Building {
+                        addr: item.addr,
+                        kind: item.kind,
+                        level: item.level,
+                        hp: item.hp,
+                        max_hp: item.max_hp,
+                        repairing: item.repairing,
+                    })
+                    .collect();
 
-                // При первом появлении нашей точки центрируем камеру на ней.
+                if let Some(existing) = self.layouts.iter_mut().find(|l| l.player_id == player_id) {
+                    existing.buildings = converted;
+                } else {
+                    self.layouts.push(ClientBaseLayout {
+                        player_id,
+                        buildings: converted,
+                    });
+                }
+            }
+            ServerMsg::Snapshot {
+                tick: _,
+                last_ack_seq,
+                self_state,
+                bases,
+                hp_updates,
+            } => {
+                // 1. Сверяем локальный предикт: выкидываем команды, уже обработанные сервером.
+                self.predictor.ack(last_ack_seq);
+                // 2. Сохраняем свежую серверную Энергию/лимит/доход.
+                self.self_state = self_state;
+
+                // 3. Применяем точечные обновления HP только для повреждённых/чинящихся зданий.
+                for upd in hp_updates {
+                    if let Some(layout) = self
+                        .layouts
+                        .iter_mut()
+                        .find(|l| l.player_id == upd.player_id)
+                        && let Some(b) = layout.buildings.iter_mut().find(|b| b.addr == upd.addr)
+                    {
+                        b.hp = upd.hp;
+                        b.repairing = upd.repairing;
+                    }
+                }
+
+                // 4. Убираем из кеша раскладки игроков, которые уже вышли из комнаты.
+                self.layouts
+                    .retain(|l| bases.iter().any(|b| b.player_id == l.player_id));
+
+                // 5. Однократно наводим камеру на собственное Ядро при первом появлении базы.
                 if !self.camera_centered
                     && let Some(self_id) = self.self_player_id
-                    && let Some(my_dot) = dots.iter().find(|d| d.player_id == self_id)
+                    && let Some(my_base) = bases.iter().find(|b| b.player_id == self_id)
                 {
-                    self.camera.x = my_dot.x;
-                    self.camera.y = my_dot.y;
+                    self.camera.x = my_base.x;
+                    self.camera.y = my_base.y;
                     self.camera_centered = true;
                 }
 
-                if self.snapshots.len() >= self.cfg.net.max_snapshot_history {
-                    self.snapshots.pop_front();
-                }
-                self.snapshots.push_back(TimedSnapshot {
-                    recv_ms: self.now_ms,
-                    dots,
-                });
+                // 6. Кладём снапшот в кольцевой буфер интерполяции.
+                self.snapshots
+                    .push(self.now_ms, bases, self.tick_ms, &self.cfg.net);
             }
             ServerMsg::Pong { client_ms } => {
-                // Вычисляем RTT с учётом возможного переполнения `u32` (wrapping_sub).
+                // `wrapping_sub` безопасно переживает переполнение `u32` (каждые ~49 дней).
                 let current_ms = self.now_ms.max(0.0) as u32;
                 let sample = current_ms.wrapping_sub(client_ms) as f32;
                 if self.rtt_ms <= 0.0 {
@@ -202,71 +251,81 @@ impl ClientApp {
         }
     }
 
-    // Отдаёт следующий исходящий пакет для отправки в WebSocket (`undefined`, если очередь пуста).
+    /// Отдаёт следующий исходящий пакет для отправки в WebSocket (`undefined`, если очередь пуста).
     pub fn take_outgoing_bytes(&mut self) -> Option<Vec<u8>> {
         self.outgoing.pop_front()
     }
 
-    // Обработка нажатия кнопки мыши:
-    // - ЛКМ (0): отправляем команду движения точки `MoveDot` в мировые координаты клика;
-    // - СКМ (1) или ПКМ (2): начинаем перетаскивание камеры (панорамирование).
+    /// Нажатие кнопки мыши: ЛКМ (`0`) применяет инструмент, СКМ/ПКМ (`1`/`2`) двигает камеру.
     pub fn on_pointer_down(&mut self, x: f32, y: f32, button: u8) {
         if !x.is_finite() || !y.is_finite() {
             return;
         }
+        self.cursor_x = x;
+        self.cursor_y = y;
+        self.has_cursor = true;
+
         match button {
-            0 => {
-                if self.self_player_id.is_none() {
-                    return;
-                }
-                let (target_x, target_y) = self.camera.screen_to_world(x, y);
-                let seq = self.next_seq;
-                self.next_seq = self.next_seq.wrapping_add(1).max(1);
-                self.push_msg(&ClientMsg::MoveDot {
-                    seq,
-                    target_x,
-                    target_y,
-                });
-            }
-            1 | 2 => {
-                self.camera.is_panning = true;
-                self.camera.last_pointer_x = x;
-                self.camera.last_pointer_y = y;
-            }
+            0 => self.handle_primary_click(x, y),
+            1 | 2 => self.camera.begin_pan(x, y),
             _ => {}
         }
     }
 
-    // Перемещение курсора: если зажата кнопка панорамирования — двигаем камеру.
+    /// Перемещение мыши: запоминает курсор для превью и двигает камеру при панорамировании.
     pub fn on_pointer_move(&mut self, x: f32, y: f32) {
-        if !self.camera.is_panning || !x.is_finite() || !y.is_finite() {
+        if !x.is_finite() || !y.is_finite() {
             return;
         }
-        let dx = x - self.camera.last_pointer_x;
-        let dy = y - self.camera.last_pointer_y;
-        self.camera.last_pointer_x = x;
-        self.camera.last_pointer_y = y;
-        self.camera.x -= dx / self.camera.zoom;
-        self.camera.y -= dy / self.camera.zoom;
+        self.cursor_x = x;
+        self.cursor_y = y;
+        self.has_cursor = true;
+        self.camera.drag_pan(x, y);
     }
 
-    // Отпускание кнопки мыши: завершаем панорамирование.
+    /// Отпускание кнопки мыши: завершает панорамирование.
     pub fn on_pointer_up(&mut self, button: u8) {
         if button == 1 || button == 2 {
-            self.camera.is_panning = false;
+            self.camera.end_pan();
         }
     }
 
-    // Колёсико мыши: масштабируем камеру относительно позиции курсора.
+    /// Колёсико мыши: зум в точку под курсором.
     pub fn on_wheel(&mut self, delta_y: f32, cursor_x: f32, cursor_y: f32) {
         self.camera
             .zoom_at(delta_y, cursor_x, cursor_y, &self.cam_cfg);
     }
 
-    // Главный шаг кадра (вызывается из `requestAnimationFrame` на 60 Гц):
-    // 1) раз в 2 секунды ставит `Ping` в очередь;
-    // 2) интерполирует позиции всех точек между двумя ближайшими снапшотами;
-    // 3) заполняет плоские буферы `camera_buf` и `dots_buf` для PixiJS.
+    /// Горячие клавиши (`1..4`, `U/R/X` — инструменты, `Space/C` — центровка камеры).
+    pub fn on_key(&mut self, code: &str, down: bool) {
+        if !down {
+            return;
+        }
+        match code {
+            "Digit1" => self.tool = ToolMode::BuildGenerator,
+            "Digit2" | "KeyU" => self.tool = ToolMode::Upgrade,
+            "Digit3" | "KeyR" => self.tool = ToolMode::Repair,
+            "Digit4" | "KeyX" => self.tool = ToolMode::Sell,
+            "Space" | "KeyC" => {
+                if let Some((x, y)) = self.own_base_pos() {
+                    self.camera.x = x;
+                    self.camera.y = y;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Действия из DOM-HUD (`action_code == 1` переключает инструмент на `arg`).
+    pub fn on_hud_action(&mut self, action_code: u8, arg: u32) {
+        if action_code == 1
+            && let Some(mode) = ToolMode::from_u8(arg as u8)
+        {
+            self.tool = mode;
+        }
+    }
+
+    /// Главный шаг кадра (`60 Гц`): периодический `Ping`, интерполяция баз и сборка буферов.
     pub fn tick_frame(&mut self, now_ms: f64, viewport_w: f32, viewport_h: f32) {
         if now_ms.is_finite() {
             self.now_ms = now_ms;
@@ -278,7 +337,7 @@ impl ClientApp {
             self.camera.viewport_h = viewport_h;
         }
 
-        // Периодический Ping для замера RTT по интервалу из `cfg.net`.
+        // Раз в `ping_interval_ms` (`2000 мс`) шлём `Ping` для измерения RTT.
         if self.self_player_id.is_some()
             && self.now_ms - self.last_ping_sent_ms >= self.cfg.net.ping_interval_ms
         {
@@ -288,62 +347,96 @@ impl ClientApp {
             });
         }
 
-        // Обновляем буфер камеры: [cam_x, cam_y, zoom].
-        self.camera_buf[0] = self.camera.x;
-        self.camera_buf[1] = self.camera.y;
-        self.camera_buf[2] = self.camera.zoom;
+        self.bufs
+            .write_camera(self.camera.x, self.camera.y, self.camera.zoom);
 
-        // Адаптивная задержка интерполяции по параметрам из `cfg.net`.
-        let net = &self.cfg.net;
-        let interp_delay_ms = (self.tick_ms * net.interp_base_ticks
-            + self.jitter_ms * net.interp_jitter_mult)
-            .clamp(
-                self.tick_ms * net.interp_min_ticks,
-                self.tick_ms * net.interp_max_ticks,
-            );
-        let render_time = self.now_ms - interp_delay_ms;
+        // Берём интерполированные позиции всех баз и собираем буферы сцены + превью.
+        let bases = self
+            .snapshots
+            .sample_bases(self.now_ms, self.tick_ms, &self.cfg.net);
+        let own_predicted = self.predicted_own_buildings();
 
-        self.rebuild_dots_buf(render_time);
+        let layouts = &self.layouts;
+        self.bufs.rebuild_scene(
+            &bases,
+            self.self_player_id,
+            &own_predicted,
+            |pid| {
+                layouts
+                    .iter()
+                    .find(|l| l.player_id == pid)
+                    .map(|l| l.buildings.as_slice())
+            },
+            &self.cfg,
+        );
+        self.rebuild_preview(&bases, &own_predicted);
     }
 
-    // Указатель и длина буфера камеры `[cam_x, cam_y, zoom]` в линейной памяти WASM.
+    // --- Указатели и длины плоских буферов в линейной памяти WASM ---
+
     pub fn camera_ptr(&self) -> *const f32 {
-        self.camera_buf.as_ptr()
+        self.bufs.camera.as_ptr()
     }
-
     pub fn camera_len(&self) -> usize {
-        self.camera_buf.len()
+        self.bufs.camera.len()
     }
 
-    // Указатель и длина буфера точек `[x, y, is_self, ...]` в линейной памяти WASM.
-    pub fn dots_ptr(&self) -> *const f32 {
-        self.dots_buf.as_ptr()
+    pub fn buildings_ptr(&self) -> *const f32 {
+        self.bufs.buildings.as_ptr()
+    }
+    pub fn buildings_len(&self) -> usize {
+        self.bufs.buildings.len()
     }
 
-    pub fn dots_len(&self) -> usize {
-        self.dots_buf.len()
+    pub fn preview_ptr(&self) -> *const f32 {
+        self.bufs.preview.as_ptr()
+    }
+    pub fn preview_len(&self) -> usize {
+        self.bufs.preview.len()
     }
 
-    // Сглаженный RTT в миллисекундах для HUD.
+    pub fn shields_ptr(&self) -> *const f32 {
+        self.bufs.shields.as_ptr()
+    }
+    pub fn shields_len(&self) -> usize {
+        self.bufs.shields.len()
+    }
+
+    // --- Геттеры для DOM-HUD и статичной геометрии арены ---
+
     pub fn rtt_ms(&self) -> f32 {
         self.rtt_ms
     }
+    pub fn energy(&self) -> f32 {
+        self.predictor.predicted_energy(self.self_state.energy)
+    }
+    pub fn energy_cap(&self) -> f32 {
+        self.self_state.energy_cap
+    }
+    pub fn income_per_sec(&self) -> f32 {
+        self.self_state.income_per_sec
+    }
+    pub fn is_overcap(&self) -> bool {
+        self.energy() > self.self_state.energy_cap + 1e-3
+    }
+    pub fn active_tool(&self) -> u8 {
+        self.tool as u8
+    }
 
-    // Геометрия арены из `BalanceConfig`, чтобы TS-рендер не хардкодил числа баланса.
     pub fn arena_radius(&self) -> f32 {
         self.cfg.arena_radius
     }
-
     pub fn ring1_radius(&self) -> f32 {
         self.cfg.ring1_radius
     }
-
     pub fn ring2_radius(&self) -> f32 {
         self.cfg.ring2_radius
     }
-
-    pub fn dot_radius(&self) -> f32 {
-        self.cfg.dot_radius
+    pub fn hex_size(&self) -> f32 {
+        self.cfg.hex_size
+    }
+    pub fn zone_radius(&self) -> f32 {
+        self.cfg.core.zone_radius
     }
 }
 
@@ -354,84 +447,220 @@ impl Default for ClientApp {
 }
 
 impl ClientApp {
-    // Кодирует сообщение в `postcard` и кладёт в исходящую очередь.
     fn push_msg(&mut self, msg: &ClientMsg) {
         if let Ok(bytes) = encode_client_msg(msg) {
             self.outgoing.push_back(bytes);
         }
     }
 
-    // Заполняет плоский буфер `dots_buf` с линейной интерполяцией между парой снапшотов.
-    fn rebuild_dots_buf(&mut self, render_time: f64) {
-        self.dots_buf.clear();
+    fn alloc_seq(&mut self) -> u32 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1).max(1);
+        seq
+    }
 
-        let Some(newest) = self.snapshots.back() else {
+    fn own_base_pos(&self) -> Option<(f32, f32)> {
+        self.snapshots.latest_base_pos(self.self_player_id?)
+    }
+
+    /// Возвращает предсказанный список зданий своей базы (серверные + локальные призраки).
+    fn predicted_own_buildings(&self) -> Vec<(Building, bool)> {
+        let Some(self_id) = self.self_player_id else {
+            return Vec::new();
+        };
+        let server_buildings = self
+            .layouts
+            .iter()
+            .find(|l| l.player_id == self_id)
+            .map_or(&[][..], |l| l.buildings.as_slice());
+        self.predictor.predicted_buildings(server_buildings)
+    }
+
+    /// Определяет слот своей базы под мировой точкой `(wx, wy)` с учётом активного инструмента.
+    ///
+    /// Для `BuildGenerator` возвращает слот ромба (даже пустой).
+    /// Для `Upgrade / Repair / Sell` ищет уже стоящее здание: сначала в ромбе,
+    /// а если там пусто — проверяет `Slot::Full` (чтобы можно было навести на Ядро).
+    fn hit_test_own_slot(
+        &self,
+        wx: f32,
+        wy: f32,
+        base_x: f32,
+        base_y: f32,
+        buildings: &[Building],
+    ) -> Option<SlotAddr> {
+        let rhomb_addr = world_to_slot(wx, wy, base_x, base_y, self.cfg.hex_size, false)?;
+        if self.tool == ToolMode::BuildGenerator {
+            return Some(rhomb_addr);
+        }
+        if buildings.iter().any(|b| b.addr == rhomb_addr) {
+            return Some(rhomb_addr);
+        }
+        let full_addr = SlotAddr::new(rhomb_addr.coord, Slot::Full);
+        if buildings.iter().any(|b| b.addr == full_addr) {
+            return Some(full_addr);
+        }
+        None
+    }
+
+    /// Обработка ЛКМ: локальная валидация через `stratio-core`, оптимистичный предикт и отправка в сеть.
+    fn handle_primary_click(&mut self, sx: f32, sy: f32) {
+        let Some((base_x, base_y)) = self.own_base_pos() else {
+            return;
+        };
+        let (wx, wy) = self.camera.screen_to_world(sx, sy);
+
+        let predicted = self.predicted_own_buildings();
+        let buildings: Vec<Building> = predicted.iter().map(|(b, _)| *b).collect();
+        let energy = self.energy();
+
+        let Some(addr) = self.hit_test_own_slot(wx, wy, base_x, base_y, &buildings) else {
             return;
         };
 
-        // Если история из 1 снапшота или `render_time` уже догнал самый свежий — рисуем последний.
-        if self.snapshots.len() < 2 || render_time >= newest.recv_ms {
-            for dot in &newest.dots {
-                push_dot(&mut self.dots_buf, self.self_player_id, dot.player_id, dot.x, dot.y);
-            }
-            return;
-        }
-
-        // Ищем пару соседних снапшотов `(prev, next)`, между которыми лежит `render_time`.
-        let mut pair: Option<(&TimedSnapshot, &TimedSnapshot)> = None;
-        for i in 0..(self.snapshots.len() - 1) {
-            if let (Some(a), Some(b)) = (self.snapshots.get(i), self.snapshots.get(i + 1))
-                && a.recv_ms <= render_time
-                && render_time <= b.recv_ms
-            {
-                pair = Some((a, b));
-                break;
-            }
-        }
-
-        // Если `render_time` оказался старее самого первого снапшота — берём самый первый.
-        let Some((prev, next)) = pair else {
-            if let Some(oldest) = self.snapshots.front() {
-                for dot in &oldest.dots {
-                    push_dot(&mut self.dots_buf, self.self_player_id, dot.player_id, dot.x, dot.y);
+        match self.tool {
+            ToolMode::BuildGenerator => {
+                let kind = BuildingKind::Generator;
+                if grid::check_placement(&buildings, kind, addr, &self.cfg).is_err() {
+                    return;
                 }
+                let Some(cost) = economy::build_cost(kind, &self.cfg) else {
+                    return;
+                };
+                let Some(lvl1_hp) = self.cfg.generator_level(1).map(|lvl| lvl.hp) else {
+                    return;
+                };
+                if energy < cost {
+                    return;
+                }
+
+                let seq = self.alloc_seq();
+                self.predictor.push(PendingCmd::Build {
+                    seq,
+                    kind,
+                    addr,
+                    cost,
+                    hp: lvl1_hp,
+                });
+                self.push_msg(&ClientMsg::Build { seq, kind, addr });
             }
-            return;
-        };
+            ToolMode::Upgrade => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                let Some(cost) = economy::upgrade_cost(b, &self.cfg) else {
+                    return;
+                };
+                let next_level = b.level.saturating_add(1);
+                let Some(next_max_hp) = self.cfg.generator_level(next_level).map(|lvl| lvl.hp)
+                else {
+                    return;
+                };
+                if energy < cost {
+                    return;
+                }
 
-        let span = (next.recv_ms - prev.recv_ms).max(1.0);
-        let t = ((render_time - prev.recv_ms) / span).clamp(0.0, 1.0) as f32;
-
-        // Для каждой точки в `next` ищем её позицию в `prev` и интерполируем `prev -> next`.
-        for dot_next in &next.dots {
-            let (x, y) = match prev.dots.iter().find(|d| d.player_id == dot_next.player_id) {
-                Some(dot_prev) => (
-                    dot_prev.x + (dot_next.x - dot_prev.x) * t,
-                    dot_prev.y + (dot_next.y - dot_prev.y) * t,
-                ),
-                // Новая точка, которой ещё не было в `prev`, появляется сразу в позиции `next`.
-                None => (dot_next.x, dot_next.y),
-            };
-            push_dot(&mut self.dots_buf, self.self_player_id, dot_next.player_id, x, y);
+                let seq = self.alloc_seq();
+                self.predictor.push(PendingCmd::Upgrade {
+                    seq,
+                    addr,
+                    cost,
+                    next_level,
+                    next_max_hp,
+                });
+                self.push_msg(&ClientMsg::Upgrade { seq, addr });
+            }
+            ToolMode::Repair => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                if !b.repairing && b.hp >= b.max_hp {
+                    return;
+                }
+                let seq = self.alloc_seq();
+                self.push_msg(&ClientMsg::Repair { seq, addr });
+            }
+            ToolMode::Sell => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                if b.kind == BuildingKind::Core {
+                    return;
+                }
+                let refund = economy::sell_refund(b, &self.cfg);
+                let seq = self.alloc_seq();
+                self.predictor
+                    .push(PendingCmd::Sell { seq, addr, refund });
+                self.push_msg(&ClientMsg::Sell { seq, addr });
+            }
         }
     }
-}
 
-// Свободная функция вместо `&mut self`-метода: так borrow checker видит,
-// что мы одновременно читаем `self.snapshots` и пишем в отдельное поле `self.dots_buf`.
-fn push_dot(
-    buf: &mut Vec<f32>,
-    self_player_id: Option<PlayerId>,
-    player_id: PlayerId,
-    x: f32,
-    y: f32,
-) {
-    let is_self = if self_player_id == Some(player_id) {
-        1.0
-    } else {
-        0.0
-    };
-    buf.push(x);
-    buf.push(y);
-    buf.push(is_self);
+    /// Вычисляет зелёное/красное превью под курсором и записывает его в `bufs.preview`.
+    fn rebuild_preview(
+        &mut self,
+        bases: &[stratio_protocol::BaseSnap],
+        own_predicted: &[(Building, bool)],
+    ) {
+        self.bufs.clear_preview();
+        if !self.has_cursor {
+            return;
+        }
+        let Some(self_id) = self.self_player_id else {
+            return;
+        };
+        let Some(my_base) = bases.iter().find(|b| b.player_id == self_id) else {
+            return;
+        };
+
+        let (wx, wy) = self.camera.screen_to_world(self.cursor_x, self.cursor_y);
+        let buildings: Vec<Building> = own_predicted.iter().map(|(b, _)| *b).collect();
+        let energy = self.energy();
+
+        let Some(addr) = self.hit_test_own_slot(wx, wy, my_base.x, my_base.y, &buildings) else {
+            return;
+        };
+
+        // Прячем превью, когда курсор ушёл далеко за пределы кольца застройки.
+        if addr.coord.distance(HexCoord::ORIGIN) > self.cfg.core.build_rings.saturating_add(1) {
+            return;
+        }
+
+        let (kind, is_valid) = match self.tool {
+            ToolMode::BuildGenerator => {
+                let kind = BuildingKind::Generator;
+                let geo_ok = grid::check_placement(&buildings, kind, addr, &self.cfg).is_ok();
+                let cost_ok = economy::build_cost(kind, &self.cfg).is_some_and(|c| energy >= c);
+                (kind, geo_ok && cost_ok)
+            }
+            ToolMode::Upgrade => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                let ok = economy::upgrade_cost(b, &self.cfg).is_some_and(|c| energy >= c);
+                (b.kind, ok)
+            }
+            ToolMode::Repair => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                (b.kind, b.repairing || b.hp < b.max_hp)
+            }
+            ToolMode::Sell => {
+                let Some(b) = buildings.iter().find(|b| b.addr == addr) else {
+                    return;
+                };
+                (b.kind, b.kind != BuildingKind::Core)
+            }
+        };
+
+        self.bufs.write_preview(
+            my_base.x,
+            my_base.y,
+            addr,
+            kind,
+            is_valid,
+            self.cfg.hex_size,
+        );
+    }
 }

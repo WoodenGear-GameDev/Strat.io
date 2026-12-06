@@ -12,8 +12,8 @@ import { GameNet } from "./net";
 import { ArenaRenderer } from "./render/renderer";
 import initWasm, { ClientApp } from "./wasm/stratio_wasm.js";
 
-// Период обновления DOM-HUD (мс), чтобы не перестраивать текст на каждом кадре.
-const HUD_UPDATE_INTERVAL_MS = 250;
+const HUD_UPDATE_INTERVAL_MS = 100;
+const HUD_ACTION_SELECT_TOOL = 1;
 
 async function bootstrap(): Promise<void> {
   const isMock = new URLSearchParams(window.location.search).get("mock") === "1";
@@ -34,9 +34,10 @@ async function bootstrap(): Promise<void> {
 
   // Автономный режим ?mock=1 для разработки лобби и HUD без WASM и WebSocket-сервера.
   if (isMock) {
-    // Скрываем legacy-плашку #hud из index.html, чтобы она не отображалась в лобби
-    // и не перекрывала верхний левый блок боевого HUD.
+    // Скрываем временные элементы #hud и #toolbar из index.html, чтобы они не перекрывали
+    // лобби и боевой HUD из client/src/hud/.
     document.getElementById("hud")?.classList.add("hud-hidden");
+    document.getElementById("toolbar")?.classList.add("hud-hidden");
     setApiMockMode(true);
 
     let hud: ReturnType<typeof mountHud> | null = null;
@@ -79,21 +80,26 @@ async function bootstrap(): Promise<void> {
 
   const fpsEl = document.getElementById("hud-fps");
   const rttEl = document.getElementById("hud-rtt");
-  if (!fpsEl || !rttEl) {
-    throw new Error("Missing required DOM elements (#hud-fps, #hud-rtt)");
+  const energyEl = document.getElementById("hud-energy");
+  const toolButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>("[data-tool]"),
+  );
+  if (!fpsEl || !rttEl || !energyEl) {
+    throw new Error("Missing required DOM elements (#hud-fps, #hud-rtt, #hud-energy)");
   }
 
   // 2. Загружаем WASM-модуль и сохраняем ссылку на `wasm.memory` для чтения буферов.
   const wasm = await initWasm();
   const clientApp = new ClientApp();
 
-  // 3. Создаём рендер арены с радиусами из Rust (`BalanceConfig`), без хардкода в TS.
+  // 3. Создаём рендер арены и атлас с размерами из Rust (`BalanceConfig`), без хардкода в TS.
   const renderer = new ArenaRenderer(
     pixiApp,
     clientApp.arena_radius(),
     clientApp.ring1_radius(),
     clientApp.ring2_radius(),
-    clientApp.dot_radius(),
+    clientApp.hex_size(),
+    clientApp.zone_radius(),
   );
 
   // 4. Подключаем WebSocket-транспорт (`?lag=N` обрабатывается внутри `GameNet`).
@@ -107,7 +113,7 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  // 5. Пробрасываем события мыши и колёсика в WASM без логики на стороне TS.
+  // 5. Пробрасываем события мыши, колёсика, клавиатуры и кнопок HUD в WASM.
   const canvas = pixiApp.canvas;
   canvas.addEventListener("contextmenu", (e) => {
     e.preventDefault();
@@ -133,9 +139,23 @@ async function bootstrap(): Promise<void> {
     },
     { passive: false },
   );
+  window.addEventListener("keydown", (e) => {
+    clientApp.on_key(e.code, true);
+  });
+  window.addEventListener("keyup", (e) => {
+    clientApp.on_key(e.code, false);
+  });
 
-  // 6. Главный цикл кадра PixiJS (`requestAnimationFrame`):
-  //    шаг WASM -> отправка пакетов -> чтение свежих Float32Array -> рендер -> HUD.
+  for (const btn of toolButtons) {
+    btn.addEventListener("click", () => {
+      const toolIdx = Number(btn.dataset["tool"] ?? "0");
+      if (Number.isFinite(toolIdx)) {
+        clientApp.on_hud_action(HUD_ACTION_SELECT_TOOL, toolIdx);
+      }
+    });
+  }
+
+  // 6. Главный цикл кадра PixiJS (`requestAnimationFrame`).
   let lastHudUpdateMs = 0;
   pixiApp.ticker.add(() => {
     const nowMs = performance.now();
@@ -146,29 +166,39 @@ async function bootstrap(): Promise<void> {
     flushOutgoing(clientApp, net);
 
     // ВАЖНО (AGENTS.md): создаём Float32Array ВСЕГДА заново на каждом кадре,
-    // потому что при росте памяти WASM (`memory.grow`) старый view становится невалидным.
-    const cameraBuf = new Float32Array(
-      wasm.memory.buffer,
-      clientApp.camera_ptr(),
-      clientApp.camera_len(),
+    // потому что при `memory.grow` старый view поверх WASM-памяти становится невалидным.
+    const mem = wasm.memory.buffer;
+    const cameraBuf = new Float32Array(mem, clientApp.camera_ptr(), clientApp.camera_len());
+    const shieldsBuf = new Float32Array(mem, clientApp.shields_ptr(), clientApp.shields_len());
+    const buildingsBuf = new Float32Array(
+      mem,
+      clientApp.buildings_ptr(),
+      clientApp.buildings_len(),
     );
-    const dotsBuf = new Float32Array(
-      wasm.memory.buffer,
-      clientApp.dots_ptr(),
-      clientApp.dots_len(),
-    );
+    const previewBuf = new Float32Array(mem, clientApp.preview_ptr(), clientApp.preview_len());
 
-    renderer.render(cameraBuf, dotsBuf, width, height);
+    renderer.render(cameraBuf, shieldsBuf, buildingsBuf, previewBuf, width, height);
 
     if (nowMs - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS) {
       lastHudUpdateMs = nowMs;
       fpsEl.textContent = `FPS: ${Math.round(pixiApp.ticker.FPS)}`;
       rttEl.textContent = `RTT: ${Math.round(clientApp.rtt_ms())} ms`;
+
+      const energy = Math.floor(clientApp.energy());
+      const cap = Math.floor(clientApp.energy_cap());
+      const income = clientApp.income_per_sec().toFixed(1);
+      const overcap = clientApp.is_overcap() ? " [OVERCAP]" : "";
+      energyEl.textContent = `Энергия: ${energy} / ${cap} (+${income}/с)${overcap}`;
+
+      const activeTool = clientApp.active_tool();
+      for (const btn of toolButtons) {
+        const idx = Number(btn.dataset["tool"] ?? "-1");
+        btn.classList.toggle("active", idx === activeTool);
+      }
     }
   });
 }
 
-// Выгружает все накопленные в WASM бинарные пакеты в WebSocket.
 function flushOutgoing(clientApp: ClientApp, net: GameNet): void {
   for (;;) {
     const packet = clientApp.take_outgoing_bytes();
