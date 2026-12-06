@@ -28,16 +28,15 @@ type ConnId = u64;
 enum RoomCmd {
     Join {
         conn_id: ConnId,
-        // Надёжная очередь для редких контрольных сообщений (Welcome, Pong).
+        // Надёжная очередь для редких и событийных сообщений (Welcome, BaseLayout, Pong).
         ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
-        // Перезаписываемый слот для частых снапшотов (защита от bufferbloat).
+        // Перезаписываемый слот для частых снапшотов 20 Гц (защита от bufferbloat).
         snap_tx: watch::Sender<Option<Vec<u8>>>,
     },
-    MoveDot {
+    /// Игровая команда игрока (Build, Upgrade, Repair, Sell).
+    GameAction {
         conn_id: ConnId,
-        seq: u32,
-        target_x: f32,
-        target_y: f32,
+        msg: ClientMsg,
     },
     Disconnect {
         conn_id: ConnId,
@@ -47,7 +46,13 @@ enum RoomCmd {
 // Данные подключённого игрока, которые хранит комната.
 struct PlayerConn {
     player_id: PlayerId,
+    /// Надёжный канал для событийных сообщений (`BaseLayout`, `Welcome`).
+    /// В отличие от `snap_tx` (watch), события здесь никогда не перезаписываются.
+    ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
     snap_tx: watch::Sender<Option<Vec<u8>>>,
+    /// Какую версию раскладки (`layout_version`) каждой базы этот клиент уже получил.
+    /// Отсутствие ключа эквивалентно версии `0` («ещё ни разу не отправляли»).
+    sent_layout_versions: HashMap<PlayerId, u32>,
     // Счётчик команд за текущий тик; сбрасывается в 0 на каждом тике 20 Гц.
     cmds_this_tick: u8,
 }
@@ -229,22 +234,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     break;
                 }
             }
-            ClientMsg::MoveDot {
-                seq,
-                target_x,
-                target_y,
-            } => {
+            ClientMsg::Build { .. }
+            | ClientMsg::Upgrade { .. }
+            | ClientMsg::Repair { .. }
+            | ClientMsg::Sell { .. } => {
                 if !joined {
                     continue;
                 }
                 if state
                     .room_tx
-                    .send(RoomCmd::MoveDot {
-                        conn_id,
-                        seq,
-                        target_x,
-                        target_y,
-                    })
+                    .send(RoomCmd::GameAction { conn_id, msg })
                     .is_err()
                 {
                     break;
@@ -300,14 +299,58 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 }
 
                 let tick = world.tick();
-                let dots = world.snapshot_dots();
 
-                // Рассылаем персональный Snapshot (со своим last_ack_seq) в watch-слот каждого игрока.
+                // 1. Событийная рассылка `BaseLayout`: отправляем клиенту раскладку базы
+                // только если её `layout_version` отличается от последней отправленной этому клиенту.
+                // Кешируем сериализованные байты на время одного тика, чтобы не кодировать
+                // одну и ту же базу заново для каждого подключённого клиента.
+                let mut layout_bytes_cache: HashMap<PlayerId, Vec<u8>> = HashMap::new();
+                for player in players.values_mut() {
+                    for base in world.bases() {
+                        let sent_ver = player
+                            .sent_layout_versions
+                            .get(&base.player_id)
+                            .copied()
+                            .unwrap_or(0);
+                        if sent_ver != base.layout_version {
+                            let bytes = if let Some(cached) = layout_bytes_cache.get(&base.player_id)
+                            {
+                                Some(cached.clone())
+                            } else if let Some(layout_msg) = world.base_layout(base.player_id)
+                                && let Ok(encoded) = encode_server_msg(&layout_msg)
+                            {
+                                layout_bytes_cache.insert(base.player_id, encoded.clone());
+                                Some(encoded)
+                            } else {
+                                None
+                            };
+
+                            if let Some(payload) = bytes {
+                                // Отправляем через надёжный `ctrl_tx`: благодаря `biased;` в `writer`
+                                // клиент гарантированно получит `BaseLayout` раньше `Snapshot`.
+                                let _ = player.ctrl_tx.send(payload);
+                                player
+                                    .sent_layout_versions
+                                    .insert(base.player_id, base.layout_version);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Регулярный `Snapshot` (20 Гц) через перезаписываемый `watch`-слот.
+                let bases = world.base_snaps();
+                let hp_updates = world.hp_updates();
+
                 for player in players.values() {
+                    let Some(self_state) = world.self_state(player.player_id, &cfg) else {
+                        continue;
+                    };
                     let msg = ServerMsg::Snapshot {
                         tick,
                         last_ack_seq: world.last_ack_seq(player.player_id),
-                        dots: dots.clone(),
+                        self_state,
+                        bases: bases.clone(),
+                        hp_updates: hp_updates.clone(),
                     };
                     if let Ok(bytes) = encode_server_msg(&msg) {
                         // `watch::Sender::send` перезаписывает старое значение в слоте без очереди.
@@ -323,14 +366,6 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 match cmd {
                     RoomCmd::Join { conn_id, ctrl_tx, snap_tx } => {
                         let player_id = world.spawn_player(&cfg);
-                        players.insert(
-                            conn_id,
-                            PlayerConn {
-                                player_id,
-                                snap_tx,
-                                cmds_this_tick: 0,
-                            },
-                        );
                         let welcome = ServerMsg::Welcome {
                             player_id,
                             tick_rate_hz: cfg.tick_rate_hz,
@@ -338,19 +373,33 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                         if let Ok(bytes) = encode_server_msg(&welcome) {
                             let _ = ctrl_tx.send(bytes);
                         }
+                        players.insert(
+                            conn_id,
+                            PlayerConn {
+                                player_id,
+                                ctrl_tx,
+                                snap_tx,
+                                sent_layout_versions: HashMap::new(),
+                                cmds_this_tick: 0,
+                            },
+                        );
                     }
-                    RoomCmd::MoveDot { conn_id, seq, target_x, target_y } => {
+                    RoomCmd::GameAction { conn_id, msg } => {
                         // Применяем команду, только если игрок не превысил лимит команд за тик из `cfg.net`.
                         if let Some(player) = players.get_mut(&conn_id)
                             && player.cmds_this_tick < cfg.net.max_cmds_per_tick
                         {
                             player.cmds_this_tick += 1;
-                            world.set_move_target(player.player_id, seq, target_x, target_y, &cfg);
+                            world.apply_command(player.player_id, &msg, &cfg);
                         }
                     }
                     RoomCmd::Disconnect { conn_id } => {
-                        if let Some(player) = players.remove(&conn_id) {
-                            world.remove_player(player.player_id);
+                        if let Some(removed) = players.remove(&conn_id) {
+                            world.remove_player(removed.player_id);
+                            // Очищаем запись об ушедшем игроке из таблиц версий остальных клиентов.
+                            for other in players.values_mut() {
+                                other.sent_layout_versions.remove(&removed.player_id);
+                            }
                         }
                     }
                 }
