@@ -1,39 +1,63 @@
-// Слой отрисовки арены и точек на PixiJS v8.
+// Слой отрисовки арены, баз, зданий, призраков и превью под курсором (PixiJS v8).
 // Правило из AGENTS.md: никакой перерисовки статичной геометрии (`graphics.clear()`)
-// каждый кадр — арена и 3 кольца строятся один раз, а точки переиспользуются из пула.
+// каждый кадр — арена строится один раз, а все здания/щиты рисуются пулом спрайтов из атласа.
 
-import { Application, Container, Graphics } from "pixi.js";
+import { Application, Container, Graphics, Sprite, Texture } from "pixi.js";
+import { createGameAtlas, GameAtlas } from "./atlas";
 
-// Размер записи одной точки в `dots_buf`: `[x, y, is_self]`.
-const DOT_STRIDE = 3;
+// Шаги плоских буферов из `stratio-wasm` (контракт `docs/architecture.md` §5.2).
+const BUILDING_STRIDE = 10;
+const PREVIEW_STRIDE = 5;
+const SHIELD_STRIDE = 4;
 
 const COLOR_ARENA_FILL = 0x101726;
 const COLOR_RING1_STROKE = 0x26466d;
 const COLOR_RING2_STROKE = 0x2f3b5c;
 const COLOR_ARENA_STROKE = 0x4b5c80;
 const COLOR_CENTER_CROSS = 0x1f2b44;
-const COLOR_SELF_DOT = 0x38bdf8;
-const COLOR_OTHER_DOT = 0xf97316;
+
+const COLOR_SELF_CORE = 0x38bdf8;
+const COLOR_SELF_GEN = 0x0ea5e9;
+const COLOR_ENEMY_CORE = 0xf97316;
+const COLOR_ENEMY_GEN = 0xea580c;
+
+const COLOR_PREVIEW_VALID = 0x22c55e;
+const COLOR_PREVIEW_INVALID = 0xef4444;
 
 export class ArenaRenderer {
-  // Контейнер мирового пространства: трансформируется по камере `[cam_x, cam_y, zoom]`.
+  // Корневой контейнер мирового пространства: к нему применяется камера `[cam_x, cam_y, zoom]`.
   private readonly worldLayer: Container;
-  private readonly dotRadius: number;
-  // Пул кругов-точек: создаём геометрию один раз и лишь обновляем position/tint/visible.
-  private readonly dotPool: Graphics[] = [];
+  // Подслой колец зон застройки (под зданиями, чтобы не перекрывать контуры гексов).
+  private readonly zonesLayer: Container;
+  // Подслой всех зданий (Ядра, Генераторы Ур. 1/2 и оптимистичные призраки).
+  private readonly buildingsLayer: Container;
+  // Подслой полупрозрачных стартовых щитов (поверх зданий, чтобы аура мягко накрывала базу).
+  private readonly shieldsLayer: Container;
+  // Процедурный атлас запечённых GPU-текстур, создаваемый 1 раз при старте.
+  private readonly atlas: GameAtlas;
+
+  // Пулы переиспользуемых спрайтов: вместо `new Sprite` на каждом кадре
+  // мы расширяем пул по мере роста числа объектов, а лишние просто прячем (`visible = false`).
+  private readonly zonePool: Sprite[] = [];
+  private readonly shieldPool: Sprite[] = [];
+  private readonly buildingPool: Sprite[] = [];
+  // Один переиспользуемый спрайт для зелёного/красного превью под курсором мыши.
+  private readonly previewSprite: Sprite;
 
   constructor(
     app: Application,
     arenaRadius: number,
     ring1Radius: number,
     ring2Radius: number,
-    dotRadius: number,
+    hexSize: number,
+    zoneRadius: number,
   ) {
-    this.dotRadius = dotRadius;
+    this.atlas = createGameAtlas(app, hexSize, zoneRadius);
+
     this.worldLayer = new Container();
     app.stage.addChild(this.worldLayer);
 
-    // Статичная геометрия арены и 3 колец строится ОДИН раз (API PixiJS v8: форма -> стиль).
+    // 1. Статичная геометрия арены и 3 колец строится ОДИН раз.
     const arena = new Graphics()
       .circle(0, 0, arenaRadius)
       .fill(COLOR_ARENA_FILL)
@@ -48,13 +72,29 @@ export class ArenaRenderer {
       .lineTo(0, 80)
       .stroke({ width: 3, color: COLOR_CENTER_CROSS });
 
-    this.worldLayer.addChild(arena);
+    this.zonesLayer = new Container();
+    this.buildingsLayer = new Container();
+    this.shieldsLayer = new Container();
+
+    this.previewSprite = new Sprite(this.atlas.rhombusLv1[0]);
+    this.previewSprite.anchor.set(0.5);
+    this.previewSprite.visible = false;
+
+    this.worldLayer.addChild(
+      arena,
+      this.zonesLayer,
+      this.buildingsLayer,
+      this.previewSprite,
+      this.shieldsLayer,
+    );
   }
 
-  // Применяет свежие буферы из памяти WASM к сцене PixiJS.
+  /** Обновляет сцену из свежих `Float32Array` поверх линейной памяти WASM. */
   render(
     cameraBuf: Float32Array,
-    dotsBuf: Float32Array,
+    shieldsBuf: Float32Array,
+    buildingsBuf: Float32Array,
+    previewBuf: Float32Array,
     viewportW: number,
     viewportH: number,
   ): void {
@@ -62,41 +102,149 @@ export class ArenaRenderer {
     const camY = cameraBuf[1] ?? 0;
     const zoom = cameraBuf[2] ?? 1;
 
-    // Мировая точка `(camX, camY)` всегда оказывается ровно в центре экрана.
+    // Применяем трансформацию камеры: мировая точка `(camX, camY)` всегда оказывается
+    // ровно в геометрическом центре окна `(viewportW / 2, viewportH / 2)`.
     this.worldLayer.scale.set(zoom);
     this.worldLayer.position.set(
       viewportW * 0.5 - camX * zoom,
       viewportH * 0.5 - camY * zoom,
     );
 
-    const dotCount = Math.floor(dotsBuf.length / DOT_STRIDE);
+    this.renderBaseRingsAndShields(shieldsBuf);
+    this.renderBuildings(buildingsBuf);
+    this.renderPreview(previewBuf);
+  }
 
-    // Расширяем пул при появлении новых игроков.
-    while (this.dotPool.length < dotCount) {
-      const circle = new Graphics()
-        .circle(0, 0, this.dotRadius)
-        .fill(0xffffff);
-      this.worldLayer.addChild(circle);
-      this.dotPool.push(circle);
+  /** Обновляет пулы колец зоны застройки и стартовых щитов из `shieldsBuf` (`stride = 4`). */
+  private renderBaseRingsAndShields(shieldsBuf: Float32Array): void {
+    const baseCount = Math.floor(shieldsBuf.length / SHIELD_STRIDE);
+
+    // Досоздаём спрайты в пулах, только если на арене стало больше баз, чем было раньше.
+    while (this.zonePool.length < baseCount) {
+      const zone = new Sprite(this.atlas.zoneRing);
+      // Все текстуры атласа запечены симметрично вокруг `(0, 0)`, поэтому `anchor(0.5)`
+      // ставит центр круга точно в мировые координаты Ядра.
+      zone.anchor.set(0.5);
+      this.zonesLayer.addChild(zone);
+      this.zonePool.push(zone);
+
+      const shield = new Sprite(this.atlas.shield);
+      shield.anchor.set(0.5);
+      this.shieldsLayer.addChild(shield);
+      this.shieldPool.push(shield);
     }
 
-    // Обновляем активные точки и прячем неиспользуемые слоты пула.
-    for (let i = 0; i < this.dotPool.length; i++) {
-      const sprite = this.dotPool[i];
+    for (let i = 0; i < this.zonePool.length; i++) {
+      const zone = this.zonePool[i];
+      const shield = this.shieldPool[i];
+      if (!zone || !shield) {
+        continue;
+      }
+
+      if (i < baseCount) {
+        const off = i * SHIELD_STRIDE;
+        const x = shieldsBuf[off] ?? 0;
+        const y = shieldsBuf[off + 1] ?? 0;
+        const shieldPct = shieldsBuf[off + 2] ?? 0;
+        const isSelf = (shieldsBuf[off + 3] ?? 0) > 0.5;
+
+        zone.visible = true;
+        zone.position.set(x, y);
+        zone.tint = isSelf ? COLOR_SELF_CORE : COLOR_ENEMY_CORE;
+
+        if (shieldPct > 0.001) {
+          shield.visible = true;
+          shield.position.set(x, y);
+          // Щит плавно тускнеет к концу 40 секунд.
+          shield.alpha = 0.25 + 0.75 * shieldPct;
+          shield.tint = isSelf ? COLOR_SELF_CORE : COLOR_ENEMY_CORE;
+        } else {
+          shield.visible = false;
+        }
+      } else {
+        zone.visible = false;
+        shield.visible = false;
+      }
+    }
+  }
+
+  /**
+   * Обновляет пул спрайтов всех зданий из `buildingsBuf` (`stride = 10`).
+   * Формат записи: `[x, y, kind, slot_rot, level, owner_color, hp_pct, repair_pct, is_paused, is_ghost]`.
+   */
+  private renderBuildings(buildingsBuf: Float32Array): void {
+    const count = Math.floor(buildingsBuf.length / BUILDING_STRIDE);
+
+    while (this.buildingPool.length < count) {
+      const sprite = new Sprite(this.atlas.core);
+      sprite.anchor.set(0.5);
+      this.buildingsLayer.addChild(sprite);
+      this.buildingPool.push(sprite);
+    }
+
+    for (let i = 0; i < this.buildingPool.length; i++) {
+      const sprite = this.buildingPool[i];
       if (!sprite) {
         continue;
       }
-      if (i < dotCount) {
-        const base = i * DOT_STRIDE;
-        const x = dotsBuf[base] ?? 0;
-        const y = dotsBuf[base + 1] ?? 0;
-        const isSelf = (dotsBuf[base + 2] ?? 0) > 0.5;
+
+      if (i < count) {
+        const off = i * BUILDING_STRIDE;
+        const x = buildingsBuf[off] ?? 0;
+        const y = buildingsBuf[off + 1] ?? 0;
+        const kind = Math.round(buildingsBuf[off + 2] ?? 0);
+        const slotRot = Math.round(buildingsBuf[off + 3] ?? 0);
+        const level = Math.round(buildingsBuf[off + 4] ?? 1);
+        // `owner_color`: `0.0` = свой игрок, `1.0` = враг.
+        const isSelf = (buildingsBuf[off + 5] ?? 0) < 0.5;
+        // `is_ghost`: `1.0` = локально предсказанная стройка/апгрейд до ответа сервера.
+        const isGhost = (buildingsBuf[off + 9] ?? 0) > 0.5;
+
         sprite.visible = true;
         sprite.position.set(x, y);
-        sprite.tint = isSelf ? COLOR_SELF_DOT : COLOR_OTHER_DOT;
+        sprite.texture = this.pickTexture(kind, slotRot, level);
+        // Призрак рисуется полупрозрачным, а после подтверждения `last_ack_seq` становится `1.0`.
+        sprite.alpha = isGhost ? 0.45 : 1.0;
+
+        // Текстуры в атласе белые, поэтому цвет владельца задаётся дешёвым `tint` на GPU.
+        if (kind === 0) {
+          sprite.tint = isSelf ? COLOR_SELF_CORE : COLOR_ENEMY_CORE;
+        } else {
+          sprite.tint = isSelf ? COLOR_SELF_GEN : COLOR_ENEMY_GEN;
+        }
       } else {
         sprite.visible = false;
       }
     }
+  }
+
+  /** Обновляет зелёное/красное превью под курсором из `previewBuf` (`stride = 5`). */
+  private renderPreview(previewBuf: Float32Array): void {
+    // Пустой буфер означает, что курсор вне зоны стройки или не наведён на валидную цель.
+    if (previewBuf.length < PREVIEW_STRIDE) {
+      this.previewSprite.visible = false;
+      return;
+    }
+
+    const x = previewBuf[0] ?? 0;
+    const y = previewBuf[1] ?? 0;
+    const kind = Math.round(previewBuf[2] ?? 1);
+    const slotRot = Math.round(previewBuf[3] ?? 0);
+    const isValid = (previewBuf[4] ?? 0) > 0.5;
+
+    this.previewSprite.visible = true;
+    this.previewSprite.position.set(x, y);
+    this.previewSprite.texture = this.pickTexture(kind, slotRot, 1);
+    this.previewSprite.tint = isValid ? COLOR_PREVIEW_VALID : COLOR_PREVIEW_INVALID;
+    this.previewSprite.alpha = 0.52;
+  }
+
+  /** Подбирает текстуру из атласа по типу здания (`Core`/`Generator`), номеру ромба (`0..2`) и уровню. */
+  private pickTexture(kind: number, slotRot: number, level: number): Texture {
+    if (kind === 0) {
+      return this.atlas.core;
+    }
+    const idx: 0 | 1 | 2 = slotRot === 1 ? 1 : slotRot === 2 ? 2 : 0;
+    return level >= 2 ? this.atlas.rhombusLv2[idx] : this.atlas.rhombusLv1[idx];
   }
 }
