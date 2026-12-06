@@ -169,6 +169,23 @@ pub fn hex_to_local(coord: HexCoord, hex_size: f32) -> (f32, f32) {
     (x, y)
 }
 
+/// Возвращает геометрический центр конкретного слота `addr` в локальных координатах базы.
+///
+/// - Для `Slot::Full` это центр самого гекса.
+/// - Для `Slot::Rhombus(0..=2)` это середина диагонали ромба `C -> V_{2*i+1}`,
+///   смещённая от центра гекса на `0.5 * hex_size` под углом `60°`, `180°` или `300°`.
+///
+/// Используется для точных дистанций стрельбы турелей, полёта снарядов и полосок HP.
+pub fn slot_center_local(addr: SlotAddr, hex_size: f32) -> (f32, f32) {
+    let (cx, cy) = hex_to_local(addr.coord, hex_size);
+    match addr.slot {
+        Slot::Full => (cx, cy),
+        Slot::Rhombus(0) => (cx + hex_size * 0.25, cy + hex_size * (SQRT_3 * 0.25)),
+        Slot::Rhombus(1) => (cx - hex_size * 0.5, cy),
+        Slot::Rhombus(_) => (cx + hex_size * 0.25, cy - hex_size * (SQRT_3 * 0.25)),
+    }
+}
+
 /// Переводит локальную точку `(lx, ly)` относительно центра базы в `(HexCoord, rhombus_idx)`.
 ///
 /// Работает без тригонометрии:

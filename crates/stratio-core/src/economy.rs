@@ -18,6 +18,7 @@ pub fn compute_energy_cap(buildings: &[Building], cfg: &BalanceConfig) -> f32 {
             BuildingKind::Generator => cfg
                 .generator_level(b.level)
                 .map_or(0.0, |lvl| lvl.energy_cap),
+            BuildingKind::Turret => 0.0,
         };
     }
     debug_assert!(cap.is_finite() && cap >= 0.0);
@@ -33,10 +34,32 @@ pub fn compute_income_per_sec(buildings: &[Building], cfg: &BalanceConfig) -> f3
             BuildingKind::Generator => cfg
                 .generator_level(b.level)
                 .map_or(0.0, |lvl| lvl.income_per_sec),
+            BuildingKind::Turret => 0.0,
         };
     }
     debug_assert!(income.is_finite() && income >= 0.0);
     income
+}
+
+/// Возвращает максимальное здоровье здания указанного типа и уровня из `BalanceConfig`.
+pub const fn building_max_hp(kind: BuildingKind, level: u8, cfg: &BalanceConfig) -> Option<f32> {
+    match kind {
+        BuildingKind::Core => {
+            if level == 1 {
+                Some(cfg.core.hp)
+            } else {
+                None
+            }
+        }
+        BuildingKind::Generator => match cfg.generator_level(level) {
+            Some(lvl) => Some(lvl.hp),
+            None => None,
+        },
+        BuildingKind::Turret => match cfg.turret_level(level) {
+            Some(lvl) => Some(lvl.hp),
+            None => None,
+        },
+    }
 }
 
 /// Возвращает цену постройки нового здания `kind` Ур. 1 (или `None`, если строить нельзя).
@@ -44,28 +67,37 @@ pub const fn build_cost(kind: BuildingKind, cfg: &BalanceConfig) -> Option<f32> 
     match kind {
         BuildingKind::Core => None,
         BuildingKind::Generator => Some(cfg.generator_levels[0].cost),
+        BuildingKind::Turret => Some(cfg.turret_levels[0].cost),
     }
 }
 
-/// Возвращает цену апгрейда существующего здания до следующего уровня
-/// (в Шаге 1.2 доступен только апгрейд Генератора Ур. 1 → Ур. 2).
+/// Возвращает цену апгрейда существующего здания до следующего уровня (Ур. 1 → Ур. 2).
 pub const fn upgrade_cost(building: &Building, cfg: &BalanceConfig) -> Option<f32> {
     match (building.kind, building.level) {
         (BuildingKind::Generator, 1) => Some(cfg.generator_levels[1].cost),
+        (BuildingKind::Turret, 1) => Some(cfg.turret_levels[1].cost),
         _ => None,
+    }
+}
+
+/// Суммарная Энергия, вложенная в здание (постройка Ур. 1 + апгрейды до текущего уровня).
+/// Используется и для расчёта возврата при продаже, и для награды убийце за снос модуля.
+pub const fn invested_cost(kind: BuildingKind, level: u8, cfg: &BalanceConfig) -> f32 {
+    match (kind, level) {
+        (BuildingKind::Generator, 1) => cfg.generator_levels[0].cost,
+        (BuildingKind::Generator, 2) => {
+            cfg.generator_levels[0].cost + cfg.generator_levels[1].cost
+        }
+        (BuildingKind::Turret, 1) => cfg.turret_levels[0].cost,
+        (BuildingKind::Turret, 2) => cfg.turret_levels[0].cost + cfg.turret_levels[1].cost,
+        _ => 0.0,
     }
 }
 
 /// Считает возврат Энергии при продаже здания с учётом его вложенной стоимости
 /// и текущей доли оставшегося HP (`hp / max_hp`).
 pub fn sell_refund(building: &Building, cfg: &BalanceConfig) -> f32 {
-    let invested = match (building.kind, building.level) {
-        (BuildingKind::Generator, 1) => cfg.generator_levels[0].cost,
-        (BuildingKind::Generator, 2) => {
-            cfg.generator_levels[0].cost + cfg.generator_levels[1].cost
-        }
-        _ => 0.0,
-    };
+    let invested = invested_cost(building.kind, building.level, cfg);
 
     if invested <= 0.0 || building.max_hp <= 0.0 {
         return 0.0;
@@ -93,7 +125,7 @@ pub fn try_build(
     let Some(cost) = build_cost(kind, cfg) else {
         return false;
     };
-    let Some(lvl1) = cfg.generator_level(1) else {
+    let Some(max_hp) = building_max_hp(kind, 1, cfg) else {
         return false;
     };
 
@@ -106,9 +138,10 @@ pub fn try_build(
         addr,
         kind,
         level: 1,
-        hp: lvl1.hp,
-        max_hp: lvl1.hp,
+        hp: max_hp,
+        max_hp,
         repairing: false,
+        cooldown_left: 0.0,
     });
     base.bump_layout_version();
 
@@ -128,7 +161,7 @@ pub fn try_upgrade(base: &mut PlayerBase, addr: SlotAddr, cfg: &BalanceConfig) -
         return false;
     };
     let next_level = building.level.saturating_add(1);
-    let Some(next_cfg) = cfg.generator_level(next_level) else {
+    let Some(next_max_hp) = building_max_hp(building.kind, next_level, cfg) else {
         return false;
     };
 
@@ -138,9 +171,9 @@ pub fn try_upgrade(base: &mut PlayerBase, addr: SlotAddr, cfg: &BalanceConfig) -
 
     base.energy = (base.energy - cost).max(0.0);
     if let Some(b) = base.find_building_mut(addr) {
-        let hp_bonus = (next_cfg.hp - b.max_hp).max(0.0);
+        let hp_bonus = (next_max_hp - b.max_hp).max(0.0);
         b.level = next_level;
-        b.max_hp = next_cfg.hp;
+        b.max_hp = next_max_hp;
         b.hp = (b.hp + hp_bonus).min(b.max_hp);
         if b.hp >= b.max_hp {
             b.repairing = false;

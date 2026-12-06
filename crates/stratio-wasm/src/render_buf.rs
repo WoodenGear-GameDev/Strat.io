@@ -5,7 +5,10 @@
 //! а TypeScript читает их напрямую через `new Float32Array(wasm.memory.buffer, ptr, len)`.
 
 use stratio_core::Building;
-use stratio_protocol::{BalanceConfig, BaseSnap, BuildingKind, PlayerId, SlotAddr, hex::hex_to_local};
+use stratio_protocol::{
+    BalanceConfig, BaseSnap, BuildingKind, PlayerId, ProjectileSnap, SlotAddr,
+    hex::{hex_to_local, slot_center_local},
+};
 
 /// Хранилище всех плоских буферов, читаемых рендером PixiJS на каждом кадре.
 pub struct RenderBuffers {
@@ -17,6 +20,12 @@ pub struct RenderBuffers {
     pub preview: Vec<f32>,
     /// `[base_x, base_y, shield_pct, is_self]` (`stride = 4`).
     pub shields: Vec<f32>,
+    /// `[x, y, angle_rad, is_self]` (`stride = 4`) — летящие снаряды турелей.
+    pub projectiles: Vec<f32>,
+    /// `[x, y, hp_pct, is_repairing]` (`stride = 4`) — полоски HP только повреждённых/чинящихся зданий.
+    pub hp_bars: Vec<f32>,
+    /// `[x, y]` (`stride = 2`) — маркер активного ручного фокуса базы (пуст, если фокуса нет).
+    pub focus_marker: Vec<f32>,
 }
 
 impl RenderBuffers {
@@ -26,6 +35,9 @@ impl RenderBuffers {
             buildings: Vec::new(),
             preview: Vec::new(),
             shields: Vec::new(),
+            projectiles: Vec::new(),
+            hp_bars: Vec::new(),
+            focus_marker: Vec::new(),
         }
     }
 
@@ -36,7 +48,7 @@ impl RenderBuffers {
         self.camera[2] = zoom;
     }
 
-    /// Пересобирает буферы щитов/зон и всех зданий видимых баз.
+    /// Пересобирает буферы щитов/зон, всех зданий, полосок HP повреждённых зданий и маркера фокуса.
     ///
     /// Для собственной базы использует предсказанный список `own_predicted` (вместе с призраками),
     /// а для чужих баз — авторитарные раскладки из `find_other_layout`.
@@ -44,6 +56,7 @@ impl RenderBuffers {
         &mut self,
         bases: &[BaseSnap],
         self_player_id: Option<PlayerId>,
+        focus_target: Option<(PlayerId, SlotAddr)>,
         own_predicted: &[(Building, bool)],
         find_other_layout: F,
         cfg: &BalanceConfig,
@@ -53,6 +66,8 @@ impl RenderBuffers {
         // `clear()` сбрасывает длину в 0, но сохраняет выделенную ёмкость `Vec` — ноль аллокаций на кадре.
         self.shields.clear();
         self.buildings.clear();
+        self.hp_bars.clear();
+        self.focus_marker.clear();
 
         let shield_max = cfg.spawn_protection_sec.max(0.001);
         let hex_size = cfg.hex_size;
@@ -70,29 +85,44 @@ impl RenderBuffers {
 
             if is_self {
                 for (b, is_ghost) in own_predicted {
-                    push_building(
-                        &mut self.buildings,
-                        base.x,
-                        base.y,
-                        hex_size,
-                        b,
-                        owner_color,
-                        *is_ghost,
-                    );
+                    self.push_building(base, hex_size, b, owner_color, *is_ghost);
                 }
             } else if let Some(other_buildings) = find_other_layout(base.player_id) {
                 for b in other_buildings {
-                    push_building(
-                        &mut self.buildings,
-                        base.x,
-                        base.y,
-                        hex_size,
-                        b,
-                        owner_color,
-                        false,
-                    );
+                    self.push_building(base, hex_size, b, owner_color, false);
+                    if focus_target == Some((base.player_id, b.addr)) {
+                        let (lx, ly) = slot_center_local(b.addr, hex_size);
+                        self.focus_marker.push(base.x + lx);
+                        self.focus_marker.push(base.y + ly);
+                    }
                 }
             }
+        }
+    }
+
+    /// Упаковывает летящие снаряды в `projectiles` (`stride = 4`) с лёгкой экстраполяцией
+    /// между тиками `20 Гц`, чтобы трассеры летели плавно в `60 FPS`.
+    pub fn rebuild_projectiles(
+        &mut self,
+        projectiles: &[ProjectileSnap],
+        dt_extrap_sec: f32,
+        self_player_id: Option<PlayerId>,
+    ) {
+        self.projectiles.clear();
+        let dt = dt_extrap_sec.clamp(0.0, 0.08);
+        for p in projectiles {
+            let x = p.x + p.vx * dt;
+            let y = p.y + p.vy * dt;
+            let angle = p.vy.atan2(p.vx);
+            let is_self = if self_player_id == Some(p.owner_id) {
+                1.0
+            } else {
+                0.0
+            };
+            self.projectiles.push(x);
+            self.projectiles.push(y);
+            self.projectiles.push(angle);
+            self.projectiles.push(is_self);
         }
     }
 
@@ -119,36 +149,40 @@ impl RenderBuffers {
         self.preview.push(addr.slot.rot_index());
         self.preview.push(if is_valid { 1.0 } else { 0.0 });
     }
-}
+    /// Упаковывает одно здание в `buildings` (`stride = 10`) и при необходимости
+    /// добавляет его полоску HP в `hp_bars` (`stride = 4`).
+    fn push_building(
+        &mut self,
+        base: &BaseSnap,
+        hex_size: f32,
+        b: &Building,
+        owner_color: f32,
+        is_ghost: bool,
+    ) {
+        let (hx, hy) = hex_to_local(b.addr.coord, hex_size);
+        let hp_pct = if b.max_hp > 0.0 {
+            (b.hp / b.max_hp).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.buildings.push(base.x + hx);
+        self.buildings.push(base.y + hy);
+        self.buildings.push(b.kind.as_f32());
+        self.buildings.push(b.addr.slot.rot_index());
+        self.buildings.push(f32::from(b.level));
+        self.buildings.push(owner_color);
+        self.buildings.push(hp_pct);
+        self.buildings.push(if b.repairing { 1.0 } else { 0.0 });
+        self.buildings.push(0.0); // `is_paused` — будет использоваться Казармами в Шаге 1.4.
+        self.buildings.push(if is_ghost { 1.0 } else { 0.0 });
 
-/// Упаковывает одно здание в `buildings_buf` строго по контракту `stride = 10` (`architecture.md` §5.2).
-///
-/// Координаты `(base_x + hx, base_y + hy)` — это центр гекса в мировом пространстве:
-/// текстуры всех 3 ромбов в `atlas.ts` запечены относительно центра гекса,
-/// поэтому спрайт с `anchor(0.5)` встаёт пиксель-в-пиксель без дополнительных сдвигов.
-fn push_building(
-    buf: &mut Vec<f32>,
-    base_x: f32,
-    base_y: f32,
-    hex_size: f32,
-    b: &Building,
-    owner_color: f32,
-    is_ghost: bool,
-) {
-    let (hx, hy) = hex_to_local(b.addr.coord, hex_size);
-    let hp_pct = if b.max_hp > 0.0 {
-        (b.hp / b.max_hp).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    buf.push(base_x + hx);
-    buf.push(base_y + hy);
-    buf.push(b.kind.as_f32());
-    buf.push(b.addr.slot.rot_index());
-    buf.push(f32::from(b.level));
-    buf.push(owner_color);
-    buf.push(hp_pct);
-    buf.push(if b.repairing { 1.0 } else { 0.0 });
-    buf.push(0.0); // `is_paused` — будет использоваться Казармами в Шаге 1.4.
-    buf.push(if is_ghost { 1.0 } else { 0.0 });
+        // Полоску HP рисуем только у повреждённых или чинящихся настоящих зданий (не призраков).
+        if !is_ghost && (b.repairing || hp_pct < 0.999) {
+            let (sx, sy) = slot_center_local(b.addr, hex_size);
+            self.hp_bars.push(base.x + sx);
+            self.hp_bars.push(base.y + sy);
+            self.hp_bars.push(hp_pct);
+            self.hp_bars.push(if b.repairing { 1.0 } else { 0.0 });
+        }
+    }
 }

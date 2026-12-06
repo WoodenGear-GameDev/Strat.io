@@ -127,6 +127,7 @@ impl Predictor {
                                 hp,
                                 max_hp: hp,
                                 repairing: false,
+                                cooldown_left: 0.0,
                             },
                             true,
                         ));

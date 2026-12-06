@@ -45,8 +45,9 @@ enum RoomCmd {
 
 // Данные подключённого игрока, которые хранит комната.
 struct PlayerConn {
-    player_id: PlayerId,
-    /// Надёжный канал для событийных сообщений (`BaseLayout`, `Welcome`).
+    /// `Some(id)` пока база игрока жива; `None` после `GameOver` до нового `Join` (респавна).
+    player_id: Option<PlayerId>,
+    /// Надёжный канал для событийных сообщений (`BaseLayout`, `Welcome`, `GameOver`).
     /// В отличие от `snap_tx` (watch), события здесь никогда не перезаписываются.
     ctrl_tx: mpsc::UnboundedSender<Vec<u8>>,
     snap_tx: watch::Sender<Option<Vec<u8>>>,
@@ -217,8 +218,9 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 protocol_version,
                 nickname: _,
             } => {
-                // Повторный Join, отключённый DEV_OPEN_AUTH или чужая версия протокола -> закрываем сокет.
-                if joined || !state.dev_open_auth || protocol_version != PROTOCOL_VERSION {
+                // Отключённый DEV_OPEN_AUTH или чужая версия протокола -> закрываем сокет.
+                // Повторный `Join` разрешён после `GameOver` (проверяется в `run_room`).
+                if !state.dev_open_auth || protocol_version != PROTOCOL_VERSION {
                     break;
                 }
                 joined = true;
@@ -237,7 +239,8 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             ClientMsg::Build { .. }
             | ClientMsg::Upgrade { .. }
             | ClientMsg::Repair { .. }
-            | ClientMsg::Sell { .. } => {
+            | ClientMsg::Sell { .. }
+            | ClientMsg::SetBaseFocus { .. } => {
                 if !joined {
                     continue;
                 }
@@ -294,6 +297,24 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 // Шагаем детерминированную симуляцию.
                 world.step(dt, &cfg);
 
+                // 0. Рассылаем `GameOver` игрокам, чьё Ядро погибло на этом тике,
+                // и переводим их соединение в режим ожидания повторного `Join` (`player_id = None`).
+                for ev in world.take_game_over_events() {
+                    for player in players.values_mut() {
+                        player.sent_layout_versions.remove(&ev.victim_id);
+                        if player.player_id == Some(ev.victim_id) {
+                            player.player_id = None;
+                            let go_msg = ServerMsg::GameOver {
+                                killer_id: ev.killer_id,
+                                final_score: ev.final_score,
+                            };
+                            if let Ok(bytes) = encode_server_msg(&go_msg) {
+                                let _ = player.ctrl_tx.send(bytes);
+                            }
+                        }
+                    }
+                }
+
                 if players.is_empty() {
                     continue;
                 }
@@ -306,6 +327,9 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 // одну и ту же базу заново для каждого подключённого клиента.
                 let mut layout_bytes_cache: HashMap<PlayerId, Vec<u8>> = HashMap::new();
                 for player in players.values_mut() {
+                    if player.player_id.is_none() {
+                        continue;
+                    }
                     for base in world.bases() {
                         let sent_ver = player
                             .sent_layout_versions
@@ -340,17 +364,22 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 // 2. Регулярный `Snapshot` (20 Гц) через перезаписываемый `watch`-слот.
                 let bases = world.base_snaps();
                 let hp_updates = world.hp_updates();
+                let projectiles = world.projectiles_snap();
 
                 for player in players.values() {
-                    let Some(self_state) = world.self_state(player.player_id, &cfg) else {
+                    let Some(pid) = player.player_id else {
+                        continue;
+                    };
+                    let Some(self_state) = world.self_state(pid, &cfg) else {
                         continue;
                     };
                     let msg = ServerMsg::Snapshot {
                         tick,
-                        last_ack_seq: world.last_ack_seq(player.player_id),
+                        last_ack_seq: world.last_ack_seq(pid),
                         self_state,
                         bases: bases.clone(),
                         hp_updates: hp_updates.clone(),
+                        projectiles: projectiles.clone(),
                     };
                     if let Ok(bytes) = encode_server_msg(&msg) {
                         // `watch::Sender::send` перезаписывает старое значение в слоте без очереди.
@@ -365,6 +394,13 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                 };
                 match cmd {
                     RoomCmd::Join { conn_id, ctrl_tx, snap_tx } => {
+                        // Если у этого соединения уже есть живая база, игнорируем повторный `Join`.
+                        if players
+                            .get(&conn_id)
+                            .is_some_and(|p| p.player_id.is_some())
+                        {
+                            continue;
+                        }
                         let player_id = world.spawn_player(&cfg);
                         let welcome = ServerMsg::Welcome {
                             player_id,
@@ -376,7 +412,7 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                         players.insert(
                             conn_id,
                             PlayerConn {
-                                player_id,
+                                player_id: Some(player_id),
                                 ctrl_tx,
                                 snap_tx,
                                 sent_layout_versions: HashMap::new(),
@@ -385,20 +421,23 @@ async fn run_room(mut room_rx: mpsc::UnboundedReceiver<RoomCmd>, cfg: BalanceCon
                         );
                     }
                     RoomCmd::GameAction { conn_id, msg } => {
-                        // Применяем команду, только если игрок не превысил лимит команд за тик из `cfg.net`.
+                        // Применяем команду, только если база игрока жива и не превышен лимит команд/тик.
                         if let Some(player) = players.get_mut(&conn_id)
+                            && let Some(pid) = player.player_id
                             && player.cmds_this_tick < cfg.net.max_cmds_per_tick
                         {
                             player.cmds_this_tick += 1;
-                            world.apply_command(player.player_id, &msg, &cfg);
+                            world.apply_command(pid, &msg, &cfg);
                         }
                     }
                     RoomCmd::Disconnect { conn_id } => {
-                        if let Some(removed) = players.remove(&conn_id) {
-                            world.remove_player(removed.player_id);
+                        if let Some(removed) = players.remove(&conn_id)
+                            && let Some(pid) = removed.player_id
+                        {
+                            world.remove_player(pid);
                             // Очищаем запись об ушедшем игроке из таблиц версий остальных клиентов.
                             for other in players.values_mut() {
-                                other.sent_layout_versions.remove(&removed.player_id);
+                                other.sent_layout_versions.remove(&pid);
                             }
                         }
                     }

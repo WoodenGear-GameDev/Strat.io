@@ -6,12 +6,14 @@
 pub mod config;
 pub mod hex;
 
-pub use config::{BalanceConfig, CoreLevelConfig, GeneratorLevelConfig, NetConfig};
+pub use config::{
+    BalanceConfig, CoreLevelConfig, GeneratorLevelConfig, NetConfig, TurretLevelConfig,
+};
 pub use hex::{HexCoord, Slot, SlotAddr};
 use serde::{Deserialize, Serialize};
 
 /// Версия бинарного протокола. При несовпадении сервер закрывает соединение при `Join`.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Идентификатор игрока внутри активного матча.
 pub type PlayerId = u32;
@@ -27,12 +29,14 @@ pub enum BuildingKind {
     Core = 0,
     /// Генератор Энергии (занимает `Slot::Rhombus(0..=2)`).
     Generator = 1,
+    /// Защитная Турель — Автопушка (занимает `Slot::Full`).
+    Turret = 2,
 }
 
 impl BuildingKind {
     /// Возвращает, требует ли этот тип здания целый гекс (`true`) или ромб (`false`).
     pub const fn is_full_hex(self) -> bool {
-        matches!(self, Self::Core)
+        matches!(self, Self::Core | Self::Turret)
     }
 
     /// Числовой код вида здания для плоских буферов `buildings_buf` / `preview_buf`.
@@ -70,6 +74,11 @@ pub enum ClientMsg {
         seq: u32,
         addr: SlotAddr,
     },
+    /// Задать или сбросить ручной фокус турелей базы на вражеское здание.
+    /// `target: None` сбрасывает фокус (ПКМ в пустое место арены).
+    SetBaseFocus {
+        target: Option<(PlayerId, SlotAddr)>,
+    },
     /// Периодический пинг для измерения RTT и джиттера сети.
     Ping {
         client_ms: u32,
@@ -84,6 +93,10 @@ pub struct SelfState {
     pub income_per_sec: f32,
     /// `true`, когда текущая Энергия превышает `energy_cap` (пассивный доход на паузе).
     pub is_overcap: bool,
+    /// Текущие боевые очки игрока в матче (за снос вражеских Ядер).
+    pub score: u32,
+    /// Текущая цель ручного (или автопереключённого на Ядро) фокуса турелей базы.
+    pub focus_target: Option<(PlayerId, SlotAddr)>,
 }
 
 /// Компактный срез позиции и щита одной базы в `Snapshot` (`20 Гц`).
@@ -121,6 +134,16 @@ pub struct BuildingLayoutItem {
     pub repairing: bool,
 }
 
+/// Снаряд турели в полёте, передаваемый в `Snapshot` для отрисовки на клиенте.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ProjectileSnap {
+    pub owner_id: PlayerId,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+}
+
 /// Сообщения от сервера к клиенту (`Server -> Client`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
@@ -144,6 +167,14 @@ pub enum ServerMsg {
         bases: Vec<BaseSnap>,
         /// Только повреждённые или чинящиеся здания (обычно пустой вектор).
         hp_updates: Vec<BuildingHpSnap>,
+        /// Летящие снаряды турелей.
+        projectiles: Vec<ProjectileSnap>,
+    },
+    /// Уведомление о гибели Ядра игрока. WebSocket остаётся открытым, чтобы
+    /// игрок мог нажать «Играть снова» и отправить новый `ClientMsg::Join`.
+    GameOver {
+        killer_id: Option<PlayerId>,
+        final_score: u32,
     },
     /// Ответ на `ClientMsg::Ping`.
     Pong {

@@ -14,6 +14,16 @@ export interface GameAtlas {
   rhombusLv1: readonly [Texture, Texture, Texture];
   /** Текстуры 3 ромбов Генератора Ур. 2 (с яркой внутренней рамкой). */
   rhombusLv2: readonly [Texture, Texture, Texture];
+  /** Текстура Турели (Автопушка Ур. 1) — полный гекс с башней и стволом. */
+  turretLv1: Texture;
+  /** Текстура Турели (Автопушка Ур. 2) — усиленная платформа с двойным стволом. */
+  turretLv2: Texture;
+  /** Трассер летящего снаряда Автопушки. */
+  projectile: Texture;
+  /** Прицельное кольцо активного ручного фокуса базы. */
+  focusRing: Texture;
+  /** Белый квадрат 4×4 для пула полосок HP (масштабируется и красится через `tint`). */
+  hpPixel: Texture;
   /** Тонкое кольцо зоны застройки вокруг Ядра (`zoneRadius`). */
   zoneRing: Texture;
   /** Полупрозрачная аура стартового щита неуязвимости Ядра. */
@@ -115,6 +125,65 @@ export function createGameAtlas(
     bakeRhombus(app, hexSize, 2, true),
   ];
 
+  // 2b. Турель (Автопушка Ур. 1 и Ур. 2): полный гекс-основание + круглая башня + ствол(ы).
+  const turretLv1G = new Graphics()
+    .poly(outer, true)
+    .fill({ color: 0xffffff, alpha: 0.82 })
+    .stroke({ width: 2.0, color: 0x0b0f17, alignment: 1 })
+    .circle(0, 0, hexSize * 0.44)
+    .fill({ color: 0x0b0f17, alpha: 0.45 })
+    .stroke({ width: 1.8, color: 0xffffff, alpha: 0.9 })
+    .rect(hexSize * 0.12, -3.0, hexSize * 0.62, 6.0)
+    .fill({ color: 0xffffff, alpha: 1.0 })
+    .stroke({ width: 1.2, color: 0x0b0f17 });
+  const turretLv1 = bakeCentered(app, turretLv1G, hexPad);
+
+  const turretLv2G = new Graphics()
+    .poly(outer, true)
+    .fill({ color: 0xffffff, alpha: 0.96 })
+    .stroke({ width: 2.6, color: 0x0b0f17, alignment: 1 })
+    .circle(0, 0, hexSize * 0.48)
+    .fill({ color: 0x0b0f17, alpha: 0.55 })
+    .stroke({ width: 2.2, color: 0xffffff, alpha: 1.0 })
+    .rect(hexSize * 0.1, -6.5, hexSize * 0.66, 4.5)
+    .fill({ color: 0xffffff, alpha: 1.0 })
+    .stroke({ width: 1.1, color: 0x0b0f17 })
+    .rect(hexSize * 0.1, 2.0, hexSize * 0.66, 4.5)
+    .fill({ color: 0xffffff, alpha: 1.0 })
+    .stroke({ width: 1.1, color: 0x0b0f17 });
+  const turretLv2 = bakeCentered(app, turretLv2G, hexPad);
+
+  // 2c. Снаряд Автопушки (горизонтальный трассер, поворачивается по `angle`).
+  const projG = new Graphics()
+    .roundRect(-7, -2.2, 14, 4.4, 2.2)
+    .fill({ color: 0xffffff, alpha: 1.0 });
+  const projectile = bakeCentered(app, projG, 10);
+
+  // 2d. Кольцо-прицел активного фокуса (рисуется поверх вражеского здания).
+  const focusR = hexSize * 0.72;
+  const focusG = new Graphics()
+    .circle(0, 0, focusR)
+    .stroke({ width: 2.4, color: 0xef4444, alpha: 0.92 })
+    .moveTo(-focusR - 5, 0)
+    .lineTo(-focusR + 5, 0)
+    .moveTo(focusR - 5, 0)
+    .lineTo(focusR + 5, 0)
+    .moveTo(0, -focusR - 5)
+    .lineTo(0, -focusR + 5)
+    .moveTo(0, focusR - 5)
+    .lineTo(0, focusR + 5)
+    .stroke({ width: 2.2, color: 0xfef2f2, alpha: 0.9 });
+  const focusRing = bakeCentered(app, focusG, Math.ceil(focusR + 8));
+
+  // 2e. Белый квадрат 4×4 для батча полосок HP (без перерисовки Graphics на кадре).
+  const hpPixG = new Graphics().rect(0, 0, 4, 4).fill({ color: 0xffffff, alpha: 1.0 });
+  const hpPixel = app.renderer.generateTexture({
+    target: hpPixG,
+    frame: new Rectangle(0, 0, 4, 4),
+    resolution: 1,
+  });
+  hpPixG.destroy();
+
   // 3. Кольцо зоны застройки вокруг Ядра.
   const zonePad = Math.ceil(zoneRadius + 6);
   const zoneG = new Graphics()
@@ -135,6 +204,11 @@ export function createGameAtlas(
     core,
     rhombusLv1,
     rhombusLv2,
+    turretLv1,
+    turretLv2,
+    projectile,
+    focusRing,
+    hpPixel,
     zoneRing,
     shield,
   };

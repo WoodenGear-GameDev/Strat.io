@@ -3,15 +3,17 @@
 //! Зависит строго от `stratio-protocol`. Не использует сеть, файлы, системные часы
 //! и недетерминированный RNG — время передаётся только параметром `dt: f32`.
 
+pub mod combat;
 pub mod economy;
 pub mod grid;
 pub mod state;
 
 pub use grid::PlacementError;
-pub use state::{Building, PlayerBase, World};
+pub use state::{Building, GameOverEvent, PlayerBase, Projectile, World};
 
 use stratio_protocol::{
-    BalanceConfig, BaseSnap, BuildingHpSnap, ClientMsg, PlayerId, SelfState, ServerMsg,
+    BalanceConfig, BaseSnap, BuildingHpSnap, ClientMsg, PlayerId, ProjectileSnap, SelfState,
+    ServerMsg,
 };
 
 impl World {
@@ -21,19 +23,24 @@ impl World {
             tick: 0,
             next_player_id: 1,
             bases: Vec::new(),
+            projectiles: Vec::new(),
+            game_over_events: Vec::new(),
         }
     }
 
     /// Спавнит базу нового игрока в Кольце 1 с детерминированным разбросом
     /// по золотому углу (без RNG) и возвращает выданный `PlayerId`.
+    ///
+    /// В Этапе 1 (до появления Движков и Телепорта) базы ставятся на компактном кольце
+    /// вокруг центра (`1.6 * zone_radius ≈ 152 px`), чтобы зоны не пересекались,
+    /// но соседние базы могли перестреливаться Автопушками.
     pub fn spawn_player(&mut self, cfg: &BalanceConfig) -> PlayerId {
         let player_id = self.next_player_id;
         self.next_player_id = self.next_player_id.wrapping_add(1).max(1);
 
-        // Детерминированный разброс по золотому углу внутри зоны спавна Кольца 1.
         let idx = player_id as f32;
         let angle = idx * 2.399_963_1;
-        let radius = cfg.spawn_max_radius * (0.35 + 0.55 * ((idx * 0.618_034) % 1.0));
+        let radius = (cfg.core.zone_radius * 1.6).min(cfg.spawn_max_radius);
         let max_r = (cfg.arena_radius - cfg.core.zone_radius).max(0.0);
         let (x, y) = clamp_to_circle(angle.cos() * radius, angle.sin() * radius, max_r);
 
@@ -43,9 +50,16 @@ impl World {
         player_id
     }
 
-    /// Удаляет базу игрока из комнаты (при отключении или гибели).
+    /// Удаляет базу игрока из комнаты (при отключении) и очищает связанные снаряды/фокусы.
     pub fn remove_player(&mut self, player_id: PlayerId) {
         self.bases.retain(|b| b.player_id != player_id);
+        self.projectiles
+            .retain(|p| p.owner_id != player_id && p.target_player != player_id);
+        for base in &mut self.bases {
+            if base.focus_target.is_some_and(|(tp, _)| tp == player_id) {
+                base.focus_target = None;
+            }
+        }
     }
 
     /// Применяет клиентскую команду к базе игрока `player_id`.
@@ -59,6 +73,11 @@ impl World {
         msg: &ClientMsg,
         cfg: &BalanceConfig,
     ) {
+        if let ClientMsg::SetBaseFocus { target } = *msg {
+            combat::set_base_focus(self, player_id, target);
+            return;
+        }
+
         let Some(base) = self.bases.iter_mut().find(|b| b.player_id == player_id) else {
             return;
         };
@@ -80,7 +99,7 @@ impl World {
                 let _ = economy::try_sell(base, addr, cfg);
                 base.last_ack_seq = seq;
             }
-            ClientMsg::Join { .. } | ClientMsg::Ping { .. } => {}
+            ClientMsg::SetBaseFocus { .. } | ClientMsg::Join { .. } | ClientMsg::Ping { .. } => {}
         }
     }
 
@@ -104,6 +123,10 @@ impl World {
             debug_assert!(base.x * base.x + base.y * base.y <= max_r_sq);
             debug_assert!(base.shield_sec.is_finite() && base.shield_sec >= 0.0);
         }
+
+        // Боевой тик: стрельба турелей и полёт/попадания снарядов.
+        combat::step_turrets(self, dt, cfg);
+        combat::step_projectiles(self, dt, cfg);
     }
 
     /// Текущий номер тика симуляции.
@@ -126,7 +149,28 @@ impl World {
             energy_cap,
             income_per_sec,
             is_overcap: base.energy > energy_cap + 1e-3,
+            score: base.score,
+            focus_target: base.focus_target,
         })
+    }
+
+    /// Собирает срез всех летящих снарядов для `ServerMsg::Snapshot`.
+    pub fn projectiles_snap(&self) -> Vec<ProjectileSnap> {
+        self.projectiles
+            .iter()
+            .map(|p| ProjectileSnap {
+                owner_id: p.owner_id,
+                x: p.x,
+                y: p.y,
+                vx: p.vx,
+                vy: p.vy,
+            })
+            .collect()
+    }
+
+    /// Забирает накопленные за тик события гибели Ядер (`GameOverEvent`).
+    pub fn take_game_over_events(&mut self) -> Vec<GameOverEvent> {
+        std::mem::take(&mut self.game_over_events)
     }
 
     /// Собирает компактные срезы позиций и щитов всех баз для `ServerMsg::Snapshot`.

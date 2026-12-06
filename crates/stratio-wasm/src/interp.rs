@@ -68,6 +68,25 @@ impl SnapshotBuffer {
         Some((base.x, base.y))
     }
 
+    /// Возвращает оставшееся время щита указанной базы из последнего снапшота.
+    pub fn latest_base_shield(&self, player_id: u32) -> f32 {
+        let Some(newest) = self.snapshots.back() else {
+            return 0.0;
+        };
+        newest
+            .bases
+            .iter()
+            .find(|b| b.player_id == player_id)
+            .map_or(0.0, |b| b.shield_sec)
+    }
+
+    /// Возвращает срез всех баз из самого свежего снапшота (для ПКМ-хит-теста по врагам).
+    pub fn latest_bases(&self) -> &[BaseSnap] {
+        self.snapshots
+            .back()
+            .map_or(&[][..], |s| s.bases.as_slice())
+    }
+
     /// Возвращает интерполированный срез всех баз на текущий момент кадра `now_ms`.
     ///
     /// Мы намеренно рисуем мир чуть в прошлом (`now_ms - interp_delay_ms`), чтобы

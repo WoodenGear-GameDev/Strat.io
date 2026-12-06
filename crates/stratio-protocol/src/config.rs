@@ -53,6 +53,25 @@ pub struct GeneratorLevelConfig {
     pub income_per_sec: f32,
 }
 
+// Параметры одного уровня Турели в режиме Автопушки (Ур. 1 или Ур. 2).
+#[derive(Debug, Clone, Copy)]
+pub struct TurretLevelConfig {
+    /// Цена постройки (для Ур. 1) или апгрейда (для Ур. 2) в Энергии.
+    pub cost: f32,
+    /// Максимальное здоровье Турели на этом уровне.
+    pub hp: f32,
+    /// Скорострельность (выстрелов в секунду).
+    pub fire_rate: f32,
+    /// Базовый урон одного снаряда.
+    pub damage: f32,
+    /// Дальность стрельбы от центра турели (в мировых единицах).
+    pub range: f32,
+    /// Скорость полёта снаряда (в мировых единицах в секунду).
+    pub projectile_speed: f32,
+    /// Расход Энергии на один выстрел (если не хватает — турель ждёт).
+    pub shot_cost: f32,
+}
+
 // Корневой конфиг баланса и сетевого протокола (общий для сервера и клиента).
 #[derive(Debug, Clone, Copy)]
 pub struct BalanceConfig {
@@ -73,9 +92,19 @@ pub struct BalanceConfig {
     pub repair_energy_per_hp: f32,
     /// Время полного ремонта здания с 0% до 100% HP (в секундах).
     pub repair_full_duration_sec: f32,
+    /// Множитель урона турелей по зданиям (ускоряет осаду вражеских баз).
+    pub turret_building_dmg_mult: f32,
+    /// Доля вложенной стоимости здания, выдаваемая убийце Энергией за его уничтожение.
+    pub building_kill_energy_ratio: f32,
+    /// Награда Энергией убийце за уничтожение вражеского Ядра.
+    pub hq_kill_energy_reward: f32,
+    /// Награда очками убийце за уничтожение вражеского Ядра.
+    pub hq_kill_score: u32,
     pub core: CoreLevelConfig,
     /// Параметры Генератора для Ур. 1 (`[0]`) и Ур. 2 (`[1]`).
     pub generator_levels: [GeneratorLevelConfig; 2],
+    /// Параметры Турели (Автопушки) для Ур. 1 (`[0]`) и Ур. 2 (`[1]`).
+    pub turret_levels: [TurretLevelConfig; 2],
     pub net: NetConfig,
 }
 
@@ -93,6 +122,10 @@ impl BalanceConfig {
             sell_refund_ratio: 0.75,
             repair_energy_per_hp: 0.35,
             repair_full_duration_sec: 10.0,
+            turret_building_dmg_mult: 1.30,
+            building_kill_energy_ratio: 0.60,
+            hq_kill_energy_reward: 140.0,
+            hq_kill_score: 400,
             core: CoreLevelConfig {
                 hp: 1400.0,
                 energy_cap: 400.0,
@@ -112,6 +145,26 @@ impl BalanceConfig {
                     energy_cap: 90.0,
                     hp: 200.0,
                     income_per_sec: 3.1,
+                },
+            ],
+            turret_levels: [
+                TurretLevelConfig {
+                    cost: 70.0,
+                    hp: 300.0,
+                    fire_rate: 2.5,
+                    damage: 8.0,
+                    range: 280.0,
+                    projectile_speed: 780.0,
+                    shot_cost: 0.5,
+                },
+                TurretLevelConfig {
+                    cost: 160.0,
+                    hp: 520.0,
+                    fire_rate: 2.7,
+                    damage: 13.0,
+                    range: 300.0,
+                    projectile_speed: 820.0,
+                    shot_cost: 1.0,
                 },
             ],
             net: NetConfig {
@@ -134,6 +187,15 @@ impl BalanceConfig {
         match level {
             1 => Some(&self.generator_levels[0]),
             2 => Some(&self.generator_levels[1]),
+            _ => None,
+        }
+    }
+
+    /// Удобный доступ к параметрам Турели по 1-based уровню (`1` или `2`).
+    pub const fn turret_level(&self, level: u8) -> Option<&TurretLevelConfig> {
+        match level {
+            1 => Some(&self.turret_levels[0]),
+            2 => Some(&self.turret_levels[1]),
             _ => None,
         }
     }

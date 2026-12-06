@@ -12,7 +12,7 @@ use stratio_protocol::{
 pub struct Building {
     /// Адрес на гекс-сетке базы (координаты гекса + `Full` или `Rhombus(0..=2)`).
     pub addr: SlotAddr,
-    /// Тип здания (`Core` или `Generator`).
+    /// Тип здания (`Core`, `Generator` или `Turret`).
     pub kind: BuildingKind,
     /// Текущий 1-based уровень (`1` или `2`).
     pub level: u8,
@@ -22,6 +22,8 @@ pub struct Building {
     pub max_hp: f32,
     /// Включён ли сейчас постепенный ремонт этого здания.
     pub repairing: bool,
+    /// Оставшееся время перезарядки турели (секунды; для остальных зданий `0.0`).
+    pub cooldown_left: f32,
 }
 
 impl Building {
@@ -54,6 +56,10 @@ pub struct PlayerBase {
     pub layout_version: u32,
     /// Последний `seq` клиентской команды, уже обработанный сервером.
     pub last_ack_seq: u32,
+    /// Боевые очки игрока в текущем матче (начисляются за снос вражеских Ядер).
+    pub score: u32,
+    /// Текущая цель ручного (или автопереключённого на Ядро) фокуса турелей базы.
+    pub focus_target: Option<(PlayerId, SlotAddr)>,
     /// Все здания базы; первым элементом всегда стоит Ядро в `SlotAddr::CORE`.
     pub buildings: Vec<Building>,
 }
@@ -68,6 +74,7 @@ impl PlayerBase {
             hp: cfg.core.hp,
             max_hp: cfg.core.hp,
             repairing: false,
+            cooldown_left: 0.0,
         };
 
         Self {
@@ -78,6 +85,8 @@ impl PlayerBase {
             shield_sec: cfg.spawn_protection_sec,
             layout_version: 1,
             last_ack_seq: 0,
+            score: 0,
+            focus_target: None,
             buildings: vec![core],
         }
     }
@@ -98,9 +107,37 @@ impl PlayerBase {
     }
 }
 
+/// Снаряд турели, летящий по прямой к конкретному вражескому зданию.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Projectile {
+    pub owner_id: PlayerId,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub target_player: PlayerId,
+    pub target_addr: SlotAddr,
+    pub target_x: f32,
+    pub target_y: f32,
+    /// Итоговый урон при попадании (уже умножен на `turret_building_dmg_mult`).
+    pub damage: f32,
+    /// Оставшееся время полёта до точки попадания (секунды).
+    pub ttl: f32,
+}
+
+/// Событие гибели Ядра игрока, которое сервер превращает в `ServerMsg::GameOver`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GameOverEvent {
+    pub victim_id: PlayerId,
+    pub killer_id: Option<PlayerId>,
+    pub final_score: u32,
+}
+
 /// Корневое состояние игровой комнаты (симулируется сервером на `20 Гц`).
 pub struct World {
     pub(crate) tick: u32,
     pub(crate) next_player_id: PlayerId,
     pub(crate) bases: Vec<PlayerBase>,
+    pub(crate) projectiles: Vec<Projectile>,
+    pub(crate) game_over_events: Vec<GameOverEvent>,
 }

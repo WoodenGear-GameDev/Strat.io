@@ -9,6 +9,12 @@ import { createGameAtlas, GameAtlas } from "./atlas";
 const BUILDING_STRIDE = 10;
 const PREVIEW_STRIDE = 5;
 const SHIELD_STRIDE = 4;
+const PROJECTILE_STRIDE = 4;
+const HP_BAR_STRIDE = 4;
+
+const HP_BAR_WIDTH = 34;
+const HP_BAR_HEIGHT = 4.5;
+const HP_BAR_OFFSET_Y = -20;
 
 const COLOR_ARENA_FILL = 0x101726;
 const COLOR_RING1_STROKE = 0x26466d;
@@ -18,11 +24,21 @@ const COLOR_CENTER_CROSS = 0x1f2b44;
 
 const COLOR_SELF_CORE = 0x38bdf8;
 const COLOR_SELF_GEN = 0x0ea5e9;
+const COLOR_SELF_TURRET = 0x22d3ee;
 const COLOR_ENEMY_CORE = 0xf97316;
 const COLOR_ENEMY_GEN = 0xea580c;
+const COLOR_ENEMY_TURRET = 0xfb923c;
+
+const COLOR_SELF_PROJ = 0x7dd3fc;
+const COLOR_ENEMY_PROJ = 0xfdba74;
 
 const COLOR_PREVIEW_VALID = 0x22c55e;
 const COLOR_PREVIEW_INVALID = 0xef4444;
+
+interface HpBarPair {
+  bg: Sprite;
+  fill: Sprite;
+}
 
 export class ArenaRenderer {
   // Корневой контейнер мирового пространства: к нему применяется камера `[cam_x, cam_y, zoom]`.
@@ -33,6 +49,10 @@ export class ArenaRenderer {
   private readonly buildingsLayer: Container;
   // Подслой полупрозрачных стартовых щитов (поверх зданий, чтобы аура мягко накрывала базу).
   private readonly shieldsLayer: Container;
+  // Подслой летящих снарядов турелей.
+  private readonly projectilesLayer: Container;
+  // Подслой полосок HP (рисуется поверх зданий и снарядов только для повреждённых модулей).
+  private readonly hpBarsLayer: Container;
   // Процедурный атлас запечённых GPU-текстур, создаваемый 1 раз при старте.
   private readonly atlas: GameAtlas;
 
@@ -41,8 +61,12 @@ export class ArenaRenderer {
   private readonly zonePool: Sprite[] = [];
   private readonly shieldPool: Sprite[] = [];
   private readonly buildingPool: Sprite[] = [];
+  private readonly projectilePool: Sprite[] = [];
+  private readonly hpBarPool: HpBarPair[] = [];
   // Один переиспользуемый спрайт для зелёного/красного превью под курсором мыши.
   private readonly previewSprite: Sprite;
+  // Один переиспользуемый спрайт прицела активного ручного фокуса базы.
+  private readonly focusSprite: Sprite;
 
   constructor(
     app: Application,
@@ -75,10 +99,16 @@ export class ArenaRenderer {
     this.zonesLayer = new Container();
     this.buildingsLayer = new Container();
     this.shieldsLayer = new Container();
+    this.projectilesLayer = new Container();
+    this.hpBarsLayer = new Container();
 
     this.previewSprite = new Sprite(this.atlas.rhombusLv1[0]);
     this.previewSprite.anchor.set(0.5);
     this.previewSprite.visible = false;
+
+    this.focusSprite = new Sprite(this.atlas.focusRing);
+    this.focusSprite.anchor.set(0.5);
+    this.focusSprite.visible = false;
 
     this.worldLayer.addChild(
       arena,
@@ -86,6 +116,9 @@ export class ArenaRenderer {
       this.buildingsLayer,
       this.previewSprite,
       this.shieldsLayer,
+      this.projectilesLayer,
+      this.hpBarsLayer,
+      this.focusSprite,
     );
   }
 
@@ -95,6 +128,9 @@ export class ArenaRenderer {
     shieldsBuf: Float32Array,
     buildingsBuf: Float32Array,
     previewBuf: Float32Array,
+    projectilesBuf: Float32Array,
+    hpBarsBuf: Float32Array,
+    focusMarkerBuf: Float32Array,
     viewportW: number,
     viewportH: number,
   ): void {
@@ -113,6 +149,9 @@ export class ArenaRenderer {
     this.renderBaseRingsAndShields(shieldsBuf);
     this.renderBuildings(buildingsBuf);
     this.renderPreview(previewBuf);
+    this.renderProjectiles(projectilesBuf);
+    this.renderHpBars(hpBarsBuf);
+    this.renderFocusMarker(focusMarkerBuf);
   }
 
   /** Обновляет пулы колец зоны застройки и стартовых щитов из `shieldsBuf` (`stride = 4`). */
@@ -209,6 +248,8 @@ export class ArenaRenderer {
         // Текстуры в атласе белые, поэтому цвет владельца задаётся дешёвым `tint` на GPU.
         if (kind === 0) {
           sprite.tint = isSelf ? COLOR_SELF_CORE : COLOR_ENEMY_CORE;
+        } else if (kind === 2) {
+          sprite.tint = isSelf ? COLOR_SELF_TURRET : COLOR_ENEMY_TURRET;
         } else {
           sprite.tint = isSelf ? COLOR_SELF_GEN : COLOR_ENEMY_GEN;
         }
@@ -239,10 +280,107 @@ export class ArenaRenderer {
     this.previewSprite.alpha = 0.52;
   }
 
-  /** Подбирает текстуру из атласа по типу здания (`Core`/`Generator`), номеру ромба (`0..2`) и уровню. */
+  /** Обновляет пул спрайтов летящих снарядов из `projectilesBuf` (`stride = 4`). */
+  private renderProjectiles(projectilesBuf: Float32Array): void {
+    const count = Math.floor(projectilesBuf.length / PROJECTILE_STRIDE);
+
+    while (this.projectilePool.length < count) {
+      const sprite = new Sprite(this.atlas.projectile);
+      sprite.anchor.set(0.5);
+      this.projectilesLayer.addChild(sprite);
+      this.projectilePool.push(sprite);
+    }
+
+    for (let i = 0; i < this.projectilePool.length; i++) {
+      const sprite = this.projectilePool[i];
+      if (!sprite) {
+        continue;
+      }
+      if (i < count) {
+        const off = i * PROJECTILE_STRIDE;
+        const x = projectilesBuf[off] ?? 0;
+        const y = projectilesBuf[off + 1] ?? 0;
+        const angle = projectilesBuf[off + 2] ?? 0;
+        const isSelf = (projectilesBuf[off + 3] ?? 0) > 0.5;
+
+        sprite.visible = true;
+        sprite.position.set(x, y);
+        sprite.rotation = angle;
+        sprite.tint = isSelf ? COLOR_SELF_PROJ : COLOR_ENEMY_PROJ;
+      } else {
+        sprite.visible = false;
+      }
+    }
+  }
+
+  /** Обновляет полоски HP повреждённых/чинящихся зданий из `hpBarsBuf` (`stride = 4`). */
+  private renderHpBars(hpBarsBuf: Float32Array): void {
+    const count = Math.floor(hpBarsBuf.length / HP_BAR_STRIDE);
+
+    while (this.hpBarPool.length < count) {
+      const bg = new Sprite(this.atlas.hpPixel);
+      bg.tint = 0x0b0f17;
+      bg.alpha = 0.8;
+      bg.width = HP_BAR_WIDTH + 2;
+      bg.height = HP_BAR_HEIGHT + 2;
+
+      const fill = new Sprite(this.atlas.hpPixel);
+      fill.height = HP_BAR_HEIGHT;
+
+      this.hpBarsLayer.addChild(bg, fill);
+      this.hpBarPool.push({ bg, fill });
+    }
+
+    for (let i = 0; i < this.hpBarPool.length; i++) {
+      const bar = this.hpBarPool[i];
+      if (!bar) {
+        continue;
+      }
+      if (i < count) {
+        const off = i * HP_BAR_STRIDE;
+        const x = hpBarsBuf[off] ?? 0;
+        const y = (hpBarsBuf[off + 1] ?? 0) + HP_BAR_OFFSET_Y;
+        const hpPct = Math.max(0, Math.min(1, hpBarsBuf[off + 2] ?? 0));
+        const isRepairing = (hpBarsBuf[off + 3] ?? 0) > 0.5;
+
+        const left = x - HP_BAR_WIDTH * 0.5;
+        bar.bg.visible = true;
+        bar.bg.position.set(left - 1, y - 1);
+
+        bar.fill.visible = true;
+        bar.fill.position.set(left, y);
+        bar.fill.width = Math.max(1, HP_BAR_WIDTH * hpPct);
+        bar.fill.tint = isRepairing
+          ? 0x38bdf8
+          : hpPct > 0.5
+            ? 0x22c55e
+            : hpPct > 0.25
+              ? 0xfacc15
+              : 0xef4444;
+      } else {
+        bar.bg.visible = false;
+        bar.fill.visible = false;
+      }
+    }
+  }
+
+  /** Показывает прицельное кольцо активного ручного фокуса базы (если он задан). */
+  private renderFocusMarker(focusMarkerBuf: Float32Array): void {
+    if (focusMarkerBuf.length < 2) {
+      this.focusSprite.visible = false;
+      return;
+    }
+    this.focusSprite.visible = true;
+    this.focusSprite.position.set(focusMarkerBuf[0] ?? 0, focusMarkerBuf[1] ?? 0);
+  }
+
+  /** Подбирает текстуру из атласа по типу здания (`Core`/`Generator`/`Turret`), номеру ромба и уровню. */
   private pickTexture(kind: number, slotRot: number, level: number): Texture {
     if (kind === 0) {
       return this.atlas.core;
+    }
+    if (kind === 2) {
+      return level >= 2 ? this.atlas.turretLv2 : this.atlas.turretLv1;
     }
     const idx: 0 | 1 | 2 = slotRot === 1 ? 1 : slotRot === 2 ? 2 : 0;
     return level >= 2 ? this.atlas.rhombusLv2[idx] : this.atlas.rhombusLv1[idx];

@@ -8,6 +8,7 @@ import initWasm, { ClientApp } from "./wasm/stratio_wasm.js";
 
 const HUD_UPDATE_INTERVAL_MS = 100;
 const HUD_ACTION_SELECT_TOOL = 1;
+const HUD_ACTION_RESPAWN = 2;
 
 async function bootstrap(): Promise<void> {
   // 1. Загружаем WASM-модуль и сохраняем ссылку на `wasm.memory` для чтения буферов.
@@ -18,11 +19,24 @@ async function bootstrap(): Promise<void> {
   const fpsEl = document.getElementById("hud-fps");
   const rttEl = document.getElementById("hud-rtt");
   const energyEl = document.getElementById("hud-energy");
+  const scoreEl = document.getElementById("hud-score");
+  const gameOverOverlay = document.getElementById("game-over");
+  const gameOverScoreEl = document.getElementById("game-over-score");
+  const respawnBtn = document.getElementById("btn-respawn");
   const toolButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>("[data-tool]"),
   );
-  if (!root || !fpsEl || !rttEl || !energyEl) {
-    throw new Error("Missing required DOM elements (#app, #hud-fps, #hud-rtt, #hud-energy)");
+  if (
+    !root ||
+    !fpsEl ||
+    !rttEl ||
+    !energyEl ||
+    !scoreEl ||
+    !gameOverOverlay ||
+    !gameOverScoreEl ||
+    !respawnBtn
+  ) {
+    throw new Error("Missing required DOM elements in index.html");
   }
 
   // 2. Инициализируем PixiJS v8 асинхронно.
@@ -71,6 +85,7 @@ async function bootstrap(): Promise<void> {
   });
   window.addEventListener("pointerup", (e) => {
     clientApp.on_pointer_up(e.button);
+    flushOutgoing(clientApp, net);
   });
   canvas.addEventListener(
     "wheel",
@@ -97,6 +112,11 @@ async function bootstrap(): Promise<void> {
     });
   }
 
+  respawnBtn.addEventListener("click", () => {
+    clientApp.on_hud_action(HUD_ACTION_RESPAWN, 0);
+    flushOutgoing(clientApp, net);
+  });
+
   // 6. Главный цикл кадра PixiJS (`requestAnimationFrame`).
   let lastHudUpdateMs = 0;
   pixiApp.ticker.add(() => {
@@ -118,8 +138,29 @@ async function bootstrap(): Promise<void> {
       clientApp.buildings_len(),
     );
     const previewBuf = new Float32Array(mem, clientApp.preview_ptr(), clientApp.preview_len());
+    const projectilesBuf = new Float32Array(
+      mem,
+      clientApp.projectiles_ptr(),
+      clientApp.projectiles_len(),
+    );
+    const hpBarsBuf = new Float32Array(mem, clientApp.hp_bars_ptr(), clientApp.hp_bars_len());
+    const focusMarkerBuf = new Float32Array(
+      mem,
+      clientApp.focus_marker_ptr(),
+      clientApp.focus_marker_len(),
+    );
 
-    renderer.render(cameraBuf, shieldsBuf, buildingsBuf, previewBuf, width, height);
+    renderer.render(
+      cameraBuf,
+      shieldsBuf,
+      buildingsBuf,
+      previewBuf,
+      projectilesBuf,
+      hpBarsBuf,
+      focusMarkerBuf,
+      width,
+      height,
+    );
 
     if (nowMs - lastHudUpdateMs >= HUD_UPDATE_INTERVAL_MS) {
       lastHudUpdateMs = nowMs;
@@ -131,6 +172,16 @@ async function bootstrap(): Promise<void> {
       const income = clientApp.income_per_sec().toFixed(1);
       const overcap = clientApp.is_overcap() ? " [OVERCAP]" : "";
       energyEl.textContent = `Энергия: ${energy} / ${cap} (+${income}/с)${overcap}`;
+
+      const shieldSec = Math.ceil(clientApp.shield_sec());
+      const shieldText = shieldSec > 0 ? ` | Щит: ${shieldSec}с` : "";
+      scoreEl.textContent = `Очки: ${clientApp.score()}${shieldText}`;
+
+      const isDead = clientApp.is_game_over();
+      gameOverOverlay.classList.toggle("visible", isDead);
+      if (isDead) {
+        gameOverScoreEl.textContent = `Итоговые очки: ${clientApp.game_over_score()}`;
+      }
 
       const activeTool = clientApp.active_tool();
       for (const btn of toolButtons) {

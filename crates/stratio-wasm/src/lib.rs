@@ -23,8 +23,8 @@ use predict::{PendingCmd, Predictor};
 use render_buf::RenderBuffers;
 use stratio_core::{Building, economy, grid};
 use stratio_protocol::{
-    BalanceConfig, BuildingKind, ClientMsg, HexCoord, PROTOCOL_VERSION, PlayerId, SelfState,
-    ServerMsg, Slot, SlotAddr, decode_server_msg, encode_client_msg, hex::world_to_slot,
+    BalanceConfig, BuildingKind, ClientMsg, HexCoord, PROTOCOL_VERSION, PlayerId, ProjectileSnap,
+    SelfState, ServerMsg, Slot, SlotAddr, decode_server_msg, encode_client_msg, hex::world_to_slot,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -37,23 +37,25 @@ pub fn wasm_start() {
     console_error_panic_hook::set_once();
 }
 
-/// Активный инструмент в руках игрока (переключается клавишами `1..4` или кнопками HUD).
+/// Активный инструмент в руках игрока (переключается клавишами `1..5` или кнопками HUD).
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolMode {
     BuildGenerator = 0,
-    Upgrade = 1,
-    Repair = 2,
-    Sell = 3,
+    BuildTurret = 1,
+    Upgrade = 2,
+    Repair = 3,
+    Sell = 4,
 }
 
 impl ToolMode {
     fn from_u8(code: u8) -> Option<Self> {
         match code {
             0 => Some(Self::BuildGenerator),
-            1 => Some(Self::Upgrade),
-            2 => Some(Self::Repair),
-            3 => Some(Self::Sell),
+            1 => Some(Self::BuildTurret),
+            2 => Some(Self::Upgrade),
+            3 => Some(Self::Repair),
+            4 => Some(Self::Sell),
             _ => None,
         }
     }
@@ -81,6 +83,12 @@ pub struct ClientApp {
     self_state: SelfState,
     /// Кэш раскладок всех видимых баз (обновляется только при приходе `BaseLayout`).
     layouts: Vec<ClientBaseLayout>,
+    /// Летящие снаряды из последнего снапшота и момент его прихода (для плавной экстраполяции).
+    last_projectiles: Vec<ProjectileSnap>,
+    last_snap_ms: f64,
+    /// Состояние экрана поражения (`ServerMsg::GameOver`).
+    is_game_over: bool,
+    game_over_score: u32,
     predictor: Predictor,
     snapshots: SnapshotBuffer,
     /// Очередь сериализованных `postcard`-пакетов на отправку в WebSocket.
@@ -93,6 +101,9 @@ pub struct ClientApp {
     cursor_x: f32,
     cursor_y: f32,
     has_cursor: bool,
+    /// Экранная точка нажатия ПКМ — нужна, чтобы отличать короткий ПКМ-клик (фокус)
+    /// от перетаскивания камеры правой кнопкой мыши.
+    rmb_down_pos: Option<(f32, f32)>,
     camera: Camera,
     /// Флаг однократной автоцентровки камеры на своём Ядре при первом спавне.
     camera_centered: bool,
@@ -118,8 +129,14 @@ impl ClientApp {
                 energy_cap: cfg.core.energy_cap,
                 income_per_sec: cfg.core.income_per_sec,
                 is_overcap: false,
+                score: 0,
+                focus_target: None,
             },
             layouts: Vec::new(),
+            last_projectiles: Vec::new(),
+            last_snap_ms: 0.0,
+            is_game_over: false,
+            game_over_score: 0,
             predictor: Predictor::new(),
             snapshots: SnapshotBuffer::new(cfg.net.max_snapshot_history),
             outgoing: VecDeque::new(),
@@ -129,6 +146,7 @@ impl ClientApp {
             cursor_x: 0.0,
             cursor_y: 0.0,
             has_cursor: false,
+            rmb_down_pos: None,
             camera: Camera::new(&cam_cfg),
             camera_centered: false,
             bufs: RenderBuffers::new(cam_cfg.default_zoom),
@@ -137,16 +155,7 @@ impl ClientApp {
 
     /// Вызывается из `net.ts` при открытии WebSocket: сбрасывает прошлое состояние и шлёт `Join`.
     pub fn on_ws_open(&mut self) {
-        self.self_player_id = None;
-        self.camera_centered = false;
-        self.layouts.clear();
-        self.predictor.clear();
-        self.snapshots.clear();
-
-        self.push_msg(&ClientMsg::Join {
-            protocol_version: PROTOCOL_VERSION,
-            nickname: String::new(),
-        });
+        self.send_join();
     }
 
     /// Принимает сырой бинарный пакет от сервера, декодирует `postcard` и обновляет состояние.
@@ -164,6 +173,9 @@ impl ClientApp {
                 tick_rate_hz,
             } => {
                 self.self_player_id = Some(player_id);
+                self.is_game_over = false;
+                self.camera_centered = false;
+                self.predictor.clear();
                 self.tick_ms = 1000.0 / f64::from(tick_rate_hz.max(1));
             }
             ServerMsg::BaseLayout {
@@ -182,6 +194,7 @@ impl ClientApp {
                         hp: item.hp,
                         max_hp: item.max_hp,
                         repairing: item.repairing,
+                        cooldown_left: 0.0,
                     })
                     .collect();
 
@@ -200,11 +213,14 @@ impl ClientApp {
                 self_state,
                 bases,
                 hp_updates,
+                projectiles,
             } => {
                 // 1. Сверяем локальный предикт: выкидываем команды, уже обработанные сервером.
                 self.predictor.ack(last_ack_seq);
-                // 2. Сохраняем свежую серверную Энергию/лимит/доход.
+                // 2. Сохраняем свежую серверную Энергию/лимит/доход/очки/фокус.
                 self.self_state = self_state;
+                self.last_projectiles = projectiles;
+                self.last_snap_ms = self.now_ms;
 
                 // 3. Применяем точечные обновления HP только для повреждённых/чинящихся зданий.
                 for upd in hp_updates {
@@ -237,6 +253,17 @@ impl ClientApp {
                 self.snapshots
                     .push(self.now_ms, bases, self.tick_ms, &self.cfg.net);
             }
+            ServerMsg::GameOver {
+                killer_id: _,
+                final_score,
+            } => {
+                self.is_game_over = true;
+                self.game_over_score = final_score;
+                self.self_player_id = None;
+                self.self_state.focus_target = None;
+                self.predictor.clear();
+                self.last_projectiles.clear();
+            }
             ServerMsg::Pong { client_ms } => {
                 // `wrapping_sub` безопасно переживает переполнение `u32` (каждые ~49 дней).
                 let current_ms = self.now_ms.max(0.0) as u32;
@@ -267,7 +294,11 @@ impl ClientApp {
 
         match button {
             0 => self.handle_primary_click(x, y),
-            1 | 2 => self.camera.begin_pan(x, y),
+            1 => self.camera.begin_pan(x, y),
+            2 => {
+                self.rmb_down_pos = Some((x, y));
+                self.camera.begin_pan(x, y);
+            }
             _ => {}
         }
     }
@@ -284,9 +315,20 @@ impl ClientApp {
     }
 
     /// Отпускание кнопки мыши: завершает панорамирование.
+    /// Если ПКМ была отпущена почти в той же точке (`< 6 px`), трактуем это как клик
+    /// и ставим/сбрасываем ручной фокус турелей (`SetBaseFocus`).
     pub fn on_pointer_up(&mut self, button: u8) {
-        if button == 1 || button == 2 {
+        if button == 1 {
             self.camera.end_pan();
+        } else if button == 2 {
+            self.camera.end_pan();
+            if let Some((dx0, dy0)) = self.rmb_down_pos.take() {
+                let dx = self.cursor_x - dx0;
+                let dy = self.cursor_y - dy0;
+                if dx * dx + dy * dy <= 36.0 {
+                    self.handle_right_click(self.cursor_x, self.cursor_y);
+                }
+            }
         }
     }
 
@@ -296,16 +338,17 @@ impl ClientApp {
             .zoom_at(delta_y, cursor_x, cursor_y, &self.cam_cfg);
     }
 
-    /// Горячие клавиши (`1..4`, `U/R/X` — инструменты, `Space/C` — центровка камеры).
+    /// Горячие клавиши (`1..5`, `U/R/X` — инструменты, `Space/C` — центровка камеры).
     pub fn on_key(&mut self, code: &str, down: bool) {
         if !down {
             return;
         }
         match code {
             "Digit1" => self.tool = ToolMode::BuildGenerator,
-            "Digit2" | "KeyU" => self.tool = ToolMode::Upgrade,
-            "Digit3" | "KeyR" => self.tool = ToolMode::Repair,
-            "Digit4" | "KeyX" => self.tool = ToolMode::Sell,
+            "Digit2" => self.tool = ToolMode::BuildTurret,
+            "Digit3" | "KeyU" => self.tool = ToolMode::Upgrade,
+            "Digit4" | "KeyR" => self.tool = ToolMode::Repair,
+            "Digit5" | "KeyX" => self.tool = ToolMode::Sell,
             "Space" | "KeyC" => {
                 if let Some((x, y)) = self.own_base_pos() {
                     self.camera.x = x;
@@ -316,12 +359,18 @@ impl ClientApp {
         }
     }
 
-    /// Действия из DOM-HUD (`action_code == 1` переключает инструмент на `arg`).
+    /// Действия из DOM-HUD:
+    /// - `action_code == 1`: переключить инструмент на `arg`.
+    /// - `action_code == 2`: респавн после `GameOver` (отправляет новый `ClientMsg::Join`).
     pub fn on_hud_action(&mut self, action_code: u8, arg: u32) {
-        if action_code == 1
-            && let Some(mode) = ToolMode::from_u8(arg as u8)
-        {
-            self.tool = mode;
+        match action_code {
+            1 => {
+                if let Some(mode) = ToolMode::from_u8(arg as u8) {
+                    self.tool = mode;
+                }
+            }
+            2 if self.is_game_over => self.send_join(),
+            _ => {}
         }
     }
 
@@ -360,6 +409,7 @@ impl ClientApp {
         self.bufs.rebuild_scene(
             &bases,
             self.self_player_id,
+            self.self_state.focus_target,
             &own_predicted,
             |pid| {
                 layouts
@@ -369,6 +419,9 @@ impl ClientApp {
             },
             &self.cfg,
         );
+        let dt_extrap_sec = ((self.now_ms - self.last_snap_ms).max(0.0) / 1000.0) as f32;
+        self.bufs
+            .rebuild_projectiles(&self.last_projectiles, dt_extrap_sec, self.self_player_id);
         self.rebuild_preview(&bases, &own_predicted);
     }
 
@@ -402,6 +455,27 @@ impl ClientApp {
         self.bufs.shields.len()
     }
 
+    pub fn projectiles_ptr(&self) -> *const f32 {
+        self.bufs.projectiles.as_ptr()
+    }
+    pub fn projectiles_len(&self) -> usize {
+        self.bufs.projectiles.len()
+    }
+
+    pub fn hp_bars_ptr(&self) -> *const f32 {
+        self.bufs.hp_bars.as_ptr()
+    }
+    pub fn hp_bars_len(&self) -> usize {
+        self.bufs.hp_bars.len()
+    }
+
+    pub fn focus_marker_ptr(&self) -> *const f32 {
+        self.bufs.focus_marker.as_ptr()
+    }
+    pub fn focus_marker_len(&self) -> usize {
+        self.bufs.focus_marker.len()
+    }
+
     // --- Геттеры для DOM-HUD и статичной геометрии арены ---
 
     pub fn rtt_ms(&self) -> f32 {
@@ -418,6 +492,19 @@ impl ClientApp {
     }
     pub fn is_overcap(&self) -> bool {
         self.energy() > self.self_state.energy_cap + 1e-3
+    }
+    pub fn score(&self) -> u32 {
+        self.self_state.score
+    }
+    pub fn shield_sec(&self) -> f32 {
+        self.self_player_id
+            .map_or(0.0, |pid| self.snapshots.latest_base_shield(pid))
+    }
+    pub fn is_game_over(&self) -> bool {
+        self.is_game_over
+    }
+    pub fn game_over_score(&self) -> u32 {
+        self.game_over_score
     }
     pub fn active_tool(&self) -> u8 {
         self.tool as u8
@@ -447,6 +534,24 @@ impl Default for ClientApp {
 }
 
 impl ClientApp {
+    /// Сбрасывает локальное состояние матча и отправляет `ClientMsg::Join`
+    /// (используется и при первом подключении WebSocket, и при респавне после `GameOver`).
+    fn send_join(&mut self) {
+        self.self_player_id = None;
+        self.is_game_over = false;
+        self.camera_centered = false;
+        self.layouts.clear();
+        self.last_projectiles.clear();
+        self.predictor.clear();
+        self.snapshots.clear();
+        self.self_state.focus_target = None;
+
+        self.push_msg(&ClientMsg::Join {
+            protocol_version: PROTOCOL_VERSION,
+            nickname: String::new(),
+        });
+    }
+
     fn push_msg(&mut self, msg: &ClientMsg) {
         if let Ok(bytes) = encode_client_msg(msg) {
             self.outgoing.push_back(bytes);
@@ -489,6 +594,9 @@ impl ClientApp {
         base_y: f32,
         buildings: &[Building],
     ) -> Option<SlotAddr> {
+        if self.tool == ToolMode::BuildTurret {
+            return world_to_slot(wx, wy, base_x, base_y, self.cfg.hex_size, true);
+        }
         let rhomb_addr = world_to_slot(wx, wy, base_x, base_y, self.cfg.hex_size, false)?;
         if self.tool == ToolMode::BuildGenerator {
             return Some(rhomb_addr);
@@ -501,6 +609,41 @@ impl ClientApp {
             return Some(full_addr);
         }
         None
+    }
+
+    /// Обработка короткого ПКМ-клика: ищет вражеское здание под курсором и отправляет
+    /// `ClientMsg::SetBaseFocus` (или сбрасывает фокус, если клик пришёлся в пустоту).
+    fn handle_right_click(&mut self, sx: f32, sy: f32) {
+        let Some(self_id) = self.self_player_id else {
+            return;
+        };
+        let (wx, wy) = self.camera.screen_to_world(sx, sy);
+
+        let mut hit_target: Option<(PlayerId, SlotAddr)> = None;
+        for enemy in self.snapshots.latest_bases() {
+            if enemy.player_id == self_id {
+                continue;
+            }
+            let Some(layout) = self.layouts.iter().find(|l| l.player_id == enemy.player_id) else {
+                continue;
+            };
+            let Some(rhomb_addr) =
+                world_to_slot(wx, wy, enemy.x, enemy.y, self.cfg.hex_size, false)
+            else {
+                continue;
+            };
+            if layout.buildings.iter().any(|b| b.addr == rhomb_addr) {
+                hit_target = Some((enemy.player_id, rhomb_addr));
+                break;
+            }
+            let full_addr = SlotAddr::new(rhomb_addr.coord, Slot::Full);
+            if layout.buildings.iter().any(|b| b.addr == full_addr) {
+                hit_target = Some((enemy.player_id, full_addr));
+                break;
+            }
+        }
+
+        self.push_msg(&ClientMsg::SetBaseFocus { target: hit_target });
     }
 
     /// Обработка ЛКМ: локальная валидация через `stratio-core`, оптимистичный предикт и отправка в сеть.
@@ -519,15 +662,19 @@ impl ClientApp {
         };
 
         match self.tool {
-            ToolMode::BuildGenerator => {
-                let kind = BuildingKind::Generator;
+            ToolMode::BuildGenerator | ToolMode::BuildTurret => {
+                let kind = if self.tool == ToolMode::BuildTurret {
+                    BuildingKind::Turret
+                } else {
+                    BuildingKind::Generator
+                };
                 if grid::check_placement(&buildings, kind, addr, &self.cfg).is_err() {
                     return;
                 }
                 let Some(cost) = economy::build_cost(kind, &self.cfg) else {
                     return;
                 };
-                let Some(lvl1_hp) = self.cfg.generator_level(1).map(|lvl| lvl.hp) else {
+                let Some(lvl1_hp) = economy::building_max_hp(kind, 1, &self.cfg) else {
                     return;
                 };
                 if energy < cost {
@@ -552,7 +699,7 @@ impl ClientApp {
                     return;
                 };
                 let next_level = b.level.saturating_add(1);
-                let Some(next_max_hp) = self.cfg.generator_level(next_level).map(|lvl| lvl.hp)
+                let Some(next_max_hp) = economy::building_max_hp(b.kind, next_level, &self.cfg)
                 else {
                     return;
                 };
@@ -627,8 +774,12 @@ impl ClientApp {
         }
 
         let (kind, is_valid) = match self.tool {
-            ToolMode::BuildGenerator => {
-                let kind = BuildingKind::Generator;
+            ToolMode::BuildGenerator | ToolMode::BuildTurret => {
+                let kind = if self.tool == ToolMode::BuildTurret {
+                    BuildingKind::Turret
+                } else {
+                    BuildingKind::Generator
+                };
                 let geo_ok = grid::check_placement(&buildings, kind, addr, &self.cfg).is_ok();
                 let cost_ok = economy::build_cost(kind, &self.cfg).is_some_and(|c| energy >= c);
                 (kind, geo_ok && cost_ok)
