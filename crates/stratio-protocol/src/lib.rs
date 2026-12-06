@@ -1,6 +1,6 @@
 pub mod config;
 
-pub use config::BalanceConfig;
+pub use config::{BalanceConfig, NetConfig};
 use serde::{Deserialize, Serialize};
 
 pub const PROTOCOL_VERSION: u32 = 1;
