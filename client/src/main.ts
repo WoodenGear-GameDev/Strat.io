@@ -1,7 +1,8 @@
 // Тонкая точка входа клиента: связывает WebAssembly-ядро (`ClientApp`),
-// транспорт (`GameNet`), рендер (`ArenaRenderer`) и 2 строки DOM-HUD.
+// транспорт (`GameNet`), рендер (`ArenaRenderer`) и DOM-HUD.
 
 import { Application } from "pixi.js";
+import { createMockHudDriver, mountHud } from "./hud/index.js";
 import { GameNet } from "./net";
 import { ArenaRenderer } from "./render/renderer";
 import initWasm, { ClientApp } from "./wasm/stratio_wasm.js";
@@ -10,18 +11,14 @@ import initWasm, { ClientApp } from "./wasm/stratio_wasm.js";
 const HUD_UPDATE_INTERVAL_MS = 250;
 
 async function bootstrap(): Promise<void> {
-  // 1. Загружаем WASM-модуль и сохраняем ссылку на `wasm.memory` для чтения буферов.
-  const wasm = await initWasm();
-  const clientApp = new ClientApp();
+  const isMock = new URLSearchParams(window.location.search).get("mock") === "1";
 
   const root = document.getElementById("app");
-  const fpsEl = document.getElementById("hud-fps");
-  const rttEl = document.getElementById("hud-rtt");
-  if (!root || !fpsEl || !rttEl) {
-    throw new Error("Missing required DOM elements (#app, #hud-fps, #hud-rtt)");
+  if (!root) {
+    throw new Error("Missing #app container");
   }
 
-  // 2. Инициализируем PixiJS v8 асинхронно.
+  // 1. Инициализируем PixiJS v8 асинхронно.
   const pixiApp = new Application();
   await pixiApp.init({
     resizeTo: window,
@@ -29,6 +26,31 @@ async function bootstrap(): Promise<void> {
     antialias: true,
   });
   root.appendChild(pixiApp.canvas);
+
+  // Автономный режим ?mock=1 для разработки HUD без WASM и WebSocket-сервера.
+  if (isMock) {
+    let mockDriver: ReturnType<typeof createMockHudDriver> | null = null;
+    const hud = mountHud(root, {
+      isMock: true,
+      onHudAction: (actionCode, arg) => {
+        mockDriver?.onHudAction(actionCode, arg);
+      },
+    });
+    mockDriver = createMockHudDriver(root, (state) => {
+      hud.update(state);
+    });
+    return;
+  }
+
+  const fpsEl = document.getElementById("hud-fps");
+  const rttEl = document.getElementById("hud-rtt");
+  if (!fpsEl || !rttEl) {
+    throw new Error("Missing required DOM elements (#hud-fps, #hud-rtt)");
+  }
+
+  // 2. Загружаем WASM-модуль и сохраняем ссылку на `wasm.memory` для чтения буферов.
+  const wasm = await initWasm();
+  const clientApp = new ClientApp();
 
   // 3. Создаём рендер арены с радиусами из Rust (`BalanceConfig`), без хардкода в TS.
   const renderer = new ArenaRenderer(
