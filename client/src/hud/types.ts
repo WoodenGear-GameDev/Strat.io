@@ -42,6 +42,12 @@ export interface GameOverState {
   dronesKilled: number;
 }
 
+export interface MatchLeaderboardEntry {
+  name: string;
+  score: number;
+  isSelf?: boolean;
+}
+
 export interface HudState {
   energy: number;
   energyCap: number;
@@ -56,6 +62,7 @@ export interface HudState {
   squadCap: number;
   selected: SelectedBuildingState | null;
   gameOver: GameOverState | null;
+  matchLeaderboard?: readonly MatchLeaderboardEntry[];
 }
 
 export type OnHudAction = (actionCode: HudActionCode, arg: number) => void;

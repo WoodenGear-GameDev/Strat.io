@@ -78,12 +78,20 @@ function createInitialState(): HudState {
     squadCap: 10,
     selected: initialSelected ? { ...initialSelected } : null,
     gameOver: null,
+    matchLeaderboard: [
+      { name: "AstraCore", score: 4820 },
+      { name: "Vanguard_04", score: 3190 },
+      { name: "NovaPulse", score: 1840 },
+      { name: "Вы (Mock)", score: 420, isSelf: true },
+      { name: "Kestrel", score: 290 },
+    ],
   };
 }
 
 export function createMockHudDriver(
   root: HTMLElement,
   onRender: (state: HudState) => void,
+  onReturnToLobby?: () => void,
 ): MockHudDriver {
   let state: HudState = createInitialState();
   let buildingCycleIdx = 2;
@@ -152,7 +160,7 @@ export function createMockHudDriver(
   // Small dev-only toolbar for ?mock=1 state previews
   const mockBar = document.createElement("div");
   mockBar.style.cssText =
-    "position:fixed;top:64px;right:14px;z-index:20;display:flex;gap:6px;pointer-events:auto;";
+    "position:fixed;top:14px;right:250px;z-index:20;display:flex;gap:6px;pointer-events:auto;flex-wrap:wrap;justify-content:flex-end;";
 
   const addMockBtn = (label: string, onClick: () => void): void => {
     const btn = document.createElement("button");
@@ -190,6 +198,10 @@ export function createMockHudDriver(
         : null;
     emit();
   });
+
+  if (onReturnToLobby) {
+    addMockBtn("Lobby", onReturnToLobby);
+  }
 
   root.append(mockBar);
 

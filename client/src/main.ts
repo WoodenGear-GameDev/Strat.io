@@ -2,7 +2,12 @@
 // транспорт (`GameNet`), рендер (`ArenaRenderer`) и DOM-HUD.
 
 import { Application } from "pixi.js";
-import { createMockHudDriver, mountHud } from "./hud/index.js";
+import {
+  createMockHudDriver,
+  mountHud,
+  mountMetaUi,
+  setApiMockMode,
+} from "./hud/index.js";
 import { GameNet } from "./net";
 import { ArenaRenderer } from "./render/renderer";
 import initWasm, { ClientApp } from "./wasm/stratio_wasm.js";
@@ -18,26 +23,56 @@ async function bootstrap(): Promise<void> {
     throw new Error("Missing #app container");
   }
 
-  // 1. Инициализируем PixiJS v8 асинхронно.
+  // 1. Инициализируем PixiJS v8 асинхронно (нейтральный угольный фон --md-surface).
   const pixiApp = new Application();
   await pixiApp.init({
     resizeTo: window,
-    background: 0x0b0f17,
+    background: 0x121316,
     antialias: true,
   });
   root.appendChild(pixiApp.canvas);
 
-  // Автономный режим ?mock=1 для разработки HUD без WASM и WebSocket-сервера.
+  // Автономный режим ?mock=1 для разработки лобби и HUD без WASM и WebSocket-сервера.
   if (isMock) {
+    // Скрываем legacy-плашку #hud из index.html, чтобы она не отображалась в лобби
+    // и не перекрывала верхний левый блок боевого HUD.
+    document.getElementById("hud")?.classList.add("hud-hidden");
+    setApiMockMode(true);
+
+    let hud: ReturnType<typeof mountHud> | null = null;
     let mockDriver: ReturnType<typeof createMockHudDriver> | null = null;
-    const hud = mountHud(root, {
+
+    const returnToLobby = (): void => {
+      mockDriver?.dispose();
+      mockDriver = null;
+      hud?.dispose();
+      hud = null;
+      metaUi.showLobby();
+    };
+
+    const enterBattle = (): void => {
+      metaUi.hideLobby();
+      hud = mountHud(root, {
+        isMock: true,
+        onReturnToLobby: returnToLobby,
+        onHudAction: (actionCode, arg) => {
+          mockDriver?.onHudAction(actionCode, arg);
+        },
+      });
+      mockDriver = createMockHudDriver(
+        root,
+        (state) => {
+          hud?.update(state);
+        },
+        returnToLobby,
+      );
+    };
+
+    const metaUi = mountMetaUi(root, {
       isMock: true,
-      onHudAction: (actionCode, arg) => {
-        mockDriver?.onHudAction(actionCode, arg);
+      onEnterBattle: () => {
+        enterBattle();
       },
-    });
-    mockDriver = createMockHudDriver(root, (state) => {
-      hud.update(state);
     });
     return;
   }
