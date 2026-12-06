@@ -167,63 +167,68 @@ impl World {
         }
     }
 
-    /// Context-aware barrack unit selector (returns at most 1 command per cycle to respect human APM).
+    /// Adaptive barrack unit selector: dynamically shifts [Raider, Archer, Titan] shares
+    /// based on profile base weights and visible enemy intel (turrets, mobile engines, generators).
     pub(super) fn pick_barrack_unit_config_cmd(
         view: &BotView,
         profile: &BotProfile,
     ) -> Option<ClientMessage> {
-        let mut barrack_idx = 0_usize;
+        let mut w = profile.base_unit_weights;
+        // Adapt composition to visible enemy intel
+        if view.visible_enemy_turrets_count >= 4 {
+            w[0] *= 0.75; // Raiders struggle vs fortified turrets (-55%)
+            w[1] *= 1.15;
+            w[2] *= 1.35; // Titans break turret lines
+        }
+        if view.visible_enemy_engines_count >= 1 {
+            w[0] *= 1.20;
+            w[1] *= 1.25;
+            w[2] *= 0.55; // Slow Titans get kited by mobile bases
+        }
+        if view.visible_enemy_turrets_count <= 1 && !view.visible_enemy_buildings.is_empty() {
+            w[0] *= 1.30; // Raiders shred exposed generators (+70%)
+        }
+        // On HQ Lv1, prioritize Archers once a Lv2 barrack is unlocked (outranges Lv1/Lv2 turrets & Beacons)
+        if view.hq_lvl <= 1 {
+            w[1] *= 1.65;
+        }
+
+        let mut assigned = [0_usize; 3];
+        let mut total_assigned = 0_usize;
+        let mut mismatch: Option<(u32, u8)> = None;
+
         for b in &view.own_buildings {
             if b.kind != 3 {
                 continue;
             }
-            let slot = barrack_idx % 4;
-            barrack_idx += 1;
-            let desired_utype = if profile.scout_barrack_only {
-                // TurretDropper: upgrade 1st barrack to Lv2 on HQ Lv1 and train Archers (265 px) for R1 Beacons & orbs
-                if b.level >= 2 { 1_u8 } else { 0_u8 }
-            } else if profile.prefer_node_snipe {
-                // NodeSniper: Archers on Lv1 to exit Ring 1 cleanly; Raider-heavy surgical strikes on Lv2-3
-                if view.hq_lvl <= 1 {
-                    if b.level >= 2 { 1_u8 } else { 0_u8 }
-                } else {
-                    match b.level {
-                        3.. => [0_u8, 0, 1, 0][slot],
-                        2 => [0_u8, 1, 0, 0][slot],
-                        _ => 0,
-                    }
-                }
-            } else if profile.turret_share == 0.0 {
-                // SwarmSiege: Archers vs Lv1-Lv2 turrets/Hives/Beacons, Titans + Archers in Lv3 endgame
-                match b.level {
-                    3.. => [2_u8, 1, 2, 1][slot],
-                    2 => [1_u8, 1, 1, 0][slot],
-                    _ => 0,
-                }
-            } else if profile.id == BotProfileId::TempoHybrid {
-                // TempoHybrid: Archer-heavy (265 px) in midgame & siege to outrange Lv1-Lv2 turrets (230/255 px)
-                match b.level {
-                    3.. => [1_u8, 2, 1, 1][slot],
-                    2 => [1_u8, 1, 1, 0][slot],
-                    _ => 0,
-                }
-            } else {
-                // BorderBully / Opportunist / GreedyTurtle: 1st Lv2 barrack always Archers
-                match b.level {
-                    3.. => [1_u8, 2, 0, 1][slot],
-                    2 => [1_u8, 1, 0, 1][slot],
-                    _ => 0,
-                }
+            let max_type: usize = match b.level {
+                3.. => 2,
+                2 => 1,
+                _ => 0,
             };
+            let w_sum: f32 = (0..=max_type).map(|t| w[t]).sum::<f32>().max(0.01);
+            let denom = (total_assigned + 1) as f32;
+            let mut best_t = 0_usize;
+            let mut best_deficit = f32::NEG_INFINITY;
+            for t in 0..=max_type {
+                let target_share = w[t] / w_sum;
+                let cur_share = (assigned[t] as f32) / denom;
+                let deficit = target_share - cur_share;
+                if deficit > best_deficit {
+                    best_deficit = deficit;
+                    best_t = t;
+                }
+            }
+            assigned[best_t] += 1;
+            total_assigned += 1;
+
+            let desired_utype = best_t as u8;
             let cur_utype = (b.meta >> 2) & 0x07;
-            if cur_utype != desired_utype {
+            if cur_utype != desired_utype && mismatch.is_none() {
                 let paused_bit = b.meta & 0x01;
-                return Some(ClientMessage::ConfigureBuilding {
-                    building_id: b.id,
-                    meta: paused_bit | (desired_utype << 2),
-                });
+                mismatch = Some((b.id, paused_bit | (desired_utype << 2)));
             }
         }
-        None
+        mismatch.map(|(building_id, meta)| ClientMessage::ConfigureBuilding { building_id, meta })
     }
 }

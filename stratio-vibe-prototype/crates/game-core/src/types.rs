@@ -79,6 +79,10 @@ pub struct SquadMissionState {
     pub pending_tp_enemy_pos: (f32, f32),
     pub pending_tp_fire_tick: u64,
     pub next_offensive_tp_tick: u64,
+    pub next_escape_tp_tick: u64,
+    pub next_barrack_adapt_tick: u64,
+    pub focus_is_base: bool,
+    pub focus_streak: u8,
 }
 
 impl Default for SquadMissionState {
@@ -105,6 +109,10 @@ impl Default for SquadMissionState {
             pending_tp_enemy_pos: (0.0, 0.0),
             pending_tp_fire_tick: 0,
             next_offensive_tp_tick: 0,
+            next_escape_tp_tick: 0,
+            next_barrack_adapt_tick: 0,
+            focus_is_base: true,
+            focus_streak: 0,
         }
     }
 }

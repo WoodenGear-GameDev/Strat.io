@@ -3,7 +3,6 @@ use std::f32::consts::TAU;
 
 use rand::Rng;
 
-use crate::metrics::BotProfileId;
 use crate::protocol::ClientMessage;
 use crate::types::{BotKnownTarget, EntityId, PlayerId, SquadMission, SquadMissionState};
 
@@ -48,47 +47,83 @@ impl World {
         self.update_mission_sensors(view, mission);
         let budget = EnergyBudget::compute(view, profile, &self.config.world);
 
-        // Slot 1: BaseController (up to 2 prioritized actions)
-        let base_actions = self.plan_base_controller(pid, profile, view, &budget, memory, mission);
-        // Slot 2: SquadMissionController (up to 2 prioritized actions: primary order + reinforce toggle)
-        let squad_actions = self.plan_squad_mission_controller(profile, view, memory, mission, scout_ang);
+        // Human-like situational camera focus + lazy second-contour planning:
+        // - Executes at most 1 command per cycle and only plans the second contour if the first is idle
+        //   (prevents dropped squad orders from mutating anti-spam state).
+        // - Urgent EscapeTP ready to fire -> base focus immediately.
+        // - Base taking serious damage with squad still out -> squad focus first (instant DefendHome),
+        //   then immediately switch focus to base (repair, turrets, retreat).
+        // - Otherwise keep focus on current contour for up to 3 consecutive actions until idle.
+        let urgent_base =
+            mission.pending_tp_kind == 2 && view.tick >= mission.pending_tp_fire_tick;
+        let ch = profile.ch;
+        let dps_thr = (4.0 - 2.0 * ch.preservation + 1.0 * ch.aggression).clamp(2.0, 5.0);
+        let threat_mult = (0.85 - 0.35 * ch.preservation + 0.25 * ch.aggression).clamp(0.45, 1.05);
+        let urgent_recall = !urgent_base
+            && !view.live_squads.is_empty()
+            && (mission.recent_dps_pct_per_sec >= dps_thr
+                || (view.enemy_non_hive_threat_power >= 2.0
+                    && view.enemy_non_hive_threat_power > view.own_turret_power * threat_mult));
 
-        let mut cmds_left: u8 = 2;
-        let mut base_idx = 0_usize;
-        let mut squad_idx = 0_usize;
+        let try_base_first = if urgent_base {
+            true
+        } else if urgent_recall {
+            false
+        } else {
+            mission.focus_is_base
+        };
 
-        // Round 1: 1 command for BaseController (Slot 1)
-        while base_idx < base_actions.len() && cmds_left > 1 {
-            if self.exec_bot_action(pid, view, &base_actions[base_idx]) {
-                cmds_left -= 1;
-                base_idx += 1;
-                break;
+        if try_base_first {
+            let base_actions =
+                self.plan_base_controller(pid, profile, view, &budget, memory, mission);
+            for act in &base_actions {
+                if self.exec_bot_action(pid, view, act) {
+                    mission.focus_streak = mission.focus_streak.saturating_add(1);
+                    if mission.focus_streak >= 3 {
+                        mission.focus_is_base = false;
+                        mission.focus_streak = 0;
+                    }
+                    return;
+                }
             }
-            base_idx += 1;
-        }
-
-        // Round 2: 1 command for SquadMissionController (Slot 2)
-        while squad_idx < squad_actions.len() && cmds_left > 0 {
-            if self.exec_bot_action(pid, view, &squad_actions[squad_idx]) {
-                cmds_left -= 1;
-                squad_idx += 1;
-                break;
+            mission.focus_is_base = false;
+            mission.focus_streak = 0;
+            let squad_actions =
+                self.plan_squad_mission_controller(profile, view, memory, mission, scout_ang);
+            for act in &squad_actions {
+                if self.exec_bot_action(pid, view, act) {
+                    mission.focus_streak = 1;
+                    return;
+                }
             }
-            squad_idx += 1;
-        }
-
-        // Round 3: leftover slot goes to whichever contour still has pending work (still <= 2 total)
-        while base_idx < base_actions.len() && cmds_left > 0 {
-            if self.exec_bot_action(pid, view, &base_actions[base_idx]) {
-                cmds_left -= 1;
+        } else {
+            let squad_actions =
+                self.plan_squad_mission_controller(profile, view, memory, mission, scout_ang);
+            for act in &squad_actions {
+                if self.exec_bot_action(pid, view, act) {
+                    if urgent_recall {
+                        mission.focus_is_base = true;
+                        mission.focus_streak = 0;
+                    } else {
+                        mission.focus_streak = mission.focus_streak.saturating_add(1);
+                        if mission.focus_streak >= 3 {
+                            mission.focus_is_base = true;
+                            mission.focus_streak = 0;
+                        }
+                    }
+                    return;
+                }
             }
-            base_idx += 1;
-        }
-        while squad_idx < squad_actions.len() && cmds_left > 0 {
-            if self.exec_bot_action(pid, view, &squad_actions[squad_idx]) {
-                cmds_left -= 1;
+            mission.focus_is_base = true;
+            mission.focus_streak = 0;
+            let base_actions =
+                self.plan_base_controller(pid, profile, view, &budget, memory, mission);
+            for act in &base_actions {
+                if self.exec_bot_action(pid, view, act) {
+                    mission.focus_streak = 1;
+                    return;
+                }
             }
-            squad_idx += 1;
         }
     }
 
@@ -174,32 +209,46 @@ impl World {
             mission.pending_tp_kind = 0;
         }
 
-        // 1. Emergency DefensiveEscapeTP with short 0.4-0.6s reflex reaction delay
+        // 1. Emergency DefensiveEscapeTP with human-like aiming delay (1.6-2.6s), scatter, and 18-25s cooldown
         if !view.pending_teleport {
             if mission.pending_tp_kind == 2 {
                 if view.tick >= mission.pending_tp_fire_tick {
                     let (tx, ty) = mission.pending_tp_pos;
                     mission.pending_tp_kind = 0;
                     if self.is_escape_tp_spot_valid(pid, view, tx, ty) {
+                        mission.next_escape_tp_tick = view.tick + self.rng.gen_range(360..=500);
                         actions.push(BotAction::EscapeTp(tx, ty));
                     }
                 }
                 return actions;
             }
-            if let Some((tx, ty)) = self.eval_escape_tp(pid, view, profile, budget, memory, mission) {
-                mission.pending_tp_kind = 2;
-                mission.pending_tp_target_id = 0;
-                mission.pending_tp_pos = (tx, ty);
-                mission.pending_tp_fire_tick = view.tick + self.rng.gen_range(8..=12);
-                return actions; // Reserve energy during reflex preparation
+            if view.tick >= mission.next_escape_tp_tick {
+                if let Some((tx, ty)) = self.eval_escape_tp(pid, view, profile, budget, memory, mission) {
+                    let hq_ratio = (view.hq_hp as f32) / (view.hq_max_hp.max(1) as f32);
+                    let delay = if hq_ratio < 0.35 {
+                        self.rng.gen_range(28..=40)
+                    } else {
+                        self.rng.gen_range(32..=52)
+                    };
+                    mission.pending_tp_kind = 2;
+                    mission.pending_tp_target_id = 0;
+                    mission.pending_tp_pos = (tx, ty);
+                    mission.pending_tp_fire_tick = view.tick + delay;
+                    return actions; // Reserve energy during human aiming preparation
+                }
             }
         }
 
-        // 2. Barrack pause/unpause or unit type config (fast unpause on Lv1, early Archers on Lv2 barrack)
+        // 2. Barrack pause/unpause, periodic adaptive unit-type config (every 5-8s), or turret mode config
         if let Some(pause_cmd) = budget.pick_barrack_pause_cmd(view, profile) {
             actions.push(BotAction::Cmd(pause_cmd));
-        } else if let Some(cfg_cmd) = Self::pick_barrack_unit_config_cmd(view, profile) {
-            actions.push(BotAction::Cmd(cfg_cmd));
+        } else if view.tick >= mission.next_barrack_adapt_tick {
+            mission.next_barrack_adapt_tick = view.tick + self.rng.gen_range(100..=160);
+            if let Some(cfg_cmd) = Self::pick_barrack_unit_config_cmd(view, profile) {
+                actions.push(BotAction::Cmd(cfg_cmd));
+            } else if let Some(t_cmd) = Self::pick_turret_mode_cmd(view, profile) {
+                actions.push(BotAction::Cmd(t_cmd));
+            }
         } else if let Some(t_cmd) = Self::pick_turret_mode_cmd(view, profile) {
             actions.push(BotAction::Cmd(t_cmd));
         }
@@ -233,10 +282,10 @@ impl World {
                 } else if let Some(&(_, ex, ey, _, is_hive, shield_sec)) =
                     view.visible_zones.iter().find(|&&(z, _, _, _, _, _)| z == tid)
                 {
-                    !is_hive && shield_sec <= 0.5 && (ex - old_ex).hypot(ey - old_ey) <= 180.0
+                    !is_hive && shield_sec <= 0.0 && (ex - old_ex).hypot(ey - old_ey) <= 180.0
                 } else if let Some(kt) = memory.get(&tid) {
                     !kt.is_hive
-                        && view.target_shield_sec(tid, memory) <= 0.5
+                        && view.target_shield_sec(tid, memory) <= 0.0
                         && (kt.x - old_ex).hypot(kt.y - old_ey) <= 180.0
                 } else {
                     false
@@ -251,22 +300,19 @@ impl World {
                     actions.push(BotAction::OffensiveTp(tx, ty));
                 }
             } else if mission.pending_tp_kind == 0 && view.tick >= mission.next_offensive_tp_tick {
-                let busy_with_orbs = matches!(mission.mission, SquadMission::VacuumOrbs)
-                    || view.tick < mission.orb_sweep_until_tick;
                 let squad_dist = view
                     .live_squads
                     .first()
                     .map(|&(_, _, sx, sy)| (sx - view.own_zone.x).hypot(sy - view.own_zone.y))
                     .unwrap_or(0.0);
-                let busy_with_distant_fight = !profile.scout_barrack_only
+                let busy_with_distant_fight = profile.turret_share < 0.80
                     && matches!(
                         mission.mission,
                         SquadMission::SiegeBase | SquadMission::RaidHive | SquadMission::ContestBeacon
                     )
                     && !view.live_squads.is_empty()
                     && squad_dist > 380.0;
-                if !busy_with_orbs
-                    && !busy_with_distant_fight
+                if !busy_with_distant_fight
                     && mission.recent_dps_pct_per_sec < 3.5
                     && hq_ratio >= 0.80
                 {
@@ -349,9 +395,9 @@ impl World {
                 }
             } else {
                 // Lv3
-                let (siege_target, plasma_target) = if profile.scout_barrack_only {
-                    // TurretDropper: ~65% Siege, ~35% Auto/Plasma
-                    let s = ((total * 65 + 50) / 100).max(1);
+                let (siege_target, plasma_target) = if profile.turret_share >= 0.80 {
+                    // Heavy turret cruisers: ~55% Siege, ~45% Auto/Plasma (better vs Raider swarms)
+                    let s = ((total * 55 + 50) / 100).max(1);
                     let rem = total.saturating_sub(s);
                     let p = if vis_archers > vis_raiders { (rem + 1) / 2 } else { rem / 2 };
                     (s, p)
@@ -399,8 +445,22 @@ impl World {
         profile: &BotProfile,
         budget: &EnergyBudget,
     ) -> Option<ClientMessage> {
-        // 1. Always upgrade HQ immediately when Essence & Energy allow (160 -> Lv2, 360 -> Lv3)
-        if view.hq_id != 0 && view.hq_lvl < 3 && view.own_buildings.len() >= 2 {
+        let ch = profile.ch;
+
+        // 1. HQ Upgrade gated by `tech_rush`: low tech_rush builds a combat core before jumping rings.
+        let min_buildings_for_hq = if view.hq_lvl <= 1 {
+            (6.0 - 4.0 * ch.tech_rush).round().clamp(2.0, 6.0) as usize
+        } else {
+            (10.0 - 6.0 * ch.tech_rush).round().clamp(4.0, 10.0) as usize
+        };
+        let next_hq_t_cost = if view.hq_lvl < 3 {
+            self.building_upgrade_cost(0, view.hq_lvl)
+                .map(|(_, t)| t)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        if view.hq_id != 0 && view.hq_lvl < 3 && view.own_buildings.len() >= min_buildings_for_hq {
             if let Some((e_cost, t_cost)) = self.building_upgrade_cost(0, view.hq_lvl) {
                 if view.energy >= e_cost && view.trophies >= t_cost {
                     return Some(ClientMessage::UpgradeBuilding {
@@ -409,6 +469,9 @@ impl World {
                 }
             }
         }
+        let saving_for_hq = next_hq_t_cost > 0.0
+            && ch.tech_rush >= 0.65
+            && view.trophies >= next_hq_t_cost * 0.55;
 
         let _ = self.ensure_base_grid(pid);
         let (free_hexes, free_rhombuses) = self
@@ -417,10 +480,7 @@ impl World {
             .map(|c| (c.free_hexes.len(), c.free_rhombuses.len()))
             .unwrap_or((0, 0));
 
-        // Spendable budget: hungry start on Lv1 uses full energy when OOC
-        let avail_e = if view.hq_lvl <= 1 && !view.in_combat {
-            view.energy
-        } else if view.own_buildings.len() < 7 && !view.in_combat {
+        let avail_e = if (view.hq_lvl <= 1 || view.own_buildings.len() < 7) && !view.in_combat {
             view.energy
         } else {
             budget.spendable
@@ -428,76 +488,33 @@ impl World {
 
         let lv1_gen_limit = self.config.pve.hive_greedy_lv1_gen_limit.max(3);
         let has_lv2_barrack = view.own_buildings.iter().any(|b| b.kind == 3 && b.level >= 2);
+        let has_lv3_barrack = view.own_buildings.iter().any(|b| b.kind == 3 && b.level >= 3);
+        let max_allowed = view.hq_lvl.saturating_add(1).min(3);
+        let has_unmaxed_engine = view
+            .own_buildings
+            .iter()
+            .any(|b| b.kind == 6 && b.level < max_allowed);
+        let under_upgraded_combat = view
+            .own_buildings
+            .iter()
+            .filter(|b| (b.kind == 2 || b.kind == 3) && b.level < max_allowed)
+            .count();
         let combat_total = view.turrets + view.barracks;
 
-        // Phase-aware generator cap:
-        // - Phase 1 (HQ Lv1): Tempo/army profiles strictly cap at <= 3 gens.
-        //   Defensive profiles (GreedyTurtle, TurretDropper) start at <= 3 gens and only add 4th+
-        //   AFTER sufficient turret defense is built (>= 3 turrets, or >= 2 turrets + Lv2 barrack for Turtle).
-        // - Phase 2/3 (HQ Lv2+): full profile target_gens_per_hq * hq_lvl.
-        let target_gens = if view.hq_lvl <= 1 {
-            if profile.allow_lv1_greedy_gens {
-                let defended_for_hive = view.turrets >= 3
-                    && (profile.id != BotProfileId::GreedyTurtle || has_lv2_barrack);
-                if defended_for_hive {
-                    // Cap at 4 gens on Lv1 so defensive profiles test holding Hive waves without stalling Lv2
-                    (lv1_gen_limit + 1).min(profile.target_gens_per_hq)
-                } else {
-                    lv1_gen_limit
-                }
-            } else {
-                lv1_gen_limit
-            }
-        } else {
-            usize::from(view.hq_lvl) * profile.target_gens_per_hq
-        };
+        // Real energy balance: passive income vs active turret + barrack spawn demand
+        let energy_demand = (view.turret_dps_drain * 0.55 + view.barrack_energy_drain).max(6.0);
+        let target_income = energy_demand * ch.eco_target_ratio();
 
-        // Phase-aware Engine policy:
-        // - Phase 1 (HQ Lv1): STRICT MORATORIUM — 0 Engines, save all Essence for HQ Lv2 (160).
-        // - Phase 2 (HQ Lv2): 1st Engine allowed for mobile profiles ONLY if trophies < 240.0 (else push HQ Lv3).
-        // - Phase 3 (HQ Lv3): full profile Engine target.
-        let target_engines = match view.hq_lvl {
-            0 | 1 => 0,
-            2 => {
-                if view.trophies < 240.0 {
-                    profile.target_engines_lv12.min(1)
-                } else {
-                    0
-                }
-            }
-            _ => match profile.id {
-                BotProfileId::TempoHybrid => {
-                    if view.nodes >= 1 { 2 } else { 1 }
-                }
-                _ => profile.target_engines_lv3,
-            },
-        };
-
-        let engine_t_cost = self.engine_trophy_cost(view.engines as i32);
-        let node_t_cost = self.node_trophy_cost(view.nodes as i32);
-        let next_hq_t_cost = if view.hq_lvl < 3 {
-            self.building_upgrade_cost(0, view.hq_lvl)
-                .map(|(_, t)| t)
-                .unwrap_or(0.0)
-        } else {
-            0.0
-        };
-
-        // Early Archer unlock (Barrack Lv2 on HQ Lv1): ALL profiles (including TurretDropper)
-        // prioritize upgrading their 1st barrack to Lv2 so they have 265 px Archers for Beacons & Hives.
+        // Early Archer unlock (Barrack Lv2 on HQ Lv1)
         if !has_lv2_barrack && view.barracks >= 1 && view.gens >= lv1_gen_limit.min(3) {
-            let ready_for_archer_upg = if profile.scout_barrack_only {
-                view.turrets >= 1
-            } else {
-                true
-            };
+            let ready_for_archer_upg = profile.turret_share < 0.80 || view.turrets >= 1;
             if ready_for_archer_upg {
                 if let Some(b) = view.own_buildings.iter().find(|b| b.kind == 3 && b.level == 1) {
                     if let Some((e_cost, t_cost)) = self.building_upgrade_cost(3, 1) {
                         if avail_e >= e_cost && view.trophies >= t_cost {
                             return Some(ClientMessage::UpgradeBuilding { building_id: b.id });
                         }
-                        // At HQ Lv1, save energy for Barrack Lv2 once we have 3 gens + 1-2 combat modules (unless under attack)
+                        // Save energy for Barrack Lv2 when safe (never stall defense in combat)
                         if view.hq_lvl == 1
                             && combat_total >= 1
                             && !view.in_combat
@@ -511,114 +528,114 @@ impl World {
             }
         }
 
-        let want_turret = profile.turret_share > 0.0
-            && (profile.barrack_share <= 0.0
-                || (combat_total == 0 && profile.turret_share >= 0.5)
-                || (view.turrets as f32) < (combat_total as f32 + 1.0) * profile.turret_share);
-        let want_barrack = profile.barrack_share > 0.0 && !want_turret;
+        let engine_t_cost = self.engine_trophy_cost(view.engines as i32);
+        let node_t_cost = self.node_trophy_cost(view.nodes as i32);
 
-        let hybrid_ring3_nodes =
-            profile.id == BotProfileId::TempoHybrid && view.nodes < profile.desired_nodes;
-        let dropper_needs_engines = profile.id == BotProfileId::TurretDropper
-            && view.hq_lvl >= 3
-            && (view.engines < target_engines
-                || view.own_buildings.iter().any(|b| b.kind == 6 && b.level < 3));
-        let reserve_hex_for_dropper_lv3_engine = profile.id == BotProfileId::TurretDropper
-            && view.hq_lvl >= 2
-            && view.engines < 2
-            && view.turrets >= 8
-            && free_hexes <= 1;
-        let reserve_last_hex_for_node = view.hq_lvl >= 3
-            && view.nodes < profile.desired_nodes
-            && !dropper_needs_engines
-            && (free_hexes == 1 || (hybrid_ring3_nodes && free_hexes <= 3))
-            && view.trophies >= node_t_cost * if hybrid_ring3_nodes { 0.50 } else { 0.60 };
-
-        let build_kind_cand: Option<(u8, f32)> = if view.gens < lv1_gen_limit.min(3) && free_rhombuses > 0 {
-            // Safe 3-generator opener for every profile
-            Some((1, 0.90))
-        } else if profile.scout_barrack_only && view.barracks == 0 && free_hexes > 0 {
-            // TurretDropper always builds 1 barrack early (to upgrade to Lv2 Archers)
-            Some((3, 0.88))
-        } else if combat_total == 0 && free_hexes > 0 {
-            Some((if profile.turret_share >= 0.5 { 2 } else { 3 }, 0.87))
-        } else if view.hq_lvl >= 2
-            && view.engines < target_engines
-            && free_hexes > 0
-            && (combat_total >= 2 || (profile.scout_barrack_only && combat_total >= 1))
-            && view.trophies >= engine_t_cost
-        {
-            Some((
-                6,
-                if profile.scout_barrack_only {
-                    0.91
-                } else if profile.id == BotProfileId::TempoHybrid {
-                    0.83
-                } else {
-                    0.80
-                },
-            ))
-        } else if view.hq_lvl >= 3
-            && free_hexes > 0
-            && view.nodes < profile.desired_nodes
-            && !dropper_needs_engines
-            && view.trophies >= node_t_cost
-            && (free_hexes <= 3
-                || (hybrid_ring3_nodes && (free_hexes <= 8 || view.own_buildings.len() >= 6))
-                || (view.nodes == 0 && view.own_buildings.len() >= 10))
-        {
-            Some((
-                5,
-                if hybrid_ring3_nodes {
-                    0.95
-                } else if free_hexes <= 2 {
-                    0.92
-                } else {
-                    0.88
-                },
-            ))
-        } else if reserve_last_hex_for_node || reserve_hex_for_dropper_lv3_engine {
-            None
-        } else if view.gens < target_gens && free_rhombuses > 0 && (free_hexes >= 2 || combat_total >= 2) {
-            Some((1, 0.76))
-        } else if free_hexes > 0 {
-            if want_turret {
-                Some((2, 0.79))
-            } else if want_barrack {
-                Some((3, 0.79))
-            } else {
-                None
+        // Utility-driven build candidates (zero hard caps on Nodes, Generators, or Engines!)
+        let mut best_build: Option<(f32, u8)> = None;
+        let mut consider_build = |bk: u8, score: f32, avail_e: f32, trophies: f32| {
+            let e_cost = self.building_build_cost(bk);
+            let t_cost = match bk {
+                5 => node_t_cost,
+                6 => engine_t_cost,
+                _ => 0.0,
+            };
+            if avail_e >= e_cost && trophies >= t_cost && best_build.is_none_or(|(bs, _)| score > bs)
+            {
+                best_build = Some((score, bk));
             }
-        } else if view.gens < target_gens && free_rhombuses > 0 {
-            Some((1, 0.62))
-        } else {
-            None
         };
 
-        let mut best_build: Option<(f32, u8)> = None;
-        if let Some((bk, score)) = build_kind_cand {
-            let e_cost = self.building_build_cost(bk);
-            let t_cost = if bk == 5 {
-                node_t_cost
-            } else if bk == 6 {
-                engine_t_cost
-            } else {
-                0.0
-            };
-            if avail_e >= e_cost && view.trophies >= t_cost {
-                best_build = Some((score, bk));
+        // 2a. Generator candidate (kind 1): Lv1 safe opener, then real energy balance scaled by `greed`
+        if free_rhombuses > 0 {
+            if view.hq_lvl <= 1 {
+                if view.gens < lv1_gen_limit.min(3) {
+                    consider_build(1, 0.92, avail_e, view.trophies);
+                } else if profile.allow_lv1_greedy_gens
+                    && view.gens == lv1_gen_limit
+                    && view.turrets >= 3
+                    && has_lv2_barrack
+                {
+                    consider_build(1, 0.72 + 0.15 * ch.greed, avail_e, view.trophies);
+                }
+            } else if view.energy_income < target_income {
+                let deficit = ((target_income - view.energy_income) / target_income.max(1.0)).clamp(0.0, 1.0);
+                let gen_score = (0.52 + 0.52 * deficit) * (0.75 + 0.45 * ch.greed);
+                consider_build(1, gen_score, avail_e, view.trophies);
+            } else if view.gens < 2 {
+                consider_build(1, 0.72, avail_e, view.trophies);
             }
         }
 
-        // Best upgrade candidate
-        let max_allowed = view.hq_lvl.saturating_add(1).min(3);
+        // 2b. Node expansion candidate (kind 5): unbounded growth driven by `expand_drive` & hex pressure
+        let allow_node_on_hq = view.hq_lvl >= 3
+            || (view.hq_lvl == 2
+                && free_hexes <= 2
+                && (ch.expand_drive >= 0.50 || view.trophies < next_hq_t_cost * 0.55));
+        if allow_node_on_hq && free_hexes > 0 && (!view.in_combat || free_hexes <= 1) {
+            let hex_pressure = match free_hexes {
+                0..=1 => 1.25,
+                2 => 0.85,
+                3..=4 => 0.62,
+                _ => 0.35,
+            };
+            let hq_pen = if saving_for_hq { 0.45 } else { 1.0 };
+            let mut node_score = hex_pressure * (0.45 + 0.70 * ch.expand_drive) * hq_pen;
+            if view.hq_lvl >= 3 && free_hexes == 1 && !saving_for_hq {
+                node_score = node_score.max(0.86);
+            }
+            consider_build(5, node_score, avail_e, view.trophies);
+        }
+
+        // Always reserve the last hex at HQ Lv3 once a combat core exists so no profile ever soft-locks at free_hexes == 0.
+        let reserve_last_hex = view.hq_lvl >= 3 && free_hexes == 1 && combat_total >= 4;
+
+        // 2c. Engine candidate (kind 6): upgrade existing engine first, then scale with mass up to ~25% combat share
+        if view.hq_lvl >= 2
+            && free_hexes > 0
+            && !reserve_last_hex
+            && !has_unmaxed_engine
+            && view.engines * 4 <= combat_total.max(4)
+            && profile.target_base_speed > 1.0
+            && ch.mobility_drive > 0.05
+            && view.base_speed < profile.target_base_speed * 0.85
+            && combat_total >= 2
+        {
+            let speed_def = ((profile.target_base_speed - view.base_speed)
+                / profile.target_base_speed)
+                .clamp(0.0, 1.0);
+            let hq_pen = if saving_for_hq { 0.50 } else { 1.0 };
+            let eng_score = (0.45 + 0.58 * speed_def) * (0.50 + 0.65 * ch.mobility_drive) * hq_pen;
+            consider_build(6, eng_score, avail_e, view.trophies);
+        }
+
+        // 2d. Combat module candidate (Turret kind 2 or Barrack kind 3)
+        if free_hexes > 0 && !reserve_last_hex {
+            let bk = if profile.barrack_share > 0.0 && view.barracks == 0 {
+                3_u8
+            } else if profile.turret_share > 0.0 && view.turrets == 0 && combat_total >= 1 {
+                2_u8
+            } else if (view.turrets as f32) < (combat_total as f32 + 1.0) * profile.turret_share {
+                2_u8
+            } else if profile.barrack_share > 0.0 {
+                3_u8
+            } else {
+                2_u8
+            };
+            let spam_pen = if under_upgraded_combat >= 4 { 0.14 } else { 0.0 };
+            let combat_score = if combat_total < 2 {
+                0.90
+            } else {
+                (0.70 + 0.22 * (1.0 - ch.upgrade_drive) - spam_pen).max(0.45)
+            };
+            consider_build(bk, combat_score, avail_e, view.trophies);
+        }
+
+        // 3. Upgrade candidate: scaled by `upgrade_drive` (depth vs width)
+        let upg_mult = 0.72 + 0.48 * ch.upgrade_drive;
         let mut best_upg: Option<(f32, u32)> = None;
         for b in &view.own_buildings {
             if b.kind == 0 || b.level >= max_allowed {
-                continue;
-            }
-            // TurretDropper upgrades its 1 barrack to Lv2 (for Archers), never Lv3
-            if profile.scout_barrack_only && b.kind == 3 && b.level >= 2 {
                 continue;
             }
             let Some((e_cost, t_cost)) = self.building_upgrade_cost(b.kind, b.level) else {
@@ -627,34 +644,39 @@ impl World {
             if avail_e < e_cost || view.trophies < t_cost {
                 continue;
             }
-            // Essence moratorium on Engine upgrades before HQ Lv3
-            if b.kind == 6 && next_hq_t_cost > 0.0 {
-                if view.hq_lvl < 2 || b.level >= 2 || view.trophies >= 240.0 {
-                    continue;
-                }
+            if b.kind == 6 && saving_for_hq {
+                continue;
             }
-            let score = match b.kind {
+            let raw_score = match b.kind {
                 3 => {
                     if b.level == 1 {
-                        0.89 // High priority for Lv2 Barracks (Archers)
+                        0.88
+                    } else if b.level == 2 && !has_lv3_barrack && view.hq_lvl >= 3 {
+                        0.87 // Unlock Titans on HQ Lv3 even for wide-expansion profiles
                     } else {
-                        0.78
+                        0.74 * upg_mult
                     }
                 }
-                2 => if view.in_combat { 0.85 } else { 0.78 },
-                6 => if profile.scout_barrack_only {
-                    0.90
-                } else if profile.id == BotProfileId::TempoHybrid {
-                    0.80
-                } else {
-                    0.72
-                },
-                1 => if !view.in_combat { 0.75 } else { 0.56 },
-                5 => if b.level == 1 { 0.74 } else { 0.66 },
-                _ => 0.4,
+                2 => (if view.in_combat { 0.84 } else { 0.76 }) * upg_mult,
+                6 => {
+                    if profile.target_base_speed > 1.0 && view.base_speed < profile.target_base_speed * 0.92 {
+                        (0.62 + 0.38 * ch.mobility_drive) * upg_mult
+                    } else {
+                        0.35
+                    }
+                }
+                1 => {
+                    if view.energy_income < target_income {
+                        (0.62 + 0.36 * ch.greed) * (if view.in_combat { 0.80 } else { 1.0 })
+                    } else {
+                        0.42 * ch.greed * upg_mult
+                    }
+                }
+                5 => (if b.level == 1 { 0.70 } else { 0.62 }) * upg_mult,
+                _ => 0.40,
             };
-            if best_upg.is_none_or(|(bs, _)| score > bs) {
-                best_upg = Some((score, b.id));
+            if best_upg.is_none_or(|(bs, _)| raw_score > bs) {
+                best_upg = Some((raw_score, b.id));
             }
         }
 
@@ -681,27 +703,29 @@ impl World {
         budget: &EnergyBudget,
         mission: &SquadMissionState,
     ) -> Option<ClientMessage> {
-        if profile.w_repair <= 0.05 {
+        let pres = profile.ch.preservation;
+        if pres <= 0.05 {
             return None;
         }
         let per_hp = self.config.world.repair_energy_per_hp.max(0.01);
         let in_fight = view.in_combat || view.enemy_threat_power > 0.5;
-        let heavy_dps = mission.recent_dps_pct_per_sec >= 2.5;
+        let dps_limit = 2.0 + 2.5 * pres;
+        let heavy_dps = mission.recent_dps_pct_per_sec >= dps_limit;
         let winning_trade = view.own_turret_power + view.defending_unit_power >= view.enemy_threat_power * 1.05;
 
         if budget.spendable < per_hp * 55.0 {
             return None;
         }
 
+        let thr = (0.55 + 0.30 * pres - if in_fight { 0.08 } else { 0.0 }).clamp(0.45, 0.88);
         let mut best: Option<(f32, u32)> = None;
         for b in &view.own_buildings {
             if b.hp >= b.max_hp || b.repairing {
                 continue;
             }
-            // Gradual repair (max_hp / 10s, 0.35 E/HP):
-            // Never waste energy repairing normal modules when incoming DPS > heal rate.
             if in_fight {
-                let is_key = b.kind == 0 || b.kind == 5 || (b.kind == 2 && winning_trade && !heavy_dps);
+                let can_repair_turret = pres >= 0.40 && (winning_trade || pres >= 0.80) && !heavy_dps;
+                let is_key = b.kind == 0 || b.kind == 5 || (b.kind == 2 && can_repair_turret);
                 if !is_key {
                     continue;
                 }
@@ -710,11 +734,9 @@ impl World {
                 }
             }
             let ratio = (b.hp as f32) / (b.max_hp.max(1) as f32);
-            let thr = if in_fight { 0.68 } else { 0.78 };
             if ratio > thr {
                 continue;
             }
-            // Check we can afford at least half of the missing HP repair
             let missing_hp = (b.max_hp - b.hp) as f32;
             if budget.spendable < missing_hp * per_hp * 0.45 && b.kind != 0 {
                 continue;
@@ -722,7 +744,7 @@ impl World {
             let prio = match b.kind {
                 0 => (1.0 - ratio) * 1.20,
                 5 => (1.0 - ratio) * 0.95,
-                2 => (1.0 - ratio) * 0.65,
+                2 => (1.0 - ratio) * (0.50 + 0.35 * pres),
                 3 => (1.0 - ratio) * 0.45,
                 _ => (1.0 - ratio) * 0.30,
             };
@@ -734,7 +756,7 @@ impl World {
     }
 
     fn eval_escape_tp(
-        &self,
+        &mut self,
         pid: PlayerId,
         view: &BotView,
         profile: &BotProfile,
@@ -749,17 +771,21 @@ impl World {
         let enemy_local_power = view.enemy_non_hive_threat_power
             + if view.turrets < 2 { view.enemy_hive_threat_power * 0.6 } else { 0.0 };
 
-        let turret_drop_threat = profile.barrack_share >= 0.4
-            && profile.turret_share < 0.6
+        let pres = profile.ch.preservation;
+        let turret_overwhelm_mult = 1.45 - 0.35 * pres;
+        // Mobile bases (>= 95 px/s) with healthy HQ (> 55%) disengage using Engines first instead of burning EscapeTP
+        let prefer_engine_retreat = view.base_speed >= 95.0 && hq_ratio > 0.55;
+        let turret_drop_threat = !prefer_engine_retreat
             && view.visible_zones.iter().any(|&(tid, ex, ey, er, is_hive, shield_sec)| {
-                if is_hive || shield_sec > 0.5 {
+                if is_hive || shield_sec > 0.0 {
                     return false;
                 }
                 let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
                 let close = d <= view.own_zone.radius + er + 260.0;
                 close
                     && memory.get(&tid).is_some_and(|kt| {
-                        kt.turret_power > view.own_turret_power * 1.25 && kt.turret_power >= 3.5
+                        kt.turret_power > view.own_turret_power * turret_overwhelm_mult
+                            && kt.turret_power >= 4.0
                     })
             });
 
@@ -769,15 +795,19 @@ impl World {
                 && (eu.x - view.own_zone.x).hypot(eu.y - view.own_zone.y)
                     <= view.own_zone.radius + 260.0
         });
-        let can_kite_titans = view.base_speed > 145.0
+        let can_kite_titans = view.base_speed > 125.0
             && view.turrets >= 2
             && !non_titan_threat_near
-            && hq_ratio > 0.68
+            && hq_ratio > 0.65
             && !turret_drop_threat;
 
-        let losing_local_fight = !can_kite_titans && enemy_local_power > own_def * 1.30 && enemy_local_power >= 3.0;
-        let fast_outer_collapse = mission.recent_dps_pct_per_sec >= 6.0 && losing_local_fight;
-        let critical = (losing_local_fight && hq_ratio < 0.65) || fast_outer_collapse || hq_ratio < 0.45 || turret_drop_threat;
+        let losing_local_fight = !can_kite_titans && enemy_local_power > own_def * (1.45 - 0.25 * pres) && enemy_local_power >= 3.0;
+        let fast_outer_collapse = mission.recent_dps_pct_per_sec >= (7.0 - 2.0 * pres) && losing_local_fight;
+        let hq_crit_thr = 0.38 + 0.14 * pres;
+        let critical = (losing_local_fight && hq_ratio < (0.55 + 0.18 * pres))
+            || fast_outer_collapse
+            || hq_ratio < hq_crit_thr
+            || turret_drop_threat;
 
         if !critical || view.energy < budget.escape_tp_cost_est * 0.85 {
             return None;
@@ -860,7 +890,21 @@ impl World {
             }
         }
 
-        best.map(|(_, tx, ty)| (tx, ty))
+        // Apply human aiming scatter (35..65 px) around the chosen escape spot
+        if let Some((_, bx, by)) = best {
+            let base_ang = self.rng.gen_range(0.0..TAU);
+            let scatter_r = self.rng.gen_range(35.0_f32..=65.0_f32);
+            for step in 0..4 {
+                let ang = base_ang + (step as f32) * (TAU / 4.0);
+                let sx = bx + ang.cos() * scatter_r;
+                let sy = by + ang.sin() * scatter_r;
+                if self.is_escape_tp_spot_valid(pid, view, sx, sy) {
+                    return Some((sx, sy));
+                }
+            }
+            return Some((bx, by));
+        }
+        None
     }
 
     fn is_escape_tp_spot_valid(&self, pid: PlayerId, view: &BotView, tx: f32, ty: f32) -> bool {
@@ -902,52 +946,18 @@ impl World {
         let min_r = self.min_radius_for_hq(view.hq_lvl, view.own_zone.radius);
         let max_r = (self.config.world.map_radius - view.own_zone.radius - 30.0).max(min_r);
 
-        // 1. Base Essence orb pickup (Engines speed > 0): if visible orbs within 450 px sum >= 20 Essence,
-        // steer base through the orb cluster (base magnet radius = zone_r + 76 px)!
-        if view.engines > 0 && view.base_speed > 0.0 && !view.visible_essence.is_empty() {
-            let mut sum_amt = 0.0_f32;
-            let mut wx_sum = 0.0_f32;
-            let mut wy_sum = 0.0_f32;
-            for &(ox, oy, amt) in &view.visible_essence {
-                let d = (ox - view.own_zone.x).hypot(oy - view.own_zone.y);
-                let r = ox.hypot(oy);
-                if d <= 450.0 && (min_r <= 0.0 || r >= min_r - 10.0) {
-                    sum_amt += amt;
-                    wx_sum += ox * amt;
-                    wy_sum += oy * amt;
-                }
-            }
-            if sum_amt >= 20.0 {
-                let cx = wx_sum / sum_amt;
-                let cy = wy_sum / sum_amt;
-                let already = view.base_focus_building_id == 0
-                    && view
-                        .base_move_target
-                        .is_some_and(|(mx, my)| (mx - cx).hypot(my - cy) <= 75.0);
-                if !already && (cx - view.own_zone.x).hypot(cy - view.own_zone.y) > 45.0 {
-                    return Some(ClientMessage::SetBaseMoveOrFocus {
-                        target_x: cx,
-                        target_y: cy,
-                        focus_building_id: 0,
-                    });
-                }
-                return None;
-            }
-        }
-
-        if view.turrets < 2 {
-            return None;
-        }
-
-        // 2. Kite Titans using base speed advantage
-        if view.engines > 0 && view.base_speed >= 130.0 {
+        // 1. Mobile retreat / Titan kiting using base Engines
+        if view.engines > 0 && view.base_speed >= 70.0 {
             let kite_r = view.own_zone.radius + 270.0;
             let kite_r2 = kite_r * kite_r;
             let mut tx_sum = 0.0_f32;
             let mut ty_sum = 0.0_f32;
-            let mut titan_cnt = 0_u32;
+            let mut threat_cnt = 0_u32;
+            let own_def = (view.own_turret_power + view.defending_unit_power).max(1.5);
+            let overwhelmed = profile.ch.preservation >= 0.40
+                && view.enemy_non_hive_threat_power > own_def * (1.25 - 0.35 * profile.ch.preservation);
             for eu in &view.visible_enemy_units {
-                if eu.kind != 2 {
+                if !overwhelmed && (eu.kind != 2 || view.base_speed < 120.0) {
                     continue;
                 }
                 let dx = eu.x - view.own_zone.x;
@@ -955,12 +965,30 @@ impl World {
                 if dx * dx + dy * dy <= kite_r2 {
                     tx_sum += eu.x;
                     ty_sum += eu.y;
-                    titan_cnt += 1;
+                    threat_cnt += 1;
                 }
             }
-            if titan_cnt > 0 {
-                let tcx = tx_sum / (titan_cnt as f32);
-                let tcy = ty_sum / (titan_cnt as f32);
+            if profile.ch.preservation >= 0.40 {
+                let t_mult = 1.35 - 0.30 * profile.ch.preservation;
+                for &(tid, ex, ey, er, is_hive, shield_sec) in &view.visible_zones {
+                    if is_hive || shield_sec > 0.5 {
+                        continue;
+                    }
+                    let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
+                    if d <= view.own_zone.radius + er + 300.0
+                        && memory.get(&tid).is_some_and(|kt| {
+                            kt.turret_power > view.own_turret_power * t_mult && kt.turret_power >= 4.0
+                        })
+                    {
+                        tx_sum += ex * 3.0;
+                        ty_sum += ey * 3.0;
+                        threat_cnt += 3;
+                    }
+                }
+            }
+            if threat_cnt > 0 {
+                let tcx = tx_sum / (threat_cnt as f32);
+                let tcy = ty_sum / (threat_cnt as f32);
                 let away_ang = (view.own_zone.y - tcy).atan2(view.own_zone.x - tcx);
                 let mut best_kite: Option<(f32, f32, f32)> = None;
                 for &delta in &[0.0_f32, 0.55, -0.55, 1.15, -1.15] {
@@ -1005,7 +1033,11 @@ impl World {
             }
         }
 
-        // 3. Cruise to Beacons (including 20s telegraph) & focus active Beacons with turrets
+        if view.turrets < 2 {
+            return None;
+        }
+
+        // 2. Cruise to Beacons (including 20s telegraph) & focus active Beacons with turrets
         let mut best_beacon: Option<(f32, u32, f32, f32)> = None;
         if view.engines > 0 && view.base_speed >= 45.0 && profile.w_beacon >= 0.5 {
             let max_beacon_cruise = (view.base_speed * 22.0).clamp(1200.0, 3200.0);
@@ -1050,7 +1082,7 @@ impl World {
                 let phase = if is_telegraph { 1.12 } else { 1.20 };
                 let u = ((0.74 * phase * ring_match) / (1.0 + d / 2400.0))
                     * profile.w_beacon.min(1.5)
-                    * if profile.scout_barrack_only { 1.15 } else { 0.92 };
+                    * if profile.turret_share >= 0.80 { 1.15 } else { 0.92 };
                 if is_telegraph {
                     let stand_d = view.own_zone.radius + 175.0;
                     let ang = (view.own_zone.y - a.y).atan2(view.own_zone.x - a.x);
@@ -1081,7 +1113,7 @@ impl World {
         };
         let mut best_enemy: Option<(f32, u32, f32, f32)> = None;
         for &(tid, ex, ey, _er, is_hive, shield_sec) in &view.visible_zones {
-            if shield_sec > 0.1 || is_hive {
+            if shield_sec > 0.0 || is_hive {
                 continue;
             }
             let d = (ex - view.own_zone.x).hypot(ey - view.own_zone.y);
@@ -1127,7 +1159,7 @@ impl World {
             };
             let score = ((view.own_turret_power / enemy_def.max(1.0)).min(2.2) * 0.45)
                 / (1.0 + d / 900.0)
-                * if profile.scout_barrack_only { 1.35 } else { 1.0 };
+                * if profile.turret_share >= 0.80 { 1.35 } else { 1.0 };
             if best_enemy.is_none_or(|(bs, _, _, _)| score > bs) {
                 best_enemy = Some((score, bid, bx, by));
             }
@@ -1255,8 +1287,8 @@ impl World {
             }
         }
 
-        let min_ratio = if profile.scout_barrack_only { 1.05 } else { 1.15 };
-        let close_skip_pad = engine_approach_dist.max(if profile.scout_barrack_only {
+        let min_ratio = if profile.turret_share >= 0.80 { 1.05 } else { 1.15 };
+        let close_skip_pad = engine_approach_dist.max(if profile.turret_share >= 0.80 {
             90.0
         } else {
             120.0
@@ -1265,7 +1297,7 @@ impl World {
         let mut best: Option<(f32, PlayerId, (f32, f32), (f32, f32))> = None;
         for &(tid, ex, ey, er, is_hive, shield_sec) in &view.visible_zones {
             // Strict shield filter: NEVER base-drop onto a shielded target!
-            if shield_sec > 0.5 || is_hive {
+            if shield_sec > 0.0 || is_hive {
                 continue;
             }
             let Some(kt) = memory.get(&tid) else {
@@ -1330,15 +1362,13 @@ impl World {
             .map(|&(_, _, sx, sy)| (sx, sy))
             .unwrap_or((view.own_zone.x, view.own_zone.y));
 
-        // Hungry Lv1 launch threshold vs Lv2-3 wave threshold
+        // Hungry Lv1 launch threshold vs Lv2-3 wave threshold (driven by `aggression`)
         let cap = usize::from(view.unit_cap).max(1);
-        let wave_ready_slots = if profile.scout_barrack_only {
-            if view.hq_lvl <= 1 { 2 } else { 1 }
-        } else if view.hq_lvl <= 1 {
+        let wave_ready_slots = if view.hq_lvl <= 1 {
             // Lv1 hungry threshold: 3-4 slots (or >= 50% cap) so bots immediately fight for 35% combat energy
             ((cap * 50) / 100).clamp(3, 4).min(cap)
         } else {
-            ((cap * profile.wave_cap_pct.max(60)) / 100).max(8).min(cap)
+            ((cap * profile.ch.wave_cap_pct()) / 100).max(4).min(cap)
         };
         let wave_ready = view.own_unit_slots >= wave_ready_slots || (has_active_squad && view.own_unit_slots >= 3);
 
@@ -1358,16 +1388,18 @@ impl World {
             _ => false,
         };
 
-        // 0. Pressure-field safety recall: pull squad out if dragged deep into a lower ring (non-BorderBully)
+        // 0. Pressure-field safety recall: pull squad out if dragged too deep into a lower ring
+        // Depth threshold scales smoothly with `risk_tolerance` (BorderBully tolerates deeper raids, still recalls!)
         let active_sq_early = view.live_squads.first().map(|&(sq, _, _, _)| sq);
-        if !profile.prefer_border_camp && view.hq_lvl >= 2 {
+        if view.hq_lvl >= 2 {
             let border_r = if view.hq_lvl == 2 {
                 self.config.world.ring1_radius
             } else {
                 self.config.world.ring2_radius
             };
+            let recall_depth = profile.ch.radiation_recall_depth();
             if let Some(sq) = active_sq_early {
-                if squad_pos.0.hypot(squad_pos.1) < border_r - 120.0 {
+                if squad_pos.0.hypot(squad_pos.1) < border_r - recall_depth {
                     if now.saturating_sub(mission.last_cmd_tick) >= 30 || mission.mission != SquadMission::Rally {
                         mission.mission = SquadMission::Rally;
                         mission.commit_until_tick = now + 60;
@@ -1395,7 +1427,7 @@ impl World {
         }
 
         // 1. Check critical interrupt: DefendHome
-        let defend_prop = self.eval_mission_defend_home(view, mission, finishing_critical_obj);
+        let defend_prop = self.eval_mission_defend_home(view, profile, mission, finishing_critical_obj);
         // 2. Essence orbs removed (instant trophy payout)
         let orb_prop: Option<MissionProposal> = None;
         // 3. Check Beacon contest
@@ -1404,8 +1436,8 @@ impl World {
         } else {
             None
         };
-        // 4. Check SiegeBase (strictly unshielded shield_sec <= 2.0!)
-        let siege_prop = if wave_ready && !profile.scout_barrack_only {
+        // 4. Check SiegeBase (strictly unshielded shield_sec <= 0.1!)
+        let siege_prop = if wave_ready {
             self.eval_mission_siege_base(view, profile, memory, squad_pos, mission)
         } else {
             None
@@ -1417,7 +1449,7 @@ impl World {
             None
         };
         // 6. Check Scout (steady 10s sector/heat/top3 patrol)
-        let scout_prop = if wave_ready || (profile.scout_barrack_only && view.own_units_count >= 1) {
+        let scout_prop = if wave_ready || (profile.turret_share >= 0.80 && view.own_units_count >= 1) {
             self.eval_mission_scout(view, profile, mission, squad_pos, scout_ang)
         } else {
             None
@@ -1628,7 +1660,7 @@ impl World {
             }
             SquadMission::SiegeBase => {
                 let tid = mission.target_player_id;
-                if tid == 0 || view.target_shield_sec(tid, memory) > 0.1 {
+                if tid == 0 || view.target_shield_sec(tid, memory) > 0.0 {
                     return false;
                 }
                 let Some(kt) = memory.get(&tid) else {
@@ -1662,6 +1694,7 @@ impl World {
     fn eval_mission_defend_home(
         &self,
         view: &BotView,
+        profile: &BotProfile,
         mission: &mut SquadMissionState,
         finishing_critical_obj: bool,
     ) -> Option<MissionProposal> {
@@ -1677,8 +1710,11 @@ impl World {
             view.enemy_hive_threat_power * 0.8
         };
         let real_threat = view.enemy_non_hive_threat_power + hive_threat_effective;
-        let heavy_dmg = mission.recent_dps_pct_per_sec >= 3.0;
-        let perimeter_overwhelmed = real_threat >= 2.0 && real_threat > view.own_turret_power * 0.60;
+        let ch = profile.ch;
+        let dps_thr = (4.0 - 2.0 * ch.preservation + 1.0 * ch.aggression).clamp(2.0, 5.0);
+        let threat_mult = (0.85 - 0.35 * ch.preservation + 0.25 * ch.aggression).clamp(0.45, 1.05);
+        let heavy_dmg = mission.recent_dps_pct_per_sec >= dps_thr;
+        let perimeter_overwhelmed = real_threat >= 2.0 && real_threat > view.own_turret_power * threat_mult;
 
         if heavy_dmg || perimeter_overwhelmed {
             mission.defend_hold_until_tick = view.tick + 90; // 4.5s hold
@@ -1711,95 +1747,6 @@ impl World {
         None
     }
 
-    fn eval_mission_vacuum_orbs(
-        &self,
-        view: &BotView,
-        profile: &BotProfile,
-        mission: &SquadMissionState,
-        squad_pos: (f32, f32),
-    ) -> Option<MissionProposal> {
-        let min_cluster = if view.hq_lvl <= 1 { 8.0_f32 } else { 15.0_f32 };
-        let ring1_r = self.config.world.ring1_radius;
-        let ring2_r = self.config.world.ring2_radius;
-
-        // Cluster nearby visible orbs within 240 px of each other and pick the highest value/distance cluster
-        let mut best_cluster: Option<(f32, f32, f32, f32)> = None; // (score, sum_amt, cx, cy)
-        for &(ox, oy, amt) in &view.visible_essence {
-            let d_squad = (ox - squad_pos.0).hypot(oy - squad_pos.1);
-            let d_base = (ox - view.own_zone.x).hypot(oy - view.own_zone.y);
-            let d = d_squad.min(d_base);
-            if d > 880.0 || self.point_inside_shielded_zone(view, ox, oy) {
-                continue;
-            }
-            if self.pressure_survival(view, ox.hypot(oy), 3.0, ring1_r, ring2_r) < 0.65 {
-                continue;
-            }
-            let mut sum_amt = 0.0_f32;
-            let mut wx = 0.0_f32;
-            let mut wy = 0.0_f32;
-            for &(px, py, pamt) in &view.visible_essence {
-                if (px - ox).hypot(py - oy) <= 240.0 {
-                    sum_amt += pamt;
-                    wx += px * pamt;
-                    wy += py * pamt;
-                }
-            }
-            let in_post_kill_window = view.tick < mission.orb_sweep_until_tick;
-            if sum_amt < min_cluster && !in_post_kill_window && amt < 5.0 {
-                continue;
-            }
-            let cx = wx / sum_amt.max(1.0);
-            let cy = wy / sum_amt.max(1.0);
-            if self.point_inside_shielded_zone(view, cx, cy) {
-                continue;
-            }
-            let val_boost = (sum_amt / 20.0).clamp(0.65, 2.4);
-            let u = (0.95 * val_boost * profile.w_orbs) / (1.0 + d / 260.0);
-            if best_cluster.is_none_or(|(bs, _, _, _)| u > bs) {
-                best_cluster = Some((u, sum_amt, cx, cy));
-            }
-        }
-
-        if let Some((u, sum_amt, cx, cy)) = best_cluster {
-            let jackpot_bonus = if sum_amt >= 25.0 || view.tick < mission.orb_sweep_until_tick {
-                1.25
-            } else {
-                1.0
-            };
-            return Some(MissionProposal {
-                mission: SquadMission::VacuumOrbs,
-                utility: (u * jackpot_bonus).clamp(0.75, 1.55),
-                target_player_id: 0,
-                target_attractor_id: 0,
-                target_pos: (cx, cy),
-                focus_building_id: 0,
-                want_reinforce: false,
-                commit_ticks: 90,
-                recall_home: false,
-            });
-        }
-
-        // During post-kill 4.5s sweep window, hold near kill spot even while 0.4s burst delay elapses
-        if view.tick < mission.orb_sweep_until_tick {
-            if let Some((kx, ky)) = mission.target_pos {
-                if !self.point_inside_shielded_zone(view, kx, ky) {
-                    return Some(MissionProposal {
-                        mission: SquadMission::VacuumOrbs,
-                        utility: 1.35,
-                        target_player_id: 0,
-                        target_attractor_id: 0,
-                        target_pos: (kx, ky),
-                        focus_building_id: 0,
-                        want_reinforce: false,
-                        commit_ticks: 90,
-                        recall_home: false,
-                    });
-                }
-            }
-        }
-        None
-    }
-
     fn eval_mission_contest_beacon(
         &self,
         view: &BotView,
@@ -1825,7 +1772,9 @@ impl World {
                 continue;
             }
             let surv = self.pressure_survival(view, a_r, 9.0, ring1_r, ring2_r);
-            if !profile.prefer_border_camp && (a_ring < view.hq_lvl || surv < 0.65) {
+            if surv < profile.ch.min_pressure_survival()
+                || (!profile.prefer_border_camp && a_ring < view.hq_lvl && profile.ch.risk_tolerance < 0.70)
+            {
                 continue;
             }
             let is_telegraph = a.telegraph_left_sec > 0.0;
@@ -1865,12 +1814,14 @@ impl World {
             } else {
                 1.05
             };
-            let opp_snipe = if profile.prefer_opportunist && !is_telegraph && hp_ratio < 0.30 {
-                1.30
+            let opp_snipe = if !is_telegraph && hp_ratio < 0.40 {
+                1.0 + 0.45 * profile.ch.opportunism
             } else {
                 1.0
             };
-            let u = ((0.82 * phase_mult * ring_match * surv * opp_snipe) / (1.0 + d / 2400.0))
+            let greed_mult = 0.85 + 0.35 * profile.ch.greed;
+            let u = ((0.82 * phase_mult * ring_match * surv * opp_snipe * greed_mult)
+                / (1.0 + d / 2400.0))
                 * profile.w_beacon;
             let focus_bid = if !is_telegraph && hp_ratio < 0.45 {
                 a.id
@@ -1925,64 +1876,94 @@ impl World {
                 continue;
             }
             // MANDATORY SHIELD FILTER: never target a base with an active shield!
-            if view.target_shield_sec(tid, memory) > 0.1 {
+            if view.target_shield_sec(tid, memory) > 0.0 {
                 continue;
             }
             let tr = kt.x.hypot(kt.y);
             let surv = self.pressure_survival(view, tr, 8.0, ring1_r, ring2_r);
-            if !profile.prefer_border_camp && border_r > 0.0 && (tr < border_r - 60.0 || surv < 0.60) {
+            let min_surv = profile.ch.min_pressure_survival();
+            if surv < min_surv
+                || (border_r > 0.0 && tr < border_r - profile.ch.radiation_recall_depth())
+            {
                 continue;
             }
             let def = kt.turret_power + kt.defending_unit_power * 1.1 + ((kt.hq_hp as f32) / 700.0).max(0.75);
             let effective_power = view.own_combat_power * surv;
             let win_ratio = effective_power / def;
-            if win_ratio < profile.min_win_ratio {
+            if win_ratio < profile.ch.min_win_ratio() {
                 continue;
             }
             let d = (kt.x - squad_pos.0).hypot(kt.y - squad_pos.1).min((kt.x - view.own_zone.x).hypot(kt.y - view.own_zone.y));
             let hp_ratio = (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32);
             let finish = if hp_ratio < 0.55 { 1.45 } else { 1.0 };
-            let opp_bonus = if profile.prefer_opportunist && hp_ratio < 0.75 { 1.38 } else { 1.0 };
-            let naked_bonus = if kt.turret_power < 0.5 || kt.defending_unit_power < 0.5 { 1.35 } else { 1.0 };
+            let opp_bonus = if hp_ratio < 0.75 {
+                1.0 + 0.45 * profile.ch.opportunism
+            } else {
+                1.0
+            };
+            let naked_bonus = if kt.turret_power < 0.5 || kt.defending_unit_power < 0.5 {
+                1.0 + 0.35 * profile.ch.opportunism
+            } else {
+                1.0
+            };
 
             let u = ((0.68 * finish * opp_bonus * naked_bonus * win_ratio.min(2.0) * 0.52)
                 / (1.0 + d / 1500.0))
                 * profile.w_attack;
 
-            // Keep existing focused module if still alive on this target; else pick one on chew-in ray
-            let keep_focus = mission
-                .last_cmd_focus_id
-                .filter(|&fid| fid != 0)
-                .and_then(|fid| {
-                    view.visible_enemy_buildings
-                        .iter()
-                        .find(|b| b.0 == fid && b.1 == tid)
-                        .copied()
-                });
+            // Keep existing focused module if still alive (unless HQ is low < 35% and ready to finish!)
+            let raider_heavy = view.own_raiders > view.own_archers + view.own_titans;
+            let finish_hq_now = hp_ratio < 0.35;
+            let keep_focus = if finish_hq_now {
+                None
+            } else {
+                mission
+                    .last_cmd_focus_id
+                    .filter(|&fid| fid != 0)
+                    .and_then(|fid| {
+                        view.visible_enemy_buildings
+                            .iter()
+                            .find(|b| b.0 == fid && b.1 == tid)
+                            .copied()
+                    })
+            };
             let chosen_b = keep_focus.or_else(|| {
                 view.visible_enemy_buildings
                     .iter()
                     .filter(|b| b.1 == tid)
                     .min_by_key(|b| {
-                        let prio = if profile.prefer_node_snipe {
-                            // NodeSniper: surgical focus on Generators, Nodes, Factories, Engines
-                            match b.2 {
-                                1 => 0_u8,
-                                5 => 1,
-                                3 => 2,
-                                6 => 3,
-                                0 => 4,
-                                _ => 5,
+                        let prio = if finish_hq_now && b.2 == 0 {
+                            0_u8
+                        } else if profile.prefer_node_snipe {
+                            // NodeSniper: match target module to current army (Raiders -> Generators +70%, Archers/Titans -> Nodes for BFS cascade)
+                            if raider_heavy {
+                                match b.2 {
+                                    1 => 1_u8,
+                                    5 => 2,
+                                    3 => 3,
+                                    6 => 4,
+                                    0 => 5,
+                                    _ => 6,
+                                }
+                            } else {
+                                match b.2 {
+                                    5 => 1_u8,
+                                    1 => 2,
+                                    3 => 3,
+                                    6 => 4,
+                                    0 => 5,
+                                    _ => 6,
+                                }
                             }
                         } else {
                             // Assault profiles: Factories -> Engines -> Turrets -> Nodes -> HQ
                             match b.2 {
-                                3 => 0_u8,
-                                6 => 1,
-                                2 => 2,
-                                5 => 3,
-                                0 => 4,
-                                _ => 5,
+                                3 => 1_u8,
+                                6 => 2,
+                                2 => 3,
+                                5 => 4,
+                                0 => 5,
+                                _ => 6,
                             }
                         };
                         let dist_i = ((b.3 - squad_pos.0).hypot(b.4 - squad_pos.1) as u32) / 40;
@@ -1990,8 +1971,24 @@ impl World {
                     })
                     .copied()
             });
+
+            // Complex D9: decide between hard `focus_building_id` vs ground attack order using `surgical_focus`
+            // combined with target HQ HP, exposed priority modules, and enemy defender pressure (with hysteresis).
+            let defender_pressure = (kt.defending_unit_power / view.own_combat_power.max(1.0)).clamp(0.0, 1.5);
+            let low_hq_bonus = if finish_hq_now { 0.40 } else { 0.0 };
+            let exposed_mod_bonus = if chosen_b.is_some_and(|b| matches!(b.2, 1 | 3 | 5)) {
+                0.20
+            } else {
+                0.0
+            };
+            let focus_score = profile.ch.surgical_focus + low_hq_bonus + exposed_mod_bonus
+                - 0.55 * defender_pressure;
+            let was_hard_focus = mission.last_cmd_focus_id.is_some_and(|fid| fid != 0);
+            let focus_thr = if was_hard_focus { 0.53 } else { 0.60 };
+            let use_hard_focus = focus_score >= focus_thr;
+
             let (fx, fy, fbid) = chosen_b
-                .map(|(bid, _, _, bx, by, _)| (bx, by, bid))
+                .map(|(bid, _, _, bx, by, _)| (bx, by, if use_hard_focus { bid } else { 0 }))
                 .unwrap_or((kt.x, kt.y, 0));
 
             let safe_ring = (border_r <= 0.0 || tr >= border_r)
@@ -2135,20 +2132,22 @@ impl World {
             _ => self.config.world.map_radius - 200.0,
         };
 
+        let min_surv = profile.ch.min_pressure_survival();
         let in_own_ring = |x: f32, y: f32| {
             let r = x.hypot(y);
             r >= min_scout_r
                 && r <= max_scout_r + 300.0
-                && (profile.prefer_border_camp
-                    || self.pressure_survival(view, r, 4.0, ring1_r, ring2_r) >= 0.70)
+                && self.pressure_survival(view, r, 4.0, ring1_r, ring2_r) >= min_surv
         };
 
         // Priority: fresh Combat Heat -> Top-3 in own ring -> next unvisited sector in own ring
+        let mut is_red_fog_target = false;
         let target = if let Some(&(hx, hy, _)) = view
             .red_fog
             .iter()
             .find(|&&(x, y, _)| in_own_ring(x, y) && !self.point_inside_shielded_zone(view, x, y))
         {
+            is_red_fog_target = true;
             (hx, hy)
         } else if let Some(&(_, tx, ty)) = view
             .top3_positions
@@ -2172,9 +2171,14 @@ impl World {
             chosen
         };
 
+        let opp_fog_mult = if is_red_fog_target {
+            1.0 + 0.25 * profile.ch.opportunism
+        } else {
+            1.0
+        };
         Some(MissionProposal {
             mission: SquadMission::Scout,
-            utility: (0.46 * profile.w_scout).clamp(0.30, 0.65),
+            utility: (0.46 * profile.w_scout * opp_fog_mult).clamp(0.30, 0.72),
             target_player_id: 0,
             target_attractor_id: 0,
             target_pos: target,
@@ -2210,7 +2214,7 @@ impl World {
     /// Checks whether a point lies inside any visible shielded enemy zone barrier.
     fn point_inside_shielded_zone(&self, view: &BotView, tx: f32, ty: f32) -> bool {
         view.visible_zones.iter().any(|&(_, ox, oy, or, is_hive, shield_sec)| {
-            if is_hive || shield_sec <= 0.1 {
+            if is_hive || shield_sec <= 0.0 {
                 return false;
             }
             let r = or + 44.0;
