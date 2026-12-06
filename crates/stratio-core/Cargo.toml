@@ -2,3 +2,6 @@
 name = "stratio-core"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+stratio-protocol.workspace = true
