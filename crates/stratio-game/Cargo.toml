@@ -2,3 +2,10 @@
 name = "stratio-game"
 version.workspace = true
 edition.workspace = true
+
+[dependencies]
+stratio-protocol.workspace = true
+stratio-core.workspace = true
+tokio.workspace = true
+axum.workspace = true
+futures-util.workspace = true
