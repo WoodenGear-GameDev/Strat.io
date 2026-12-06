@@ -29,11 +29,11 @@ impl World {
             if let Some(p) = self.players.get_mut(&pid) {
                 p.bot_think_cooldown -= dt;
                 if p.bot_think_cooldown <= 0.0 {
-                    // Human APM cadence: 5..10 ticks (0.25..0.50s at 20 TPS) +/- 1..2 tick jitter
-                    let base_ticks: f32 = self.rng.gen_range(6.0..=9.0);
+                    // Human APM cadence: 10..16 ticks (0.50..0.80s at 20 TPS) +/- 1.5 tick jitter
+                    let base_ticks: f32 = self.rng.gen_range(11.0..=15.0);
                     let jitter_ticks: f32 = self.rng.gen_range(-1.5..=1.5);
                     let tick_sec = 1.0 / f32::from(self.config.world.tick_rate.max(1));
-                    p.bot_think_cooldown = ((base_ticks + jitter_ticks).max(4.0)) * tick_sec;
+                    p.bot_think_cooldown = ((base_ticks + jitter_ticks).max(10.0)) * tick_sec;
                     ready_bots.push((pid, arch));
                 }
             }

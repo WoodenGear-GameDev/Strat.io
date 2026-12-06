@@ -62,40 +62,12 @@ impl EnergyBudget {
         }
     }
 
-    /// Returns a pause/unpause `ConfigureBuilding` command if a barrack needs toggling to protect turret energy
-    /// or cap scout/Lv1-archer count for `TurretDropper`.
-    pub fn pick_barrack_pause_cmd(&self, view: &BotView, profile: &BotProfile) -> Option<ClientMessage> {
+    /// Returns a pause/unpause `ConfigureBuilding` command if a barrack needs toggling to protect turret energy.
+    pub fn pick_barrack_pause_cmd(&self, view: &BotView, _profile: &BotProfile) -> Option<ClientMessage> {
         if view.barracks == 0 {
             return None;
         }
         let resume_buf = if view.hq_lvl <= 1 { 16.0 } else { 28.0 };
-        if profile.scout_barrack_only {
-            // On Lv1 allow up to 4 slots (2 Archers) to contest R1 Beacons & scoop orbs; on Lv2+ keep 2-3 scouts.
-            let (max_slots, min_slots) = if view.hq_lvl <= 1 { (4, 3) } else { (4, 2) };
-            let should_pause = view.own_unit_slots >= max_slots || self.starved_for_combat;
-            let should_resume = view.own_unit_slots < min_slots
-                && !self.starved_for_combat
-                && view.energy >= self.reserve + resume_buf;
-            for b in &view.own_buildings {
-                if b.kind != 3 {
-                    continue;
-                }
-                let is_paused = (b.meta & 0x01) != 0;
-                if should_pause && !is_paused {
-                    return Some(ClientMessage::ConfigureBuilding {
-                        building_id: b.id,
-                        meta: b.meta | 0x01,
-                    });
-                }
-                if should_resume && is_paused {
-                    return Some(ClientMessage::ConfigureBuilding {
-                        building_id: b.id,
-                        meta: b.meta & !0x01,
-                    });
-                }
-            }
-            return None;
-        }
         // Unpause paused barracks with hysteresis in combat to avoid rapid pause/unpause chatter
         let resume_need = if view.in_combat || view.enemy_threat_power > 0.5 {
             self.reserve + resume_buf * 2.0

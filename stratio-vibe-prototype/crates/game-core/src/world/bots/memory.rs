@@ -74,6 +74,8 @@ pub(super) struct BotView {
     pub base_move_target: Option<(f32, f32)>,
     pub base_focus_building_id: EntityId,
     pub combat_level_sum: u32,
+    pub energy_income: f32,
+    pub barrack_energy_drain: f32,
     pub turret_dps_drain: f32,
     pub own_turret_power: f32,
 
@@ -97,6 +99,8 @@ pub(super) struct BotView {
     pub visible_zones: Vec<(PlayerId, f32, f32, f32, bool, f32)>,
     /// (building_id, owner_id, kind, wx, wy, hp)
     pub visible_enemy_buildings: Vec<(EntityId, PlayerId, u8, f32, f32, u32)>,
+    pub visible_enemy_turrets_count: usize,
+    pub visible_enemy_engines_count: usize,
     pub visible_enemy_units: Vec<VisibleEnemyUnit>,
     pub attractors: Vec<VisibleAttractor>,
     pub visible_essence: Vec<(f32, f32, f32)>, // (x, y, amount)
@@ -158,9 +162,18 @@ impl World {
         let mut nodes = 0;
         let mut engines = 0;
         let mut combat_level_sum = 0_u32;
+        let mut energy_income = 0.0_f32;
+        let mut barrack_energy_drain = 0.0_f32;
         let mut turret_dps_drain = 0.0_f32;
         let mut own_turret_power = 0.0_f32;
         let mut vision_circles = Vec::with_capacity(24);
+
+        let hq_cfg = self.config.building_by_kind(0);
+        let gen_cfg = self.config.building_by_kind(1);
+        let barrack_cfg = self.config.building_by_kind(3);
+        let raider_s = self.config.unit_fast_stats(0);
+        let archer_s = self.config.unit_fast_stats(1);
+        let titan_s = self.config.unit_fast_stats(2);
 
         let node_vr = self.beacon_ext_radius() + self.config.world.node_vision_extra;
         let unit_vr = self.config.world.unit_vision_radius;
@@ -196,8 +209,16 @@ impl World {
                     hq_lvl = b.level;
                     hq_hp = b.hp;
                     hq_max_hp = b.max_hp.max(1);
+                    if let Some(lvl) = hq_cfg.and_then(|c| c.levels.get(usize::from(b.level.saturating_sub(1)))) {
+                        energy_income += lvl.income_per_sec;
+                    }
                 }
-                1 => gens += 1,
+                1 => {
+                    gens += 1;
+                    if let Some(lvl) = gen_cfg.and_then(|c| c.levels.get(usize::from(b.level.saturating_sub(1)))) {
+                        energy_income += lvl.income_per_sec;
+                    }
+                }
                 2 => {
                     turrets += 1;
                     combat_level_sum += u32::from(b.level);
@@ -213,6 +234,16 @@ impl World {
                 3 => {
                     barracks += 1;
                     combat_level_sum += u32::from(b.level);
+                    if let Some(lvl) = barrack_cfg.and_then(|c| c.levels.get(usize::from(b.level.saturating_sub(1)))) {
+                        let utype = (b.meta >> 2) & 0x07;
+                        let (ucost, mult) = match utype {
+                            1 if b.level >= 2 => (archer_s.cost, archer_s.spawn_interval_mult),
+                            2 if b.level >= 3 => (titan_s.cost, titan_s.spawn_interval_mult),
+                            _ => (raider_s.cost, raider_s.spawn_interval_mult),
+                        };
+                        let iv = (lvl.spawn_interval_sec * mult).max(0.5);
+                        barrack_energy_drain += ucost / iv;
+                    }
                 }
                 5 => {
                     nodes += 1;
@@ -305,6 +336,23 @@ impl World {
         };
         let threat_r2 = threat_r * threat_r;
 
+        // Precompute visible enemy zone centers/radii strictly within vision_circles (zero fog-of-war leaks)
+        let mut visible_zone_geom: HashMap<PlayerId, (f32, f32, f32)> = HashMap::new();
+        for (&zid, ez) in &self.zones {
+            if zid == pid {
+                continue;
+            }
+            let in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
+                let dx = ez.x - cx;
+                let dy = ez.y - cy;
+                let lim = cr + ez.radius;
+                dx * dx + dy * dy <= lim * lim
+            });
+            if in_vis {
+                visible_zone_geom.insert(zid, (ez.x, ez.y, ez.radius));
+            }
+        }
+
         let mut enemy_threat_power = 0.0_f32;
         let mut enemy_non_hive_threat_power = 0.0_f32;
         let mut enemy_hive_threat_power = 0.0_f32;
@@ -359,10 +407,10 @@ impl World {
                         enemy_non_hive_threat_power += power;
                     }
                 }
-                if let Some(ez) = self.zones.get(&u.owner_id) {
-                    let edx = u.x - ez.x;
-                    let edy = u.y - ez.y;
-                    let edr = ez.radius + 260.0;
+                if let Some(&(ezx, ezy, ezr)) = visible_zone_geom.get(&u.owner_id) {
+                    let edx = u.x - ezx;
+                    let edy = u.y - ezy;
+                    let edr = ezr + 260.0;
                     if edx * edx + edy * edy <= edr * edr {
                         *visible_def_power.entry(u.owner_id).or_insert(0.0) += power;
                     }
@@ -373,6 +421,8 @@ impl World {
         // Scan visible buildings & global attractors (active + 20s spawn telegraphs, snapshot parity)
         let mut attractors = Vec::new();
         let mut visible_enemy_buildings = Vec::new();
+        let mut visible_enemy_turrets_count = 0_usize;
+        let mut visible_enemy_engines_count = 0_usize;
         // (hq_lvl, hq_hp, hq_max, gens, turrets, turret_pwr)
         let mut vis_b_stats: HashMap<PlayerId, (u8, u32, u32, u16, u16, f32)> = HashMap::new();
         for b in &self.buildings {
@@ -408,6 +458,11 @@ impl World {
                 continue;
             }
             visible_enemy_buildings.push((b.id, b.owner_id, b.kind, bx, by, b.hp));
+            if b.kind == 2 {
+                visible_enemy_turrets_count += 1;
+            } else if b.kind == 6 {
+                visible_enemy_engines_count += 1;
+            }
             let e = vis_b_stats
                 .entry(b.owner_id)
                 .or_insert((1, 1400, 1400, 0, 0, 0.0));
@@ -572,18 +627,7 @@ impl World {
             .map(|h| (h.x, h.y, h.power))
             .collect();
 
-        let mut visible_essence: Vec<(f32, f32, f32)> = Vec::new();
-        for o in &self.essence_orbs {
-            let in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
-                let dx = o.x - cx;
-                let dy = o.y - cy;
-                let lim = cr + 16.0;
-                dx * dx + dy * dy <= lim * lim
-            });
-            if in_vis {
-                visible_essence.push((o.x, o.y, o.amount));
-            }
-        }
+        let visible_essence: Vec<(f32, f32, f32)> = Vec::new();
 
         Some(BotView {
             tick: u64::from(self.tick),
@@ -615,6 +659,8 @@ impl World {
             base_move_target: player.base_move_target,
             base_focus_building_id: player.base_focus_building_id,
             combat_level_sum,
+            energy_income,
+            barrack_energy_drain,
             turret_dps_drain,
             own_turret_power,
             vision_circles,
@@ -633,6 +679,8 @@ impl World {
             enemy_hive_threat_power,
             visible_zones,
             visible_enemy_buildings,
+            visible_enemy_turrets_count,
+            visible_enemy_engines_count,
             visible_enemy_units,
             attractors,
             visible_essence,
