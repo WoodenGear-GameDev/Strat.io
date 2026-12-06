@@ -48,6 +48,52 @@ export interface MatchLeaderboardEntry {
   isSelf?: boolean;
 }
 
+export interface MinimapBase {
+  x: number;
+  y: number;
+  radius: number;
+  isOwn: boolean;
+  topRank?: number;
+  isHive?: boolean;
+}
+
+export interface MinimapHeatZone {
+  x: number;
+  y: number;
+  intensity: number;
+}
+
+export interface MinimapAttractor {
+  x: number;
+  y: number;
+  isRespawning?: boolean;
+}
+
+export interface MinimapTeleportFlash {
+  x: number;
+  y: number;
+  progress: number;
+}
+
+export interface MinimapIntruderMarker {
+  x: number;
+  y: number;
+  tier: number;
+}
+
+export interface MinimapState {
+  mapRadius: number;
+  ring1Radius: number;
+  ring2Radius: number;
+  camX: number;
+  camY: number;
+  bases: readonly MinimapBase[];
+  heatZones?: readonly MinimapHeatZone[];
+  attractors?: readonly MinimapAttractor[];
+  teleportFlashes?: readonly MinimapTeleportFlash[];
+  intruders?: readonly MinimapIntruderMarker[];
+}
+
 export interface HudState {
   energy: number;
   energyCap: number;
@@ -63,6 +109,7 @@ export interface HudState {
   selected: SelectedBuildingState | null;
   gameOver: GameOverState | null;
   matchLeaderboard?: readonly MatchLeaderboardEntry[];
+  minimap?: MinimapState;
 }
 
 export type OnHudAction = (actionCode: HudActionCode, arg: number) => void;

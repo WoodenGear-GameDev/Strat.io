@@ -2,6 +2,7 @@
 // карточка выбранного здания и экран окончания матча.
 
 import "./hud.css";
+import { createMinimapWidget } from "./minimap.js";
 import {
   HudActionCode,
   HudTool,
@@ -519,7 +520,17 @@ export function mountHud(root: HTMLElement, options: HudOptions): HudHandle {
   const lbList = el("ol", "hud-lb-list");
   lbPanel.append(lbHeader, lbList);
 
-  container.append(topLeftStack, lbPanel, squadBar, toolbar, selectedCard, gameOverBackdrop);
+  const minimap = createMinimapWidget();
+
+  container.append(
+    topLeftStack,
+    lbPanel,
+    squadBar,
+    toolbar,
+    selectedCard,
+    minimap.canvas,
+    gameOverBackdrop,
+  );
   root.append(container);
 
   function update(state: HudState): void {
@@ -592,9 +603,12 @@ export function mountHud(root: HTMLElement, options: HudOptions): HudHandle {
     } else {
       gameOverBackdrop.classList.add("hud-hidden");
     }
+
+    minimap.update(state.minimap);
   }
 
   function dispose(): void {
+    minimap.dispose();
     container.remove();
   }
 

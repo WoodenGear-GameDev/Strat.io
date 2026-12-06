@@ -85,6 +85,34 @@ function createInitialState(): HudState {
       { name: "Вы (Mock)", score: 420, isSelf: true },
       { name: "Kestrel", score: 290 },
     ],
+    minimap: {
+      mapRadius: 3200,
+      ring1Radius: 1400,
+      ring2Radius: 2450,
+      camX: -1250,
+      camY: 780,
+      bases: [
+        { x: -1250, y: 780, radius: 180, isOwn: true },
+        { x: 240, y: -310, radius: 210, isOwn: false, topRank: 1 },
+        { x: -480, y: -1120, radius: 195, isOwn: false, topRank: 2 },
+        { x: 1180, y: 620, radius: 185, isOwn: false, topRank: 3 },
+        { x: 640, y: 1420, radius: 170, isOwn: false, isHive: true },
+        { x: -1780, y: -420, radius: 160, isOwn: false },
+      ],
+      heatZones: [
+        { x: -220, y: -480, intensity: 0.85 },
+        { x: 960, y: 420, intensity: 0.55 },
+      ],
+      attractors: [
+        { x: 0, y: 0, isRespawning: false },
+        { x: -1100, y: -1450, isRespawning: true },
+      ],
+      teleportFlashes: [{ x: 420, y: -920, progress: 0.35 }],
+      intruders: [
+        { x: -840, y: 420, tier: 2 },
+        { x: 510, y: 980, tier: 1 },
+      ],
+    },
   };
 }
 

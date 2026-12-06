@@ -29,6 +29,10 @@
   --md-ease: cubic-bezier(0.2, 0, 0, 1);
   --md-shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.28);
   --md-shadow-lg: 0 14px 36px rgba(0, 0, 0, 0.48);
+  --safe-top: max(12px, env(safe-area-inset-top));
+  --safe-right: max(12px, env(safe-area-inset-right));
+  --safe-bottom: max(10px, env(safe-area-inset-bottom));
+  --safe-left: max(12px, env(safe-area-inset-left));
 }
 
 .stratio-hud,
@@ -1057,6 +1061,43 @@
   padding: 10px 8px;
   text-align: left;
   border-bottom: 1px solid var(--md-outline-variant);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Миникарта и мобильный адаптив (в стиле прототипа)                         */
+/* ------------------------------------------------------------------------- */
+
+.hud-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 86px;
+  pointer-events: none;
+  display: block;
+}
+
+@media (max-width: 760px) {
+  .hud-minimap {
+    right: 12px;
+    bottom: 126px;
+  }
+
+  .hud-selected {
+    left: var(--safe-left);
+    transform: none;
+    min-width: 0;
+    width: min(320px, calc(100vw - 116px));
+    padding: 10px 12px;
+  }
+
+  .hud-tool-hotkey {
+    display: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .hud-tool-hotkey {
+    display: none;
+  }
 }
 
 .meta-table th {

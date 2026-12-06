@@ -28,6 +28,12 @@ export {
   type GameOverState,
   type HudState,
   type MatchLeaderboardEntry,
+  type MinimapAttractor,
+  type MinimapBase,
+  type MinimapHeatZone,
+  type MinimapIntruderMarker,
+  type MinimapState,
+  type MinimapTeleportFlash,
   type OnHudAction,
   type SelectedBuildingState,
 } from "./types.js";
