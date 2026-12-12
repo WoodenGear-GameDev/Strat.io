@@ -4,15 +4,15 @@
  * и docs/roadmap.md (Этап A.1 — базовое окно браузера).
  */
 import { Application } from "pixi.js";
-import initWasm, { engine_ready } from "./wasm-pkg/stratio_wasm";
+import { mountStage } from "./renderer/stage";
+import initWasm, { unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
-/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и монтирует канвас в DOM. */
+/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и рисует базовый гекс. */
 async function bootstrap(): Promise<void> {
   // Сначала загружаем бинарник .wasm — до этого вызывать функции из Rust нельзя.
   await initWasm();
-  console.info(engine_ready());
 
   const app = new Application();
 
@@ -25,4 +25,5 @@ async function bootstrap(): Promise<void> {
   });
 
   document.body.appendChild(app.canvas);
+  mountStage(app, unit_hex_vertices());
 }
