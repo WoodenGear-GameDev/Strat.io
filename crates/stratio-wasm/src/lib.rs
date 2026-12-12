@@ -6,13 +6,19 @@ use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 use stratio_core::BalanceConfig;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-/// Возвращает радиус одного гекса в мировых пикселях из `balance/world.toml`.
+/// Возвращает базовую геометрию арены из `balance/world.toml` одним типизированным объектом.
 ///
-/// Читает значение через `BalanceConfig::embedded()` из общего ядра `stratio-core`,
-/// чтобы клиент и будущий сервер всегда использовали одно и то же число.
+/// Читает значения через `BalanceConfig::embedded()` из общего ядра `stratio-core`,
+/// чтобы клиент и будущий сервер всегда использовали идентичные числа.
 #[wasm_bindgen]
-pub fn hex_size() -> f32 {
-    BalanceConfig::embedded().world.hex_size
+pub fn arena_config() -> ArenaConfig {
+    let world = BalanceConfig::embedded().world;
+    ArenaConfig {
+        hex_size: world.hex_size,
+        ring1_radius: world.ring1_radius,
+        ring2_radius: world.ring2_radius,
+        map_radius: world.map_radius,
+    }
 }
 
 /// Возвращает координаты 6 вершин правильного pointy-top гекса (острой вершиной вверх)
@@ -43,4 +49,21 @@ pub fn unit_hex_vertices() -> Vec<f32> {
 
     // В Rust последняя строка без `;` означает возврат значения из функции (аналог `return vertices;`).
     vertices
+}
+
+/// Типизированная структура параметров арены, передаваемая из Rust в TypeScript.
+///
+/// Атрибут `#[wasm_bindgen]` над структурой генерирует в JS/TS класс `ArenaConfig`
+/// с готовыми геттерами для каждого `pub`-поля (`arena.hex_size`, `arena.ring1_radius` и т. д.)
+/// и методом `.free()` для освобождения памяти WASM после чтения.
+#[wasm_bindgen]
+pub struct ArenaConfig {
+    /// Радиус описанной окружности одного гекса в мировых пикселях.
+    pub hex_size: f32,
+    /// Радиус Кольца 1 от центра арены `(0, 0)`.
+    pub ring1_radius: f32,
+    /// Радиус Кольца 2 от центра арены `(0, 0)`.
+    pub ring2_radius: f32,
+    /// Внешний радиус Кольца 3 и всей арены.
+    pub map_radius: f32,
 }

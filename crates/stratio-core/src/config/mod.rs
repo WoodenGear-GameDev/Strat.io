@@ -39,4 +39,10 @@ pub struct BalanceConfig {
 pub struct WorldConfig {
     /// Радиус описанной окружности одного гекса в мировых пикселях (`balance.json: hex_size`).
     pub hex_size: f32,
+    /// Внешняя граница Кольца 1 (зона спавна и баз Lv1; `balance.json: ring1_radius`).
+    pub ring1_radius: f32,
+    /// Внешняя граница Кольца 2 (зона баз Lv2; `balance.json: ring2_radius`).
+    pub ring2_radius: f32,
+    /// Внешняя граница Кольца 3 и всей круглой арены (`balance.json: map_radius`).
+    pub map_radius: f32,
 }

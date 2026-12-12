@@ -5,11 +5,11 @@
  */
 import { Application } from "pixi.js";
 import { mountStage } from "./renderer/stage";
-import initWasm, { hex_size, unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
+import initWasm, { arena_config, unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
-/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и рисует базовый гекс. */
+/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и рисует арену с Ядром. */
 async function bootstrap(): Promise<void> {
   // Сначала загружаем бинарник .wasm — до этого вызывать функции из Rust нельзя.
   await initWasm();
@@ -25,5 +25,14 @@ async function bootstrap(): Promise<void> {
   });
 
   document.body.appendChild(app.canvas);
-  mountStage(app, unit_hex_vertices(), hex_size());
+
+  // `arena_config()` выделяет структуру в памяти WASM (в отличие от Dart, у WASM нет GC).
+  // Блок `try / finally` гарантирует вызов `arena.free()` сразу после того, как `mountStage`
+  // прочитает нужные числа.
+  const arena = arena_config();
+  try {
+    mountStage(app, unit_hex_vertices(), arena);
+  } finally {
+    arena.free();
+  }
 }

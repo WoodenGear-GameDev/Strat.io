@@ -3,3 +3,8 @@
 
 # Радиус описанной окружности одного гекса в мировых пикселях (balance.json: world.hex_size).
 hex_size = 34.0
+
+# Радиусы 3 концентрических зон арены от центра (0, 0) (balance.json: world.ring1_radius, ring2_radius, map_radius).
+ring1_radius = 2050.0
+ring2_radius = 3300.0
+map_radius = 4500.0
