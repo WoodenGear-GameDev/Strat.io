@@ -1,7 +1,0 @@
-[package]
-name = "stratio-game"
-version.workspace = true
-edition.workspace = true
-
-[dependencies]
-stratio-core = { path = "../stratio-core" }

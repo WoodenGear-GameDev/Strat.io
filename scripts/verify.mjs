@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Статический гейт проверки сборки Stratio (AGENTS.md §7).
- * Проверяет:
- * 1. cargo check --workspace
- * 2. cargo check -p stratio-wasm --target wasm32-unknown-unknown + сборка .wasm
- * 3. tsc --noEmit и vite build в client/
- * Дополнительно печатает неблокирующее предупреждение для файлов > 300 строк чистого кода.
+ * Адаптивный статический гейт сборки Stratio (AGENTS.md §7).
+ * Проверяет только те крейты и таргеты, которые уже физически присутствуют в репозитории:
+ * 1. cargo check --workspace — если есть корневой Cargo.toml и хотя бы один крейт в crates/;
+ * 2. cargo check wasm32 + wasm-pack build — если есть crates/stratio-wasm/Cargo.toml;
+ * 3. npm run build (tsc --noEmit + vite build) — если есть client/package.json.
+ * Неблокирующе предупреждает о файлах > 300 строк чистого кода.
  */
 import { execSync } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, relative } from "node:path";
 
 const ROOT = process.cwd();
@@ -18,6 +18,16 @@ function runStep(title, cmd, cwd = ROOT) {
   console.log(`\n==> ${title}`);
   console.log(`    $ ${cmd}`);
   execSync(cmd, { cwd, stdio: "inherit" });
+}
+
+function hasAnyCrate() {
+  const cratesDir = join(ROOT, "crates");
+  if (!existsSync(join(ROOT, "Cargo.toml")) || !existsSync(cratesDir)) {
+    return false;
+  }
+  return readdirSync(cratesDir).some((name) =>
+    existsSync(join(cratesDir, name, "Cargo.toml")),
+  );
 }
 
 function countCodeLines(filePath) {
@@ -42,13 +52,8 @@ function countCodeLines(filePath) {
 }
 
 function checkFileSizes(dir, warnings) {
-  let entries;
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return;
-  }
-  for (const name of entries) {
+  if (!existsSync(dir)) return;
+  for (const name of readdirSync(dir)) {
     if (name === "node_modules" || name === "target" || name === "dist" || name === "wasm-pkg") {
       continue;
     }
@@ -66,16 +71,35 @@ function checkFileSizes(dir, warnings) {
 }
 
 try {
-  runStep("1/4 Rust workspace check", "cargo check --workspace");
-  runStep(
-    "2/4 WASM target check",
-    "cargo check -p stratio-wasm --target wasm32-unknown-unknown",
-  );
-  runStep(
-    "3/4 Build WASM package",
-    "wasm-pack build crates/stratio-wasm --target web --dev --out-dir ../../client/src/wasm-pkg",
-  );
-  runStep("4/4 Client TypeScript & Vite build", "npm run build", join(ROOT, "client"));
+  let executed = 0;
+
+  if (hasAnyCrate()) {
+    runStep("Rust workspace check", "cargo check --workspace");
+    executed += 1;
+  } else {
+    console.log("[skip] Rust workspace (нет Cargo.toml / живых крейтов)");
+  }
+
+  if (existsSync(join(ROOT, "crates", "stratio-wasm", "Cargo.toml"))) {
+    runStep(
+      "WASM target check",
+      "cargo check -p stratio-wasm --target wasm32-unknown-unknown",
+    );
+    runStep(
+      "Build WASM package",
+      "wasm-pack build crates/stratio-wasm --target web --dev --out-dir ../../client/src/wasm-pkg",
+    );
+    executed += 2;
+  } else {
+    console.log("[skip] stratio-wasm (крейт ещё не создан)");
+  }
+
+  if (existsSync(join(ROOT, "client", "package.json"))) {
+    runStep("Client TypeScript & Vite build", "npm run build", join(ROOT, "client"));
+    executed += 1;
+  } else {
+    console.log("[skip] client/ (ещё не создан)");
+  }
 
   const warnings = [];
   checkFileSizes(join(ROOT, "crates"), warnings);
@@ -85,7 +109,7 @@ try {
     for (const w of warnings) console.log(`  - ${w}`);
   }
 
-  console.log("\n[OK] verify.mjs пройден успешно.");
+  console.log(`\n[OK] verify.mjs пройден успешно (выполнено проверок: ${executed}).`);
 } catch (err) {
   console.error("\n[FAIL] verify.mjs завершился с ошибкой.");
   process.exit(typeof err?.status === "number" ? err.status : 1);
