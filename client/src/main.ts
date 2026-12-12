@@ -5,7 +5,7 @@
  */
 import { Application } from "pixi.js";
 import { mountStage } from "./renderer/stage";
-import initWasm, { unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
+import initWasm, { hex_size, unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
@@ -25,5 +25,5 @@ async function bootstrap(): Promise<void> {
   });
 
   document.body.appendChild(app.canvas);
-  mountStage(app, unit_hex_vertices());
+  mountStage(app, unit_hex_vertices(), hex_size());
 }

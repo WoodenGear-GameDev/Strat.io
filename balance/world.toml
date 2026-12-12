@@ -1,0 +1,5 @@
+# Игровые параметры мира и геометрии арены (docs/architecture.md §3).
+# Значения переносятся 1-в-1 из stratio-vibe-prototype/config/balance.json по мере нужды (Just-In-Time).
+
+# Радиус описанной окружности одного гекса в мировых пикселях (balance.json: world.hex_size).
+hex_size = 34.0

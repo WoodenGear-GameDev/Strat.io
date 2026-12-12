@@ -7,4 +7,5 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
+stratio-core = { path = "../stratio-core" }
 wasm-bindgen = "0.2"

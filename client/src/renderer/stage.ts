@@ -5,13 +5,18 @@
  */
 import { type Application, Graphics } from "pixi.js";
 
-/** Создаёт слой базового гекса, рисует его по вершинам из WASM и держит в центре экрана. */
-export function mountStage(app: Application, unitVertices: Float32Array): void {
+/**
+ * Создаёт слой базового гекса, рисует его по единичным вершинам и радиусу `hexRadius`
+ * из `balance/world.toml` (через `stratio-wasm`) и держит в центре экрана.
+ */
+export function mountStage(
+  app: Application,
+  unitVertices: Float32Array,
+  hexRadius: number,
+): void {
   const hex = new Graphics();
 
-  // Временный экранный радиус для Этапа A.1 (до появления камеры и world.toml в Этапе A.2).
-  const previewRadius = 56;
-  drawHex(hex, unitVertices, previewRadius);
+  drawHex(hex, unitVertices, hexRadius);
   centerHex(app, hex);
 
   app.stage.addChild(hex);

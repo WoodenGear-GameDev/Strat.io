@@ -3,7 +3,17 @@
 //! и docs/roadmap.md (Этап A.1 — минимальная связка WASM <-> TS).
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
+use stratio_core::BalanceConfig;
 use wasm_bindgen::prelude::wasm_bindgen;
+
+/// Возвращает радиус одного гекса в мировых пикселях из `balance/world.toml`.
+///
+/// Читает значение через `BalanceConfig::embedded()` из общего ядра `stratio-core`,
+/// чтобы клиент и будущий сервер всегда использовали одно и то же число.
+#[wasm_bindgen]
+pub fn hex_size() -> f32 {
+    BalanceConfig::embedded().world.hex_size
+}
 
 /// Возвращает координаты 6 вершин правильного pointy-top гекса (острой вершиной вверх)
 /// с центром в `(0, 0)` и радиусом `1.0`.

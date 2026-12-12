@@ -7,24 +7,28 @@
 - Проверка и сборка WASM + клиента: `node scripts/verify.mjs`.
 
 ## Сквозная цепочка исполнения
-- `node scripts/verify.mjs` → `cargo check --workspace` → `cargo check wasm32` → `wasm-pack build` (генерирует `client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Браузер: `client/index.html` → `client/src/main.ts` (`bootstrap()`) → `await initWasm()` → `PIXI.Application` (`await app.init`) → `unit_hex_vertices()` (`crates/stratio-wasm/src/lib.rs`) → `mountStage()` (`client/src/renderer/stage.ts`: рисует гекс и держит его в центре окна при ресайзе).
+- `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
+- Браузер: `client/index.html` → `client/src/main.ts` (`bootstrap()`) → `await initWasm()` → `hex_size()` (`stratio-wasm` → `BalanceConfig::embedded()` в `stratio-core` ← `balance/world.toml`) + `unit_hex_vertices()` → `mountStage()` (`client/src/renderer/stage.ts`: рисует гекс радиуса `34` в центре окна).
 
 ## Живые файлы в репозитории
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
 | `rust-toolchain.toml` | Фиксирует канал Rust (`stable`) и таргет `wasm32-unknown-unknown`. |
-| `Cargo.toml` | Корневой Rust-воркспейс (`crates/stratio-wasm`). |
+| `Cargo.toml` | Корневой Rust-воркспейс (`crates/stratio-core`, `crates/stratio-wasm`). |
 | `scripts/verify.mjs` | Адаптивный гейт сборки (`cargo check`, `wasm-pack`, `tsc`, `vite build`). |
-| `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Экспортирует `unit_hex_vertices()` (6 вершин единичного pointy-top гекса) в TS. |
+| `balance/world.toml` | Централизованные параметры мира (сейчас: `hex_size = 34.0`). |
+| `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
+| `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: подключает `config` и реэкспортирует `BalanceConfig`. |
+| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `balance/world.toml`. |
+| `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
+| `crates/stratio-wasm/src/lib.rs` | Экспортирует `hex_size()` и `unit_hex_vertices()` в TypeScript. |
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
-| `client/src/main.ts` | Загружает `stratio-wasm`, поднимает PixiJS v8 и передаёт вершины гекса в `stage.ts`. |
-| `client/src/renderer/stage.ts` | Рисует базовый гекс через `PIXI.Graphics` и держит его в центре при ресайзе окна. |
+| `client/src/main.ts` | Загружает `stratio-wasm`, поднимает PixiJS v8 и передаёт геометрию и `hex_size` в `stage.ts`. |
+| `client/src/renderer/stage.ts` | Рисует гекс через `PIXI.Graphics` в реальном `hex_size` и держит в центре при ресайзе. |
 
 ## Текущий статус
-- **Этап A.1 полностью завершён (A.1.1–A.1.3):** живое окно браузера с PixiJS v8, рабочий мост `stratio-wasm` и отрисовка pointy-top гекса в центре экрана.
-- Следующий этап — **Этап A.2** (`crates/stratio-core/`, `balance/world.toml`, 3 кольца, аксиальная сетка, камера `База`, `PointerEvent` + хоткеи).
+- **Микрошаг A.2.1 завершён:** рождены `stratio-core` и `balance/world.toml`, гекс рисуется в реальном `hex_size = 34.0` из конфига.
+- Следующий микрошаг — **A.2.2** (3 кольца арены в `balance/world.toml` и `stratio-core/src/world/rings.rs` + отрисовка Ядра и контуров 3 колец).
