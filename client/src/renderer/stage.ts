@@ -4,11 +4,11 @@
  * и docs/roadmap.md (Этап A.2 — отрисовка Ядра и контуров 3 колец арены).
  */
 import { type Application, Container, Graphics } from "pixi.js";
-import type { ArenaConfig } from "../wasm-pkg/stratio_wasm";
+import { type ArenaConfig, snap_to_hex } from "../wasm-pkg/stratio_wasm";
 
 /**
- * Создаёт мировой контейнер `world`, рисует внутри него 3 концентрических кольца арены
- * и Ядро в точке `(0, 0)`, и подгоняет масштаб под текущее окно.
+ * Создаёт мировой контейнер `world`, рисует внутри него 3 концентрических кольца арены,
+ * Ядро в точке `(0, 0)` и полупрозрачный контур подсветки гекса под курсором (`hoverHex`).
  */
 export function mountStage(
   app: Application,
@@ -16,7 +16,7 @@ export function mountStage(
   arena: ArenaConfig,
 ): void {
   // `Container` группирует все объекты игрового мира (как `Transform` + `Stack` в Flutter):
-  // когда мы сдвигаем или масштабируем `world`, кольца и Ядро двигаются вместе как единое целое.
+  // когда мы сдвигаем или масштабируем `world`, кольца, Ядро и подсветка двигаются вместе.
   const world = new Container();
 
   const rings = new Graphics();
@@ -24,20 +24,46 @@ export function mountStage(
   world.addChild(rings);
 
   const hqHex = new Graphics();
-  drawHex(hqHex, unitVertices, arena.hex_size);
+  drawHex(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
   world.addChild(hqHex);
+
+  // Полупрозрачный контур, который прыгает по центрам гексов вслед за курсором.
+  // Пока курсор не зашёл на канвас, держим его скрытым (`visible = false`).
+  const hoverHex = new Graphics();
+  drawHex(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.22);
+  hoverHex.visible = false;
+  world.addChild(hoverHex);
 
   app.stage.addChild(world);
 
-  // Копируем `map_radius` в обычное JS-число прямо сейчас: сразу после выхода из `mountStage`
-  // вызывающий код освободит WASM-объект `arena.free()`, поэтому колбэк `resize` не должен
-  // обращаться к `arena` позже.
-  const mapRadius = arena.map_radius;
-  fitArenaToScreen(app, world, mapRadius);
+  centerWorldOnHq(app, world);
 
-  // При изменении размера окна (`resizeTo: window`) заново центрируем и подгоняем масштаб.
+  // При изменении размера окна (`resizeTo: window`) удерживаем Ядро в центре экрана.
   app.renderer.on("resize", () => {
-    fitArenaToScreen(app, world, mapRadius);
+    centerWorldOnHq(app, world);
+  });
+
+  // Отслеживаем движение мыши/стилуса/пальца и спрашиваем у Rust, над каким гексом курсор.
+  app.canvas.addEventListener("pointermove", (event) => {
+    const rect = app.canvas.getBoundingClientRect();
+    // `world.toLocal(...)` переводит пиксели экрана в мировые координаты контейнера `world`
+    // (полный аналог `RenderBox.globalToLocal` в Flutter — сам учитывает сдвиг и масштаб).
+    const worldPoint = world.toLocal({
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+    });
+
+    const snap = snap_to_hex(worldPoint.x, worldPoint.y);
+    try {
+      hoverHex.position.set(snap.center_x, snap.center_y);
+      hoverHex.visible = true;
+    } finally {
+      snap.free();
+    }
+  });
+
+  app.canvas.addEventListener("pointerleave", () => {
+    hoverHex.visible = false;
   });
 }
 
@@ -68,7 +94,14 @@ function drawRings(graphics: Graphics, arena: ArenaConfig): void {
  * `unitVertices` — плоский массив из 12 чисел `[x0, y0, x1, y1, ..., x5, y5]`
  * для гекса радиуса `1.0`.
  */
-function drawHex(graphics: Graphics, unitVertices: Float32Array, radius: number): void {
+function drawHex(
+  graphics: Graphics,
+  unitVertices: Float32Array,
+  radius: number,
+  fillColor: number,
+  strokeColor: number,
+  fillAlpha: number,
+): void {
   // Чтобы равномерно увеличить фигуру вокруг `(0, 0)` в `radius` раз (без сплющивания),
   // нужно умножить на `radius` и X, и Y каждой вершины одинаково.
   // Поэтому один цикл проходит по всем 12 числам подряд — на выходе остаётся
@@ -82,19 +115,16 @@ function drawHex(graphics: Graphics, unitVertices: Float32Array, radius: number)
   // и сам соединяет 6 вершин отрезками по кругу в замкнутый шестиугольник.
   graphics
     .poly(scaledPoints)
-    .fill({ color: 0x1a2639 })
-    .stroke({ width: 2, color: 0x4cc9f0 });
+    .fill({ color: fillColor, alpha: fillAlpha })
+    .stroke({ width: 2, color: strokeColor });
 }
 
 /**
- * Ставит мировой центр `(0, 0)` в середину экрана и подбирает временный масштаб так,
- * чтобы вся арена диаметром `mapRadius * 2` целиком помещалась в окно с небольшим отступом.
- * (В микрошаге A.2.4 этот временный зум заменится настоящей камерой `База`.)
+ * Ставит мировой центр `(0, 0)` (Ядро) в середину экрана в масштабе `1.0`,
+ * чтобы гексы и их подсветка под курсором были видны в реальном игровом размере.
+ * (В микрошаге A.2.4 сюда подключится полноценная камера `База` с зумом и паном.)
  */
-function fitArenaToScreen(app: Application, world: Container, mapRadius: number): void {
-  const minSide = Math.min(app.screen.width, app.screen.height);
-  const scale = minSide / (mapRadius * 2.15);
-
+function centerWorldOnHq(app: Application, world: Container): void {
   world.position.set(app.screen.width / 2, app.screen.height / 2);
-  world.scale.set(scale);
+  world.scale.set(1);
 }

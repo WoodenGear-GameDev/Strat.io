@@ -4,6 +4,7 @@
 //! без сети, асинхронности, системного времени ОС и доступа к ФС в рантайме.
 
 pub mod config;
+pub mod grid;
 
 // Реэкспорт, чтобы внешние крейты писали `stratio_core::BalanceConfig`
 // вместо более длинного `stratio_core::config::BalanceConfig`.

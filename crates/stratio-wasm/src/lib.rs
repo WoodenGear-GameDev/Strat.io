@@ -4,7 +4,26 @@
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 use stratio_core::BalanceConfig;
+use stratio_core::grid::{axial_to_pixel, pixel_to_axial};
 use wasm_bindgen::prelude::wasm_bindgen;
+
+/// Переводит мировую точку `(world_x, world_y)` (например, позицию курсора) в ближайший
+/// целый гекс сетки и сразу возвращает его координаты `(q, r)` и мировой центр `(center_x, center_y)`.
+///
+/// Все расчёты гексов идут строго через `stratio-core` — в TypeScript нет формул сетки.
+#[wasm_bindgen]
+pub fn snap_to_hex(world_x: f32, world_y: f32) -> HexSnap {
+    let hex_size = BalanceConfig::embedded().world.hex_size;
+    let coord = pixel_to_axial(world_x, world_y, hex_size);
+    let (center_x, center_y) = axial_to_pixel(coord, hex_size);
+
+    HexSnap {
+        q: coord.q,
+        r: coord.r,
+        center_x,
+        center_y,
+    }
+}
 
 /// Возвращает базовую геометрию арены из `balance/world.toml` одним типизированным объектом.
 ///
@@ -66,4 +85,17 @@ pub struct ArenaConfig {
     pub ring2_radius: f32,
     /// Внешний радиус Кольца 3 и всей арены.
     pub map_radius: f32,
+}
+
+/// Результат привязки мировой точки к ближайшему гексу сетки для отрисовки подсветки (hover).
+#[wasm_bindgen]
+pub struct HexSnap {
+    /// Аксиальная координата `q` гекса под курсором.
+    pub q: i32,
+    /// Аксиальная координата `r` гекса под курсором.
+    pub r: i32,
+    /// Мировая координата X центра этого гекса (куда поставить контур подсветки).
+    pub center_x: f32,
+    /// Мировая координата Y центра этого гекса (куда поставить контур подсветки).
+    pub center_y: f32,
 }
