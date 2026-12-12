@@ -1,5 +1,8 @@
 # Архитектура и симуляция Stratio
 
+> [!NOTE]
+> Этот документ описывает **целевую архитектуру и контракты** проекта, а не объём кода для первого коммита. Все крейты, модули, поля структур, 7 файлов `balance/*.toml`, 6 плоских буферов WASM, пакеты протокола и эндпоинты вводятся **инкрементально (Just-In-Time)** — строго в тот микрошаг, когда реализуется соответствующая фича (см. `AGENTS.md` и `docs/current_map.md`).
+
 ## 1. Общая топология и единый домен
 Система состоит из двух независимых Rust-сервисов и браузерного клиента за единым обратным прокси (Nginx / Caddy, терминирующим HTTPS и WSS). На старте работает **одна игровая нода** и **одна комната** (`room_id = 0`):
 - **`/` -> статика `client/`** (обязательное сжатие `brotli`/`gzip` для `.wasm` — уменьшает загрузку на мобильных в 3–4 раза).
@@ -26,9 +29,10 @@
     │   ├── architecture.md
     │   ├── network_and_meta.md
     │   ├── client_and_controls.md
-    │   └── roadmap.md
+    │   ├── roadmap.md
+    │   └── current_map.md          # Живая карта текущего кода (строго <= 60 строк)
     ├── scripts/
-    │   └── verify.mjs              # Статический гейт сборки (Rust + WASM + TS)
+    │   └── verify.mjs              # Адаптивный статический гейт (проверяет только существующие крейты/таргеты)
     ├── crates/
     │   ├── stratio-core/src/       # Чистая симуляция (0 зависимостей от сети/БД/WASM/ФС/Instant)
     │   │   ├── lib.rs
@@ -42,8 +46,8 @@
     │   │   ├── movement/           # engine.rs, teleport.rs, push.rs (диски Ядра/Узлов)
     │   │   ├── drone/              # model.rs, spawner.rs, steering.rs
     │   │   ├── combat/             # targeting.rs (Sticky + Shared Breach + next_focus), los.rs, hitscan.rs, melee.rs
-    │   │   ├── attractor/          # (Трек C) model.rs, damage.rs (разрушаемые HP-Аттракторы)
-    │   │   └── ai/                 # (Трек C) mod.rs (AiState + заглушка collect_ai_commands), pvp_bot.rs, hive.rs, director.rs
+    │   │   ├── attractor/          # (добавляется на Треке C) model.rs, damage.rs (разрушаемые HP-Аттракторы)
+    │   │   └── ai/                 # (добавляется на Треке C) mod.rs (AiState + collect_ai_commands), pvp_bot.rs, hive.rs, director.rs
     │   ├── stratio-protocol/src/   # Общие сетевые контракты и HMAC
     │   │   ├── lib.rs
     │   │   ├── auth/               # join_token.rs, hmac.rs
@@ -72,7 +76,7 @@
     └── client/src/                 # Тонкий TypeScript-драйвер (Vite + PixiJS v8)
         ├── main.ts
         ├── styles/                 # Стили UI (адаптация визуала прототипа)
-        ├── transport/              # ws.ts, mock.ts (?mock=1)
+        ├── transport/              # ws.ts (Этап A.4), mock.ts (?mock=1, добавляется при старте B.1)
         ├── renderer/               # stage.ts, atlas.ts, buildings.ts, drones.ts, fx.ts, preview.ts, minimap.ts
         ├── hud/                    # bridge.ts (контракт), index.ts, stats.ts, toolbar.ts, tactical_bar.ts, selection.ts, leaderboard.ts
         └── lobby/                  # api.ts, auth_panel.ts, rankings.ts
@@ -80,7 +84,7 @@
 *(Пост-игровые инструменты — `src-tauri/`, headless-симулятор `crates/stratio-sim/` и внешнее логирование телеметрии — добавляются отдельно после релиза основной игры, не загрязняя `stratio-core`.)*
 
 ## 3. Централизованный баланс (`balance/*.toml`)
-- Все игровые параметры хранятся в 7 доменных TOML-файлах в корневой папке `balance/` (`world.toml`, `buildings.toml`, `combat.toml`, `drones.toml`, `economy.toml`, `pve.toml`, `ai.toml`).
+- В целевой архитектуре игровые параметры распределяются по 7 доменным TOML-файлам в корневой папке `balance/` (`world.toml`, `buildings.toml`, `combat.toml`, `drones.toml`, `economy.toml`, `pve.toml`, `ai.toml`). Каждый файл и каждый ключ добавляются **по мере реализации соответствующей механики (Just-In-Time)**, а не пустыми файлами на старте.
 - **Правило стартовых значений:** при создании `balance/*.toml` все числовые таблицы (геометрия, 3 кольца, 6 зданий, 3 дрона, экономика, ремонт/продажа, телепорт, обзор, красный туман, награды за убийства/Аттракторы) переносятся **1-в-1 из `stratio-vibe-prototype/config/balance.json`**, со следующими явными исключениями:
   1. удаляются `projectile_speed` (переход на чистый `hitscan`);
   2. удаляются параметры `EssenceOrb` (отказ от физических орбов);
@@ -150,7 +154,7 @@
 
 ## 8. Фиксированный тик 20 Гц (`50` мс), движение и бой
 Каждый тик в `stratio-core/src/tick.rs` проходит 6 фаз:
-1. **Приём приказов:** разбор `GameCommand` игроков (с лимитом команд за тик и фиксацией `last_ack_seq`), вызов `ai::collect_ai_commands(&WorldState, &mut AiState, &BalanceConfig) -> (Vec<(ParticipantId, GameCommand)>, Vec<RoomAction>)` (на Треке C; `AiState` хранится отдельно рядом с `WorldState`) и исполнение системных `RoomAction` (спавн/деспавн PvP-ботов, Аттракторов и Улья).
+1. **Приём приказов:** разбор `GameCommand` игроков (с лимитом команд за тик и фиксацией `last_ack_seq`); после подключения Трека C здесь же вызывается `ai::collect_ai_commands(&WorldState, &mut AiState, &BalanceConfig) -> (Vec<(ParticipantId, GameCommand)>, Vec<RoomAction>)` (`AiState` хранится отдельно рядом с `WorldState`) и исполняются системные `RoomAction` (спавн/деспавн PvP-ботов, Аттракторов и Улья).
 2. **Экономика и стройка:** генерация Энергии (с сохранением оверкапа), спавн дронов в активных Казармах по локальному `supply` (при `auto_reinforce = true` и заданной `SquadTarget` дрон сразу уходит в отряд), обработка стройки/апгрейдов/продаж/плавного ремонта/мгновенной смены режима Турели и настроек Казармы, тик таймеров руин, щитов, таймаутов `Disconnected` (`30` с) и Аттракторов.
 3. **Движение (`movement/`, `drone/`):**
    - **Движки и гравитация (`engine.rs`, `rings.rs`):** скорость базы `min(sum(thrust) / max(sum(mass), 1), 155)`; при фокусе на вражеском здании база сама подлетает на `max(zr + max_turret_range * 0.85 - 28, zr + 50)`; `step_mass_gravity` по 3 кольцам; перенос патрульных дронов вместе с базой в радиусе `zr + 120`;
