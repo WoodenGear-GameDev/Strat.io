@@ -14,10 +14,17 @@ import { extname, join, relative } from "node:path";
 const ROOT = process.cwd();
 const SOFT_CODE_LINE_LIMIT = 300;
 
-function runStep(title, cmd, cwd = ROOT) {
+function rustCheckEnv() {
+  const denyFlags = "-D dead_code -D unused";
+  const existing = process.env.RUSTFLAGS?.trim();
+  const rustflags = existing ? `${existing} ${denyFlags}` : denyFlags;
+  return { ...process.env, RUSTFLAGS: rustflags };
+}
+
+function runStep(title, cmd, cwd = ROOT, env = process.env) {
   console.log(`\n==> ${title}`);
   console.log(`    $ ${cmd}`);
-  execSync(cmd, { cwd, stdio: "inherit" });
+  execSync(cmd, { cwd, env, stdio: "inherit" });
 }
 
 function hasAnyCrate() {
@@ -74,7 +81,7 @@ try {
   let executed = 0;
 
   if (hasAnyCrate()) {
-    runStep("Rust workspace check", "cargo check --workspace");
+    runStep("Rust workspace check", "cargo check --workspace", ROOT, rustCheckEnv());
     executed += 1;
   } else {
     console.log("[skip] Rust workspace (нет Cargo.toml / живых крейтов)");
@@ -84,6 +91,8 @@ try {
     runStep(
       "WASM target check",
       "cargo check -p stratio-wasm --target wasm32-unknown-unknown",
+      ROOT,
+      rustCheckEnv(),
     );
     runStep(
       "Build WASM package",
