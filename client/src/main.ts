@@ -4,11 +4,16 @@
  * и docs/roadmap.md (Этап A.1 — базовое окно браузера).
  */
 import { Application } from "pixi.js";
+import initWasm, { engine_ready } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
-/** Поднимает полноэкранную сцену PixiJS v8 и монтирует её канвас в DOM. */
+/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и монтирует канвас в DOM. */
 async function bootstrap(): Promise<void> {
+  // Сначала загружаем бинарник .wasm — до этого вызывать функции из Rust нельзя.
+  await initWasm();
+  console.info(engine_ready());
+
   const app = new Application();
 
   // В PixiJS v8 рендерер (WebGL/WebGPU) выбирается асинхронно через init(),

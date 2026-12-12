@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/stratio-wasm"]
+resolver = "2"
