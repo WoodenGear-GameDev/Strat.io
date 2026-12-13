@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::axial::{AxialCoord, axial_to_pixel};
+use super::axial::{self, AxialCoord};
 
 /// Допуск `f32` при проверке попадания точки внутрь окружности.
 const CIRCLE_EPS: f32 = 1e-3;
@@ -40,7 +40,7 @@ pub fn open_hexes_enclosing_circle(open_hexes: &HashSet<AxialCoord>, hex_size: f
 
     let mut centers = Vec::with_capacity(open_hexes.len());
     for &hex in open_hexes {
-        let (x, y) = axial_to_pixel(hex, hex_size);
+        let (x, y) = axial::axial_to_pixel(hex, hex_size);
         centers.push(Point { x, y });
     }
 

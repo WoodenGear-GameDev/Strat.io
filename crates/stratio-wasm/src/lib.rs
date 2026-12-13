@@ -8,10 +8,7 @@ mod input;
 use std::collections::HashSet;
 
 use stratio_core::BalanceConfig;
-use stratio_core::grid::{
-    AxialCoord, Rhombus, axial_to_pixel, core_hex_radius, insert_hex_disk, nearest_rhombus,
-    open_hexes_enclosing_circle, pixel_to_axial, unit_hex_vertex, unit_rhombus_vertices,
-};
+use stratio_core::grid::{self, AxialCoord, Rhombus};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
@@ -101,7 +98,7 @@ impl ClientApp {
     pub fn arena_config(&self) -> ArenaConfig {
         let world = &self.balance.world;
         let open_hexes = self.open_hexes();
-        let welzl = open_hexes_enclosing_circle(&open_hexes, world.hex_size);
+        let welzl = grid::open_hexes_enclosing_circle(&open_hexes, world.hex_size);
         ArenaConfig {
             hex_size: world.hex_size,
             ring1_radius: world.ring1_radius,
@@ -122,7 +119,7 @@ impl ClientApp {
         let mut centers = Vec::with_capacity(open_hexes.len() * 2);
 
         for coord in open_hexes {
-            let (cx, cy) = axial_to_pixel(coord, hex_size);
+            let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
             centers.push(cx);
             centers.push(cy);
         }
@@ -136,7 +133,7 @@ impl ClientApp {
     pub fn unit_hex_vertices(&self) -> Vec<f32> {
         let mut vertices = Vec::with_capacity(12);
         for i in 0..6 {
-            let (vx, vy) = unit_hex_vertex(i);
+            let (vx, vy) = grid::unit_hex_vertex(i);
             vertices.push(vx);
             vertices.push(vy);
         }
@@ -147,7 +144,7 @@ impl ClientApp {
     /// в плоском массиве из 8 чисел `[x0, y0, x1, y1, x2, y2, x3, y3]`.
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> {
         let rhombus = Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0);
-        unit_rhombus_vertices(rhombus).to_vec()
+        grid::unit_rhombus_vertices(rhombus).to_vec()
     }
 
     /// Возвращает текущее экранное положение и масштаб мирового контейнера `world` для PixiJS.
@@ -259,9 +256,9 @@ impl ClientApp {
 
         let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
         let hex_size = self.balance.world.hex_size;
-        let coord = pixel_to_axial(world_x, world_y, hex_size);
-        let rhombus = nearest_rhombus(world_x, world_y, coord, hex_size);
-        let (center_x, center_y) = axial_to_pixel(coord, hex_size);
+        let coord = grid::pixel_to_axial(world_x, world_y, hex_size);
+        let rhombus = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+        let (center_x, center_y) = grid::axial_to_pixel(coord, hex_size);
 
         Some(HexSnap {
             q: coord.q,
@@ -275,7 +272,7 @@ impl ClientApp {
     /// Собирает множество открытых гексов Ядра Lv1 (диск радиуса `1` = 7 гексов).
     fn open_hexes(&self) -> HashSet<AxialCoord> {
         let mut open = HashSet::new();
-        insert_hex_disk(AxialCoord { q: 0, r: 0 }, core_hex_radius(1), &mut open);
+        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, grid::core_hex_radius(1), &mut open);
         open
     }
 
