@@ -50,10 +50,6 @@ export function mountTacticalBar(hudRoot: HTMLElement, bridge: HudBridge): () =>
 
   let prev: HudTacticalState | null = null;
 
-  const stopPointerLeak = (event: Event): void => {
-    event.stopPropagation();
-  };
-
   const handleBarClick = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) {
@@ -70,7 +66,6 @@ export function mountTacticalBar(hudRoot: HTMLElement, bridge: HudBridge): () =>
     bridge.dispatch({ type: "tactical", button });
   };
 
-  barEl.addEventListener("pointerdown", stopPointerLeak);
   barEl.addEventListener("click", handleBarClick);
 
   const unsubscribe = bridge.subscribe((state) => {
@@ -90,7 +85,6 @@ export function mountTacticalBar(hudRoot: HTMLElement, bridge: HudBridge): () =>
 
   return () => {
     unsubscribe();
-    barEl.removeEventListener("pointerdown", stopPointerLeak);
     barEl.removeEventListener("click", handleBarClick);
     barEl.remove();
   };

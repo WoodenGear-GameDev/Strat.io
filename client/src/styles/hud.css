@@ -864,12 +864,42 @@
   }
 
   .warp-btn {
-    width: 64px;
-    min-width: 64px;
+    width: auto;
+    min-width: 78px;
+    padding: 5px 8px;
   }
 
   .tool-btn .hotkey {
     display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .strip-energy {
+    flex-wrap: wrap;
+  }
+
+  .lb-panel {
+    min-width: 0;
+  }
+
+  .lb-name {
+    max-width: 68px;
+  }
+
+  .lb-panel.collapsed .panel-title > span {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .building-card {
+    bottom: calc(var(--safe-bottom) + var(--dock-height) + 60px);
+  }
+
+  .lb-collapse-btn {
+    width: 44px;
+    height: 44px;
   }
 }
 

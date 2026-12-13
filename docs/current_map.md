@@ -51,6 +51,7 @@
 - **Микрошаг A.3.2 завершён:** добавлены `open_hexes` диска Ядра (`insert_hex_disk`), минимальная окружность Вельцля по центрам `open_hexes` + `hex_size` (`grid/welzl.rs`) и отрисовка открытой строительной сетки + зелёного круга Вельцля.
 - **Микрошаг B.1.1 завершён:** оформлен контракт `HudBridge` (`client/src/hud/bridge.ts`) и автономный режим `?mock=1` (`client/src/transport/mock.ts` + ветка в `client/src/main.ts`).
 - **Микрошаг B.1.2 завершён:** добавлены `client/src/styles/hud.css`, `client/src/hud/stats.ts` и `client/src/hud/index.ts`, подключены в `?mock=1` (`client/src/main.ts`).
+- **Микрошаг B.1.3 завершён:** добавлена нижняя панель инструментов `client/src/hud/toolbar.ts` (5 строек, 3 действия, гиперпрыжок) и стили `.hud-bottom`/`.toolbar` в `client/src/styles/hud.css`.
 - **Микрошаг B.1.4 завершён:** добавлена полоса 4 тактических кнопок `client/src/hud/tactical_bar.ts` и стили `.squad-bar`/`.squad-pill` в `client/src/styles/hud.css`.
 - **Микрошаг B.1.5 завершён:** добавлена карточка выделенного здания `client/src/hud/selection.ts` (HP, ремонт, режимы Турели/Казармы, улучшение/продажа) и стили `.building-card` в `client/src/styles/hud.css`.
 - **Микрошаг B.1.6 завершён:** добавлен лидерборд матча `client/src/hud/leaderboard.ts` (`.hud-top-right`, `.lb-panel`, топ-5, `.is-self`) и стили в `client/src/styles/hud.css`.

@@ -119,10 +119,6 @@ export function mountToolbar(hudRoot: HTMLElement, bridge: HudBridge): () => voi
   // undefined гарантирует первичную синхронизацию даже при activeTool === null.
   let prevActiveTool: HudToolId | null | undefined = undefined;
 
-  const stopPointerLeak = (event: Event): void => {
-    event.stopPropagation();
-  };
-
   const handleToolbarClick = (event: Event): void => {
     const target = event.target;
     if (!(target instanceof Element)) {
@@ -140,7 +136,6 @@ export function mountToolbar(hudRoot: HTMLElement, bridge: HudBridge): () => voi
     bridge.dispatch({ type: "select_tool", tool: nextTool });
   };
 
-  toolbarEl.addEventListener("pointerdown", stopPointerLeak);
   toolbarEl.addEventListener("click", handleToolbarClick);
 
   const unsubscribe = bridge.subscribe((state) => {
@@ -159,7 +154,6 @@ export function mountToolbar(hudRoot: HTMLElement, bridge: HudBridge): () => voi
 
   return () => {
     unsubscribe();
-    toolbarEl.removeEventListener("pointerdown", stopPointerLeak);
     toolbarEl.removeEventListener("click", handleToolbarClick);
     containerEl.remove();
   };

@@ -6,6 +6,7 @@ import type { HudBridge, HudLeaderboardEntry } from "./bridge";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_LEADERBOARD_ROWS = 5;
+const NARROW_SCREEN_MAX_WIDTH = 520;
 
 /**
  * Монтирует панель `.hud-top-right` -> `.panel.lb-panel` в `.hud` и подписывается на `HudBridge`.
@@ -29,6 +30,10 @@ export function mountLeaderboard(hudRoot: HTMLElement, bridge: HudBridge): () =>
   toggleBtn.type = "button";
   toggleBtn.title = "Свернуть / развернуть топ";
   toggleBtn.setAttribute("aria-expanded", "true");
+  if (window.innerWidth <= NARROW_SCREEN_MAX_WIDTH) {
+    panel.classList.add("collapsed");
+    toggleBtn.setAttribute("aria-expanded", "false");
+  }
   toggleBtn.appendChild(svgIcon("lb-chevron", [["M6 15l6-6 6 6", "round"]], "2.2"));
 
   const list = el("ol", "lb-list");
@@ -39,16 +44,11 @@ export function mountLeaderboard(hudRoot: HTMLElement, bridge: HudBridge): () =>
 
   let prevKey: string | null = null;
 
-  const stopPointerLeak = (event: Event): void => {
-    event.stopPropagation();
-  };
-
   const handleToggle = (): void => {
     const collapsed = panel.classList.toggle("collapsed");
     toggleBtn.setAttribute("aria-expanded", String(!collapsed));
   };
 
-  panel.addEventListener("pointerdown", stopPointerLeak);
   toggleBtn.addEventListener("click", handleToggle);
 
   const unsubscribe = bridge.subscribe((state) => {
@@ -63,7 +63,6 @@ export function mountLeaderboard(hudRoot: HTMLElement, bridge: HudBridge): () =>
 
   return () => {
     unsubscribe();
-    panel.removeEventListener("pointerdown", stopPointerLeak);
     toggleBtn.removeEventListener("click", handleToggle);
     wrapper.remove();
   };

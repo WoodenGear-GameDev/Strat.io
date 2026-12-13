@@ -51,20 +51,16 @@ function advanceMockTick(bridge: HudBridge): void {
 
   const dtSec = MOCK_TICK_MS / 1000;
   const nextEnergy = Math.round(state.stats.energy + state.stats.energyIncome * dtSec);
-  const nextTick = state.stats.dbg.tick + 4;
-  const hqCost = state.stats.hqUpgradeCost;
+  const updated = withUpdatedEnergy(state, nextEnergy, state.selection);
 
   bridge.publishState({
-    ...state,
+    ...updated,
     stats: {
-      ...state.stats,
-      energy: nextEnergy,
-      isOvercap: nextEnergy > state.stats.energyCap,
+      ...updated.stats,
       score: state.stats.score + 1,
-      canUpgradeHq: hqCost !== null && nextEnergy >= hqCost,
       dbg: {
         ...state.stats.dbg,
-        tick: nextTick,
+        tick: state.stats.dbg.tick + 4,
       },
     },
   });
@@ -76,8 +72,15 @@ function handleMockAction(bridge: HudBridge, action: HudAction): void {
 
   switch (action.type) {
     case "select_tool": {
+      const nextSelection =
+        action.tool === "barracks"
+          ? createMockBarracksSelection()
+          : action.tool === "turret"
+            ? createMockTurretSelection()
+            : state.selection;
+      const updated = withUpdatedEnergy(state, state.stats.energy, nextSelection);
       bridge.publishState({
-        ...state,
+        ...updated,
         toolbar: {
           ...state.toolbar,
           activeTool: action.tool,
@@ -94,18 +97,17 @@ function handleMockAction(bridge: HudBridge, action: HudAction): void {
       const nextEnergy = state.stats.energy - cost;
       const nextLevel = state.stats.hqLevel + 1;
       const nextCost = nextLevel < 5 ? cost + 150 : null;
-      bridge.publishState({
+      const nextCap = state.stats.energyCap + 200;
+      const nextState: HudState = {
         ...state,
         stats: {
           ...state.stats,
-          energy: nextEnergy,
-          energyCap: state.stats.energyCap + 200,
-          isOvercap: nextEnergy > state.stats.energyCap + 200,
+          energyCap: nextCap,
           hqLevel: nextLevel,
           hqUpgradeCost: nextCost,
-          canUpgradeHq: nextCost !== null && nextEnergy >= nextCost,
         },
-      });
+      };
+      bridge.publishState(withUpdatedEnergy(nextState, nextEnergy, state.selection));
       return;
     }
 
@@ -160,87 +162,172 @@ function handleMockAction(bridge: HudBridge, action: HudAction): void {
     }
 
     default: {
-      const nextSelection = applySelectionAction(state.selection, action);
-      if (nextSelection !== state.selection) {
-        bridge.publishState({ ...state, selection: nextSelection });
+      const nextState = applySelectionAction(state, action);
+      if (nextState !== state) {
+        bridge.publishState(nextState);
       }
     }
   }
 }
 
-/** Применяет команды карточки выделенного здания (апгрейд, ремонт, продажа, режимы). */
-function applySelectionAction(
+/** Пересчитывает энергию и зависимые флаги доступности в статах и карточке выделения. */
+function withUpdatedEnergy(
+  state: HudState,
+  energy: number,
   selection: HudSelectionState | null,
-  action: HudAction,
-): HudSelectionState | null {
+): HudState {
+  const hqCost = state.stats.hqUpgradeCost;
+  const nextSelection: HudSelectionState | null =
+    selection === null
+      ? null
+      : {
+          ...selection,
+          canUpgrade: selection.upgradeCost !== null && energy >= selection.upgradeCost,
+          canRepair: selection.repairCost !== null && energy >= selection.repairCost,
+        };
+
+  return {
+    ...state,
+    stats: {
+      ...state.stats,
+      energy,
+      isOvercap: energy > state.stats.energyCap,
+      canUpgradeHq: hqCost !== null && energy >= hqCost,
+    },
+    selection: nextSelection,
+  };
+}
+
+/** Применяет команды карточки выделенного здания (апгрейд, ремонт, продажа, режимы). */
+function applySelectionAction(state: HudState, action: HudAction): HudState {
+  const selection = state.selection;
   if (selection === null) {
-    return null;
+    return state;
   }
 
   switch (action.type) {
     case "selection_upgrade": {
-      if (selection.entityId !== action.entityId || !selection.canUpgrade) {
-        return selection;
+      const cost = selection.upgradeCost;
+      if (
+        selection.entityId !== action.entityId ||
+        !selection.canUpgrade ||
+        cost === null ||
+        state.stats.energy < cost
+      ) {
+        return state;
       }
-      return {
+      const nextLevel = selection.level + 1;
+      const nextSelection: HudSelectionState = {
         ...selection,
-        level: selection.level + 1,
+        level: nextLevel,
         maxHp: selection.maxHp + 120,
         hp: selection.hp + 120,
-        upgradeCost: selection.level + 1 < 5 ? (selection.upgradeCost ?? 100) + 80 : null,
-        canUpgrade: selection.level + 1 < 5,
+        upgradeCost: nextLevel < 5 ? cost + 80 : null,
       };
+      return withUpdatedEnergy(state, state.stats.energy - cost, nextSelection);
     }
 
     case "selection_repair": {
-      if (selection.entityId !== action.entityId || !selection.canRepair) {
-        return selection;
+      const cost = selection.repairCost;
+      if (
+        selection.entityId !== action.entityId ||
+        !selection.canRepair ||
+        cost === null ||
+        state.stats.energy < cost
+      ) {
+        return state;
       }
-      return {
+      const nextSelection: HudSelectionState = {
         ...selection,
         hp: selection.maxHp,
         repairCost: null,
         canRepair: false,
       };
+      return withUpdatedEnergy(state, state.stats.energy - cost, nextSelection);
     }
 
     case "selection_sell": {
       if (selection.entityId !== action.entityId || !selection.canSell) {
-        return selection;
+        return state;
       }
-      return null;
+      return withUpdatedEnergy(state, state.stats.energy + selection.sellRefund, null);
     }
 
     case "set_turret_mode": {
       if (selection.entityId !== action.entityId || selection.kind !== "turret") {
-        return selection;
+        return state;
       }
-      return { ...selection, turretMode: action.mode };
+      return { ...state, selection: { ...selection, turretMode: action.mode } };
     }
 
     case "toggle_barracks_pause": {
       if (selection.entityId !== action.entityId || selection.barracks === undefined) {
-        return selection;
+        return state;
       }
       return {
-        ...selection,
-        barracks: { ...selection.barracks, paused: !selection.barracks.paused },
+        ...state,
+        selection: {
+          ...selection,
+          barracks: { ...selection.barracks, paused: !selection.barracks.paused },
+        },
       };
     }
 
     case "set_barracks_drone": {
       if (selection.entityId !== action.entityId || selection.barracks === undefined) {
-        return selection;
+        return state;
       }
       return {
-        ...selection,
-        barracks: { ...selection.barracks, droneType: action.droneType },
+        ...state,
+        selection: {
+          ...selection,
+          barracks: { ...selection.barracks, droneType: action.droneType },
+        },
       };
     }
 
     default:
-      return selection;
+      return state;
   }
+}
+
+/** Создаёт мок-карточку Турели. */
+function createMockTurretSelection(): HudSelectionState {
+  return {
+    entityId: 101,
+    kind: "turret",
+    level: 2,
+    hp: 210,
+    maxHp: 280,
+    upgradeCost: 160,
+    canUpgrade: true,
+    repairCost: 25,
+    canRepair: true,
+    sellRefund: 95,
+    canSell: true,
+    turretMode: "autocannon",
+  };
+}
+
+/** Создаёт мок-карточку Казармы для проверки паузы и 3 типов дронов. */
+function createMockBarracksSelection(): HudSelectionState {
+  return {
+    entityId: 102,
+    kind: "barracks",
+    level: 1,
+    hp: 240,
+    maxHp: 320,
+    upgradeCost: 140,
+    canUpgrade: true,
+    repairCost: 20,
+    canRepair: true,
+    sellRefund: 75,
+    canSell: true,
+    barracks: {
+      paused: false,
+      droneType: "raider",
+    },
+  };
 }
 
 /** Формирует стартовый набор тестовых данных для `?mock=1`. */
@@ -276,20 +363,7 @@ function createInitialMockState(): HudState {
         recallDisabled: false,
       },
     },
-    selection: {
-      entityId: 101,
-      kind: "turret",
-      level: 2,
-      hp: 210,
-      maxHp: 280,
-      upgradeCost: 160,
-      canUpgrade: true,
-      repairCost: 25,
-      canRepair: true,
-      sellRefund: 95,
-      canSell: true,
-      turretMode: "autocannon",
-    },
+    selection: createMockTurretSelection(),
     leaderboard: [
       { id: 1, name: "Hive_Alpha", score: 2840, isSelf: false },
       { id: 2, name: "You (Mock)", score: 1420, isSelf: true },

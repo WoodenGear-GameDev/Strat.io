@@ -107,10 +107,6 @@ export function mountSelection(hudRoot: HTMLElement, bridge: HudBridge): () => v
     sellLabel: "",
   };
 
-  const stopPointerLeak = (event: Event): void => {
-    event.stopPropagation();
-  };
-
   const handleClose = (): void => {
     bridge.dispatch({ type: "dismiss_selection" });
   };
@@ -159,7 +155,6 @@ export function mountSelection(hudRoot: HTMLElement, bridge: HudBridge): () => v
     }
   };
 
-  dom.cardEl.addEventListener("pointerdown", stopPointerLeak);
   dom.closeBtn.addEventListener("click", handleClose);
   dom.repairBtn.addEventListener("click", handleRepair);
   dom.barracksPauseBtn.addEventListener("click", handleBarracksPause);
@@ -176,7 +171,6 @@ export function mountSelection(hudRoot: HTMLElement, bridge: HudBridge): () => v
 
   return () => {
     unsubscribe();
-    dom.cardEl.removeEventListener("pointerdown", stopPointerLeak);
     dom.closeBtn.removeEventListener("click", handleClose);
     dom.repairBtn.removeEventListener("click", handleRepair);
     dom.barracksPauseBtn.removeEventListener("click", handleBarracksPause);
