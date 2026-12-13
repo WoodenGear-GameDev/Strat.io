@@ -27,6 +27,8 @@ pub struct WorldConfig {
     pub zone_base_radius: f32,
     /// Дополнительный радиус обзора базы сверх диска зоны (`balance.json: base_vision_extra`).
     pub base_vision_extra: f32,
+    /// Скорость пана камеры с клавиатуры (`WASD` / Стрелки) в пикселях/сек (`balance.json: camera_wasd_speed`).
+    pub camera_wasd_speed: f32,
 }
 
 impl BalanceConfig {

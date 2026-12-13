@@ -11,15 +11,22 @@ use stratio_core::grid::{axial_to_pixel, pixel_to_axial};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
-use input::PointerTracker;
+use input::{HotkeyState, PointerTracker};
+
+/// Верхний предел шага времени `dt` одного кадра (`100` мс по docs/client_and_controls.md §1),
+/// чтобы после возврата из фоновой вкладки камера не «улетала» за один гигантский шаг.
+const MAX_FRAME_DT_SEC: f32 = 0.1;
 
 /// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
-/// Хранит распарсенный один раз при старте `BalanceConfig`, камеру и трекер указателей.
+/// Хранит распарсенный один раз при старте `BalanceConfig`, камеру, указатели, хоткеи и позицию курсора.
 #[wasm_bindgen]
 pub struct ClientApp {
     balance: BalanceConfig,
     camera: Camera,
     pointer: PointerTracker,
+    hotkeys: HotkeyState,
+    /// Последние экранные координаты курсора внутри канваса (`None`, если курсор ушёл за пределы).
+    last_cursor: Option<(f32, f32)>,
 }
 
 /// Типизированная структура параметров арены для первичной отрисовки в PixiJS.
@@ -73,6 +80,8 @@ impl ClientApp {
             balance: BalanceConfig::embedded(),
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
+            hotkeys: HotkeyState::new(),
+            last_cursor: None,
         }
     }
 
@@ -122,6 +131,7 @@ impl ClientApp {
 
     /// Зумит камеру к экранной точке курсора `(screen_x, screen_y)` в `factor` раз.
     pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
+        self.last_cursor = Some((screen_x, screen_y));
         let vision_radius = self.vision_radius();
         self.camera.zoom_at(screen_x, screen_y, factor, vision_radius);
     }
@@ -135,13 +145,15 @@ impl ClientApp {
         screen_y: f32,
         pointer_type: &str,
     ) {
+        self.last_cursor = Some((screen_x, screen_y));
         self.pointer
             .on_down(pointer_id, screen_x, screen_y, pointer_type);
     }
 
-    /// Передаёт движение указателя в трекер жестов.
+    /// Передаёт движение указателя в трекер жестов и обновляет позицию курсора для `hover_hex`.
     /// Возвращает `true`, если жест (1-пальцевый пан или 2-пальцевый `pinch-zoom`) изменил камеру.
     pub fn pointer_move(&mut self, pointer_id: i32, screen_x: f32, screen_y: f32) -> bool {
+        self.last_cursor = Some((screen_x, screen_y));
         let vision_radius = self.vision_radius();
         self.pointer.on_move(
             pointer_id,
@@ -162,25 +174,64 @@ impl ClientApp {
         self.pointer.on_cancel(pointer_id);
     }
 
-    /// Возвращает камеру в центр Ядра `(0, 0)` (клавиша `Space` / кнопка `База`).
-    pub fn reset_to_base(&mut self) {
-        self.camera.reset_to_base();
+    /// Сбрасывает сохранённую позицию курсора при уходе мыши за пределы канваса (`pointerleave`).
+    pub fn pointer_leave(&mut self) {
+        self.last_cursor = None;
     }
 
-    /// Переводит экранные координаты курсора `(screen_x, screen_y)` в ближайший целый гекс сетки.
-    /// И перевод экран → мир, и аксиальная математика выполняются строго в Rust.
-    pub fn hover_hex_at(&self, screen_x: f32, screen_y: f32) -> HexSnap {
+    /// Обрабатывает нажатие клавиши (`KeyboardEvent.code`).
+    /// Возвращает `true`, если нужно подавить дефолтное поведение браузера и обновить камеру.
+    pub fn key_down(&mut self, code: &str) -> bool {
+        self.hotkeys.on_key_down(code, &mut self.camera)
+    }
+
+    /// Обрабатывает отпускание клавиши (`KeyboardEvent.code`).
+    pub fn key_up(&mut self, code: &str) {
+        self.hotkeys.on_key_up(code);
+    }
+
+    /// Сбрасывает все зажатые клавиши при потере фокуса окна (`window.blur`).
+    pub fn clear_keys(&mut self) {
+        self.hotkeys.clear();
+    }
+
+    /// Покадровый шаг клиента (вызывается из `app.ticker` на 60–144 FPS).
+    /// Ограничивает `dt_sec <= 0.1` с и двигает камеру по зажатым клавишам `WASD` / Стрелкам.
+    /// Возвращает `true`, если камера сдвинулась в этом кадре.
+    pub fn tick_frame(&mut self, dt_sec: f32) -> bool {
+        let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
+        let Some((dir_x, dir_y)) = self.hotkeys.move_direction() else {
+            return false;
+        };
+
+        // Как в прототипе (`controller.ts`): передаём `-dir * speed * dt` в `pan_by_screen`,
+        // чтобы на любом зуме камера ехала с одинаковой экранной скоростью `camera_wasd_speed`.
+        let step = self.balance.world.camera_wasd_speed * dt;
+        let vision_radius = self.vision_radius();
+        self.camera
+            .pan_by_screen(-dir_x * step, -dir_y * step, vision_radius);
+        true
+    }
+
+    /// Пересчитывает ближайший целый гекс под последней известной позицией курсора.
+    /// Вызывается каждый кадр, чтобы подсветка не отставала при движении камеры с клавиатуры.
+    /// На границе `wasm-bindgen` тип `Option<HexSnap>` превращается в `HexSnap | undefined` в TS.
+    pub fn hover_hex(&self) -> Option<HexSnap> {
+        let Some((screen_x, screen_y)) = self.last_cursor else {
+            return None;
+        };
+
         let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
         let hex_size = self.balance.world.hex_size;
         let coord = pixel_to_axial(world_x, world_y, hex_size);
         let (center_x, center_y) = axial_to_pixel(coord, hex_size);
 
-        HexSnap {
+        Some(HexSnap {
             q: coord.q,
             r: coord.r,
             center_x,
             center_y,
-        }
+        })
     }
 
     /// Внутренний расчёт радиуса обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`).

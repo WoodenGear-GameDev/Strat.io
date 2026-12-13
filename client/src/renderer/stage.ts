@@ -68,7 +68,6 @@ function bindStageEvents(
 
       engine.zoom_at(sx, sy, factor);
       applyCamera(world, engine);
-      updateHover(hoverHex, engine, sx, sy);
     },
     { passive: false },
   );
@@ -91,7 +90,6 @@ function bindStageEvents(
     if (cameraChanged) {
       applyCamera(world, engine);
     }
-    updateHover(hoverHex, engine, sx, sy);
   });
 
   app.canvas.addEventListener("pointerup", (event) => {
@@ -103,16 +101,34 @@ function bindStageEvents(
   });
 
   app.canvas.addEventListener("pointerleave", () => {
+    engine.pointer_leave();
     hoverHex.visible = false;
   });
 
-  // Клавиша `Space` возвращает камеру на Ядро `(0, 0)` (docs/client_and_controls.md §3).
+  // Клавиатура: `WASD`/Стрелки и мгновенные хоткеи (`Space`, `Q`, `~`) обрабатываются строго в Rust.
   window.addEventListener("keydown", (event) => {
-    if (event.code === "Space") {
+    if (engine.key_down(event.code)) {
       event.preventDefault();
-      engine.reset_to_base();
       applyCamera(world, engine);
     }
+  });
+
+  window.addEventListener("keyup", (event) => {
+    engine.key_up(event.code);
+  });
+
+  // При переключении окна (Alt+Tab) браузер не шлёт `keyup`, поэтому сбрасываем зажатые клавиши.
+  window.addEventListener("blur", () => {
+    engine.clear_keys();
+  });
+
+  // Покадровый цикл PixiJS (60–144 FPS): шагаем камеру по `WASD` и каждый кадр пересчитываем hover.
+  app.ticker.add((ticker) => {
+    const dtSec = ticker.deltaMS / 1000;
+    if (engine.tick_frame(dtSec)) {
+      applyCamera(world, engine);
+    }
+    updateHover(hoverHex, engine);
   });
 }
 
@@ -127,14 +143,17 @@ function applyCamera(world: Container, engine: ClientApp): void {
   }
 }
 
-/** Спрашивает у Rust, какой гекс находится под экранной точкой `(screenX, screenY)`, и двигает `hoverHex`. */
-function updateHover(
-  hoverHex: Graphics,
-  engine: ClientApp,
-  screenX: number,
-  screenY: number,
-): void {
-  const snap = engine.hover_hex_at(screenX, screenY);
+/**
+ * Спрашивает у Rust ближайший гекс под последней позицией курсора и двигает `hoverHex`.
+ * Если курсор за пределами канваса, `engine.hover_hex()` возвращает `undefined` (из `Option::None`).
+ */
+function updateHover(hoverHex: Graphics, engine: ClientApp): void {
+  const snap = engine.hover_hex();
+  if (snap === undefined) {
+    hoverHex.visible = false;
+    return;
+  }
+
   try {
     hoverHex.position.set(snap.center_x, snap.center_y);
     hoverHex.visible = true;
