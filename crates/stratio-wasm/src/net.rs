@@ -14,7 +14,7 @@ use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_protocol::{
     BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, HitscanShot, IntruderPing, LeaderboardEntry,
     MeleeHit, NetBuildingKind, NetDroneKind, NetSlot, PROTOCOL_VERSION, RedFogMarker, ServerMsg,
-    TeleportSnapshot, TopLeaderMarker,
+    ShieldSnapshot, TeleportSnapshot, TopLeaderMarker,
 };
 
 const MAX_QUEUE_LEN: usize = 64;
@@ -64,7 +64,7 @@ pub struct MatchData {
     pub server_tick: u32,
     pub score: u32,
     pub under_attack: bool,
-    pub my_has_shield: bool,
+    pub my_shield: Option<ShieldSnapshot>,
     pub my_color_id: u8,
     pub my_zone_radius: f32,
     pub teleport: TeleportState,
@@ -266,7 +266,7 @@ impl NetClient {
                         let prev_origin = *base_origin;
                         let prev_tp_busy = self.is_teleport_busy();
                         *base_origin = (entry.x, entry.y);
-                        self.data.my_has_shield = entry.shield.is_some();
+                        self.data.my_shield = entry.shield;
                         self.data.my_color_id = entry.color_id;
                         self.data.my_zone_radius = entry.zone_radius;
                         self.data.teleport =

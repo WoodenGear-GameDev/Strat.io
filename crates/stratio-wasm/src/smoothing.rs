@@ -26,6 +26,17 @@ const BUILDING_HIT_SEC: f32 = 0.22;
 /// Амплитуда тряски здания при попадании (px).
 const BUILDING_SHAKE_PX: f32 = 3.5;
 
+/// Срез состояния мира для синхронизации `VisualSmoother` после снапшота.
+pub struct SyncInput<'a> {
+    pub my_id: Option<u32>,
+    pub my_origin: (f32, f32),
+    pub my_base: &'a BaseGrid,
+    pub other_bases: &'a [BaseSnapshot],
+    pub drones: &'a [DroneSnapshot],
+    pub shots: &'a [HitscanShot],
+    pub hex_size: f32,
+}
+
 /// Уникальный ключ здания для трекинга угла Турели и вспышки урона: `(player_id, q, r, rhombus)`.
 pub type BuildingKey = (u32, i32, i32, i8);
 
@@ -97,30 +108,20 @@ impl VisualSmoother {
     }
 
     /// Синхронизирует живые ID баз/дронов, отслеживает урон по зданиям и поворот Турелей по выстрелам.
-    #[allow(clippy::too_many_arguments)]
-    pub fn sync(
-        &mut self,
-        my_id: Option<u32>,
-        my_origin: (f32, f32),
-        my_base: &BaseGrid,
-        other_bases: &[BaseSnapshot],
-        drones: &[DroneSnapshot],
-        shots: &[HitscanShot],
-        hex_size: f32,
-    ) {
-        let mut live_bases = HashSet::with_capacity(other_bases.len() + 1);
-        if let Some(id) = my_id {
+    pub fn sync(&mut self, input: SyncInput<'_>) {
+        let mut live_bases = HashSet::with_capacity(input.other_bases.len() + 1);
+        if let Some(id) = input.my_id {
             live_bases.insert(id);
-            snap_base_if_far(&mut self.bases, id, my_origin);
+            snap_base_if_far(&mut self.bases, id, input.my_origin);
         }
-        for other in other_bases {
+        for other in input.other_bases {
             live_bases.insert(other.player_id);
             snap_base_if_far(&mut self.bases, other.player_id, (other.x, other.y));
         }
         self.bases.retain(|id, _| live_bases.contains(id));
 
-        let mut live_drones = HashSet::with_capacity(drones.len());
-        for d in drones {
+        let mut live_drones = HashSet::with_capacity(input.drones.len());
+        for d in input.drones {
             live_drones.insert(d.id);
             match self.drones.get_mut(&d.id) {
                 Some(cur) if (d.x - cur.x).hypot(d.y - cur.y) > SMOOTH_SNAP_DIST => {
@@ -137,25 +138,25 @@ impl VisualSmoother {
 
         let mut live_keys = HashSet::new();
         let mut turret_positions: Vec<(BuildingKey, f32, f32)> = Vec::new();
-        let my_pid = my_id.unwrap_or(0);
+        let my_pid = input.my_id.unwrap_or(0);
 
-        for (&slot, b) in my_base.buildings() {
+        for (&slot, b) in input.my_base.buildings() {
             let key = building_key(my_pid, slot);
             live_keys.insert(key);
             self.record_building_hp(key, b.hp);
             if b.kind == BuildingKind::Turret {
-                let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-                turret_positions.push((key, my_origin.0 + cx, my_origin.1 + cy));
+                let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
+                turret_positions.push((key, input.my_origin.0 + cx, input.my_origin.1 + cy));
             }
         }
-        for other in other_bases {
+        for other in input.other_bases {
             for b in &other.buildings {
                 if let Some(slot) = net::decode_slot(b.slot) {
                     let key = building_key(other.player_id, slot);
                     live_keys.insert(key);
                     self.record_building_hp(key, b.hp);
                     if net::decode_kind(b.kind) == BuildingKind::Turret {
-                        let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+                        let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
                         turret_positions.push((key, other.x + cx, other.y + cy));
                     }
                 }
@@ -165,14 +166,14 @@ impl VisualSmoother {
         self.turrets.retain(|k, _| live_keys.contains(k));
 
         // По выстрелам Турелей (`weapon_type <= 2`) запоминаем целевой угол ближайшей Турели.
-        for shot in shots {
+        for shot in input.shots {
             if shot.weapon_type > 2 {
                 continue;
             }
             let mut best: Option<(BuildingKey, f32)> = None;
             for &(key, tx, ty) in &turret_positions {
                 let dist = (tx - shot.from_x).hypot(ty - shot.from_y);
-                if dist <= hex_size && best.is_none_or(|(_, d)| dist < d) {
+                if dist <= input.hex_size && best.is_none_or(|(_, d)| dist < d) {
                     best = Some((key, dist));
                 }
             }

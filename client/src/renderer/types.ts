@@ -72,6 +72,8 @@ export interface ShieldView {
   y: number;
   radius: number;
   is_mine: boolean;
+  is_upgrade: boolean;
+  ratio: number;
 }
 
 export interface TeleportView {
@@ -81,6 +83,7 @@ export interface TeleportView {
   to_y: number;
   progress: number;
   valid: boolean;
+  zone_radius: number;
 }
 
 export interface HitscanShotView {
@@ -114,6 +117,8 @@ export interface FrameView {
 export interface MinimapView {
   base_x: number;
   base_y: number;
+  cam_x: number;
+  cam_y: number;
   target?: [number, number] | null;
   top_leaders: Array<{ x: number; y: number; color_id: number }>;
   intruder_pings: Array<{ x: number; y: number }>;

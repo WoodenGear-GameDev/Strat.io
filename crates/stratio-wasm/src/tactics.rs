@@ -30,6 +30,7 @@ pub struct ClientState {
     pub camera: Camera,
     pub net: NetClient,
     pub squad_target: Option<(f32, f32)>,
+    pub base_route_target: Option<(f32, f32)>,
     pub auto_reinforce: bool,
     pub last_cursor: Option<(f32, f32)>,
     pub vision_cache: Vec<VisionArea>,
@@ -56,6 +57,7 @@ impl ClientState {
             camera: Camera::new(view_w, view_h),
             net,
             squad_target: None,
+            base_route_target: None,
             auto_reinforce: false,
             last_cursor: None,
             vision_cache: Vec::new(),
@@ -76,6 +78,7 @@ impl ClientState {
         self.base_origin = (0.0, 0.0);
         self.mode = InteractionMode::neutral();
         self.squad_target = None;
+        self.base_route_target = None;
         self.auto_reinforce = false;
         self.smoother.clear();
         self.toast = None;
@@ -174,6 +177,25 @@ pub fn count_my_drones(s: &ClientState) -> (u32, u32) {
         }
     }
     (squad, garrison)
+}
+
+/// Возвращает центроид живых отрядных дронов (или центр базы, если в отряде никого нет).
+pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
+    let my_id = s.net.my_player_id();
+    let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
+    for d in &s.net.data.drones {
+        if Some(d.owner_id) == my_id && d.role == NetDroneRole::Squad {
+            let (x, y, _) = s.smoother.drone_state(d.id, (d.x, d.y));
+            sx += x;
+            sy += y;
+            count += 1;
+        }
+    }
+    if count > 0 {
+        (sx / count as f32, sy / count as f32)
+    } else {
+        s.my_render_origin()
+    }
 }
 
 pub fn is_inside_dock(s: &ClientState, wx: f32, wy: f32) -> bool {

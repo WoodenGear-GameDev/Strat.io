@@ -83,6 +83,8 @@ pub struct ShieldView {
     pub y: f32,
     pub radius: f32,
     pub is_mine: bool,
+    pub is_upgrade: bool,
+    pub ratio: f32,
 }
 
 #[derive(Serialize)]
@@ -93,6 +95,7 @@ pub struct TeleportView {
     pub to_y: f32,
     pub progress: f32,
     pub valid: bool,
+    pub zone_radius: f32,
 }
 
 /// Единый пакет данных одного кадра рендера (`stage.ts` получает всё за 1 вызов WASM).
@@ -115,6 +118,8 @@ pub struct FrameView {
 pub struct MinimapView<'a> {
     pub base_x: f32,
     pub base_y: f32,
+    pub cam_x: f32,
+    pub cam_y: f32,
     pub target: Option<(f32, f32)>,
     pub top_leaders: &'a [TopLeaderMarker],
     pub intruder_pings: &'a [IntruderPing],
@@ -181,6 +186,8 @@ pub fn minimap(s: &ClientState) -> MinimapView<'_> {
     MinimapView {
         base_x: origin.0,
         base_y: origin.1,
+        cam_x: s.camera.x,
+        cam_y: s.camera.y,
         target: s.squad_target,
         top_leaders: &s.net.data.top_leaders,
         intruder_pings: &s.net.data.intruder_pings,
@@ -203,6 +210,16 @@ pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
 
 pub fn squad_target_arc(s: &ClientState) -> Vec<f32> {
     match s.squad_target {
+        None => Vec::new(),
+        Some((tx, ty)) => {
+            let start = tactics::squad_centroid(s);
+            drone::sample_polar_arc(start.0, start.1, tx, ty, 24)
+        }
+    }
+}
+
+pub fn base_route_arc(s: &ClientState) -> Vec<f32> {
+    match s.base_route_target {
         None => Vec::new(),
         Some((tx, ty)) => {
             let origin = s.my_render_origin();
@@ -337,16 +354,36 @@ fn build_hover(s: &ClientState) -> Option<HoverSnap> {
 }
 
 fn build_shields(s: &ClientState) -> Vec<ShieldView> {
-    let extra = s.balance.world.shield_push_extra_radius;
+    let w = &s.balance.world;
+    let extra = w.shield_push_extra_radius;
+    let shield_ratio = |rem: f32, is_upgrade: bool| {
+        let max_sec = if is_upgrade { w.hq_upgrade_shield_sec } else { w.spawn_protection_sec };
+        (rem / max_sec.max(0.1)).clamp(0.0, 1.0)
+    };
+
     let mut out = Vec::new();
-    if s.net.data.my_has_shield {
+    if let Some(sh) = s.net.data.my_shield {
         let origin = s.my_render_origin();
-        out.push(ShieldView { x: origin.0, y: origin.1, radius: s.net.data.my_zone_radius + extra, is_mine: true });
+        out.push(ShieldView {
+            x: origin.0,
+            y: origin.1,
+            radius: s.net.data.my_zone_radius + extra,
+            is_mine: true,
+            is_upgrade: sh.is_upgrade,
+            ratio: shield_ratio(sh.remaining_sec, sh.is_upgrade),
+        });
     }
     for other in &s.net.data.other_bases {
-        if other.shield.is_some() {
+        if let Some(sh) = other.shield {
             let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
-            out.push(ShieldView { x: origin.0, y: origin.1, radius: other.zone_radius + extra, is_mine: false });
+            out.push(ShieldView {
+                x: origin.0,
+                y: origin.1,
+                radius: other.zone_radius + extra,
+                is_mine: false,
+                is_upgrade: sh.is_upgrade,
+                ratio: shield_ratio(sh.remaining_sec, sh.is_upgrade),
+            });
         }
     }
     out
@@ -355,6 +392,7 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
 fn build_teleport(s: &ClientState) -> Option<TeleportView> {
     let origin = s.my_render_origin();
     let charge_sec = s.balance.world.teleport_charge_sec.max(0.1);
+    let zone_radius = s.net.data.my_zone_radius;
     match s.net.data.teleport {
         TeleportState::Charging { target_x, target_y, remaining_sec } => Some(TeleportView {
             from_x: origin.0,
@@ -363,6 +401,7 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
             to_y: target_y,
             progress: (1.0 - remaining_sec / charge_sec).clamp(0.0, 1.0),
             valid: true,
+            zone_radius,
         }),
         TeleportState::Pending { target_x, target_y, .. } => Some(TeleportView {
             from_x: origin.0,
@@ -371,6 +410,7 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
             to_y: target_y,
             progress: 0.05,
             valid: true,
+            zone_radius,
         }),
         TeleportState::Idle => match s.mode {
             InteractionMode::TeleportConfirm { x, y } => Some(TeleportView {
@@ -380,6 +420,7 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
                 to_y: y,
                 progress: 0.0,
                 valid: tactics::can_teleport_preview(s, x, y),
+                zone_radius,
             }),
             InteractionMode::TeleportAim => {
                 let (sx, sy) = s.last_cursor?;
@@ -391,6 +432,7 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
                     to_y: wy,
                     progress: 0.0,
                     valid: tactics::can_teleport_preview(s, wx, wy),
+                    zone_radius,
                 })
             }
             _ => None,

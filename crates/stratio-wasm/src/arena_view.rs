@@ -36,6 +36,15 @@ pub struct BaseOverlayView {
     pub node_links: Vec<f32>,
 }
 
+/// Параметры метаданных одной базы для сборки её оверлея.
+struct OverlayMeta<'a> {
+    player_id: u32,
+    is_mine: bool,
+    nickname: &'a str,
+    is_leader: bool,
+    origin: (f32, f32),
+}
+
 /// Собирает территории, внешние периметры, связи Узлов и подписи для своей и всех видимых баз.
 pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
     let hex_size = s.balance.world.hex_size;
@@ -60,11 +69,13 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         .collect();
     let my_occupied: HashSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
     overlays.push(build_one_overlay(
-        my_id,
-        true,
-        &s.net.my_nickname,
-        leader_name == Some(s.net.my_nickname.as_str()) && !s.net.my_nickname.is_empty(),
-        my_origin,
+        OverlayMeta {
+            player_id: my_id,
+            is_mine: true,
+            nickname: &s.net.my_nickname,
+            is_leader: leader_name == Some(s.net.my_nickname.as_str()) && !s.net.my_nickname.is_empty(),
+            origin: my_origin,
+        },
         s.base.open_hexes(),
         Some(&my_occupied),
         &my_nodes,
@@ -94,11 +105,13 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
             grid::insert_hex_disk(coord, node_hex_r, &mut open);
         }
         overlays.push(build_one_overlay(
-            other.player_id,
-            false,
-            &other.nickname,
-            leader_name == Some(other.nickname.as_str()),
-            origin,
+            OverlayMeta {
+                player_id: other.player_id,
+                is_mine: false,
+                nickname: &other.nickname,
+                is_leader: leader_name == Some(other.nickname.as_str()),
+                origin,
+            },
             &open,
             None,
             &nodes,
@@ -141,7 +154,7 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
     }
 
     let (owner_hq_level, has_upgrade_shield) = if Some(d.owner_id) == s.net.my_player_id() {
-        (s.base.hq_level(), s.net.data.my_has_shield)
+        (s.base.hq_level(), s.net.data.my_shield.is_some_and(|sh| sh.is_upgrade))
     } else if let Some(base) = s.net.data.other_bases.iter().find(|b| b.player_id == d.owner_id) {
         let lvl = base
             .buildings
@@ -160,13 +173,8 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_one_overlay(
-    player_id: u32,
-    is_mine: bool,
-    nickname: &str,
-    is_leader: bool,
-    origin: (f32, f32),
+    meta: OverlayMeta<'_>,
     open_hexes: &HashSet<AxialCoord>,
     occupied: Option<&HashSet<AxialCoord>>,
     nodes: &[AxialCoord],
@@ -175,12 +183,12 @@ fn build_one_overlay(
     let mut hex_centers = Vec::with_capacity(open_hexes.len() * 2);
     let mut occupied_flags = Vec::with_capacity(if occupied.is_some() { open_hexes.len() } else { 0 });
     let mut perimeter_edges = Vec::new();
-    let mut min_top_y = origin.1 - hex_size;
+    let mut min_top_y = meta.origin.1 - hex_size;
 
     for &coord in open_hexes {
         let (lx, ly) = grid::axial_to_pixel(coord, hex_size);
-        let cx = origin.0 + lx;
-        let cy = origin.1 + ly;
+        let cx = meta.origin.0 + lx;
+        let cy = meta.origin.1 + ly;
         hex_centers.extend_from_slice(&[cx, cy]);
         if let Some(occ) = occupied {
             occupied_flags.push(u8::from(occ.contains(&coord)));
@@ -203,13 +211,13 @@ fn build_one_overlay(
         }
     }
 
-    let node_links = build_node_links(origin, nodes, hex_size);
+    let node_links = build_node_links(meta.origin, nodes, hex_size);
     BaseOverlayView {
-        player_id,
-        is_mine,
-        nickname: nickname.to_string(),
-        is_leader,
-        label_x: origin.0,
+        player_id: meta.player_id,
+        is_mine: meta.is_mine,
+        nickname: meta.nickname.to_string(),
+        is_leader: meta.is_leader,
+        label_x: meta.origin.0,
         label_y: min_top_y - 12.0,
         hex_centers,
         occupied_flags,

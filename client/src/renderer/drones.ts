@@ -9,34 +9,42 @@ const DRONE_STROKE = 0x090b0e;
 const HP_GOOD = 0x81c995;
 const HP_LOW = 0xf28b82;
 
-/** Рисует полярную дугу маршрута от базы к `SquadTarget` и ретикл в конечной точке. */
-export function drawSquadArcAndReticle(graphics: Graphics, arcPoints: Float32Array): void {
+/** Рисует полярные дуги маршрутов: янтарную для отряда и голубую для движения/фокуса базы. */
+export function drawRouteArcs(
+  graphics: Graphics,
+  squadArc: Float32Array,
+  baseArc: Float32Array,
+): void {
   graphics.clear();
+  drawDashedRoute(graphics, baseArc, 0x74b3ff, 0.82);
+  drawDashedRoute(graphics, squadArc, 0xe8c584, 0.78);
+}
+
+function drawDashedRoute(graphics: Graphics, arcPoints: Float32Array, color: number, alpha: number): void {
   if (arcPoints.length < 4) {
     return;
   }
-
   for (let i = 0; i + 3 < arcPoints.length; i += 4) {
-    graphics
-      .moveTo(arcPoints[i], arcPoints[i + 1])
-      .lineTo(arcPoints[i + 2], arcPoints[i + 3])
-      .stroke({ width: 2, color: 0xe8c584, alpha: 0.72 });
+    graphics.moveTo(arcPoints[i], arcPoints[i + 1]).lineTo(arcPoints[i + 2], arcPoints[i + 3]);
   }
+  graphics.stroke({ width: 2, color, alpha });
 
   const tx = arcPoints[arcPoints.length - 2];
   const ty = arcPoints[arcPoints.length - 1];
+  const inner = 7;
+  const outer = 16;
   graphics
-    .circle(tx, ty, 16)
-    .stroke({ width: 2, color: 0xe8c584, alpha: 0.88 })
-    .moveTo(tx - 22, ty)
-    .lineTo(tx - 9, ty)
-    .moveTo(tx + 9, ty)
-    .lineTo(tx + 22, ty)
-    .moveTo(tx, ty - 22)
-    .lineTo(tx, ty - 9)
-    .moveTo(tx, ty + 9)
-    .lineTo(tx, ty + 22)
-    .stroke({ width: 2, color: 0xe8c584, alpha: 0.88 });
+    .circle(tx, ty, 9)
+    .stroke({ width: 2, color, alpha: 0.9 })
+    .moveTo(tx - outer, ty - outer)
+    .lineTo(tx - inner, ty - inner)
+    .moveTo(tx + inner, ty - inner)
+    .lineTo(tx + outer, ty - outer)
+    .moveTo(tx - outer, ty + outer)
+    .lineTo(tx - inner, ty + inner)
+    .moveTo(tx + inner, ty + inner)
+    .lineTo(tx + outer, ty + outer)
+    .stroke({ width: 2, color, alpha: 0.9 });
 }
 
 /** Рисует всех живых дронов по готовым данным `DroneView[]` из Rust (`heading`, `overheat`). */

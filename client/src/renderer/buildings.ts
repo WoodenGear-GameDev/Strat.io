@@ -87,7 +87,9 @@ export function drawBuildings(
       g.circle(midX, midY, arcR).stroke({ width: 3, color: 0x0e1014, alpha: 0.65 });
       const start = -Math.PI / 2;
       const end = start + Math.PI * 2 * Math.max(0.05, b.repair_progress);
-      g.arc(midX, midY, arcR, start, end).stroke({ width: 2.6, color: HP_GOOD, alpha: 0.95 });
+      g.moveTo(midX, midY - arcR)
+        .arc(midX, midY, arcR, start, end)
+        .stroke({ width: 2.6, color: HP_GOOD, alpha: 0.95 });
     }
 
     // Полоска HP (только для повреждённых модулей).
@@ -179,20 +181,20 @@ function drawBuildingDetails(
   }
 
   if (b.kind === 1) {
-    // Генератор: вращающийся золотой ромб `r = 6.2` строго в центре сектора (влезает и в Lv3-контур).
+    // Генератор: вращающийся золотой ромб `r = 8.5` строго в центре сектора.
     const angle = animTime * 2.0;
-    const r = 6.2;
+    const r = 8.5;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
     const poly = [
       cx + cos * r,
       cy + sin * r,
-      cx - sin * (r * 0.65),
-      cy + cos * (r * 0.65),
+      cx - sin * (r * 0.78),
+      cy + cos * (r * 0.78),
       cx - cos * r,
       cy - sin * r,
-      cx + sin * (r * 0.65),
-      cy - cos * (r * 0.65),
+      cx + sin * (r * 0.78),
+      cy - cos * (r * 0.78),
     ];
     g.poly(poly)
       .fill({ color: LEVEL_GOLD, alpha: 0.95 })
@@ -330,11 +332,9 @@ function drawRuin(
   if (isMine && ruinRatio > 0.01) {
     const arcR = isRhombus ? 12.5 : 21;
     const start = -Math.PI / 2;
-    g.arc(midX, midY, arcR, start, start + Math.PI * 2 * ruinRatio).stroke({
-      width: 2.4,
-      color: RUIN_ORANGE,
-      alpha: 0.9,
-    });
+    g.moveTo(midX, midY - arcR)
+      .arc(midX, midY, arcR, start, start + Math.PI * 2 * ruinRatio)
+      .stroke({ width: 2.4, color: RUIN_ORANGE, alpha: 0.9 });
   }
 }
 

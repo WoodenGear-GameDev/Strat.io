@@ -6,7 +6,7 @@
 import { type Application, Container, Graphics, Text } from "pixi.js";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 import { drawBuildings, drawDashedCircle } from "./buildings";
-import { drawDrones, drawSquadArcAndReticle } from "./drones";
+import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
 import { FxState } from "./fx";
 import type { ArenaConfig, BaseOverlayView, FrameView, HoverSnapView } from "./types";
@@ -152,20 +152,21 @@ class GameStage implements StageHandle {
     );
 
     this.fxState.pushHitscanShots(frame.hitscan_shots);
-    this.fxState.pushMeleeHits(frame.melee_hits);
+    this.fxState.pushMeleeHits(frame.melee_hits, frame.drones);
     const meleeOffsets = this.fxState.step(dtSec);
+    const visionCircles = this.engine.vision_circles_flat();
 
     this.drawHover(frame.hover);
-    drawSquadArcAndReticle(this.routeLayer, this.engine.squad_target_arc());
+    drawRouteArcs(this.routeLayer, this.engine.squad_target_arc(), this.engine.base_route_arc());
     drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
-    this.fxState.draw(this.fxLayer, frame.shields, frame.teleport);
+    this.fxState.draw(this.fxLayer, frame.shields, frame.teleport, visionCircles);
     this.fogOverlay.draw(
       this.app.screen.width,
       this.app.screen.height,
       offset_x,
       offset_y,
       zoom,
-      this.engine.vision_circles_flat(),
+      visionCircles,
     );
   }
 

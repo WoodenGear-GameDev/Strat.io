@@ -20,6 +20,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use camera::CameraMode;
 use input::MoveOutcome;
 use net::NetClient;
+use smoothing::SyncInput;
 use tactics::ClientState;
 use tools::{EditTool, InteractionMode};
 
@@ -86,6 +87,12 @@ impl ClientApp {
             self.s.camera.set_base_origin(self.s.base_origin, out.recenter_camera);
             if out.base_jumped {
                 self.s.camera.start_transfer_to_base();
+                self.s.base_route_target = None;
+            }
+            if let Some((tx, ty)) = self.s.base_route_target
+                && (tx - self.s.base_origin.0).hypot(ty - self.s.base_origin.1) < 18.0
+            {
+                self.s.base_route_target = None;
             }
             if self.s.squad_target.is_none() && self.s.camera.is_drones() {
                 self.s.camera.reset_to_base();
@@ -98,15 +105,15 @@ impl ClientApp {
             if self.s.mode.is_teleport_mode() && self.s.net.is_teleport_busy() {
                 self.s.mode = InteractionMode::neutral();
             }
-            self.s.smoother.sync(
-                self.s.net.my_player_id(),
-                self.s.base_origin,
-                &self.s.base,
-                &self.s.net.data.other_bases,
-                &self.s.net.data.drones,
-                &self.s.net.data.hitscan_shots,
-                self.s.balance.world.hex_size,
-            );
+            self.s.smoother.sync(SyncInput {
+                my_id: self.s.net.my_player_id(),
+                my_origin: self.s.base_origin,
+                my_base: &self.s.base,
+                other_bases: &self.s.net.data.other_bases,
+                drones: &self.s.net.data.drones,
+                shots: &self.s.net.data.hitscan_shots,
+                hex_size: self.s.balance.world.hex_size,
+            });
             tactics::rebuild_vision_cache(&mut self.s);
         }
         out.changed
@@ -120,6 +127,7 @@ impl ClientApp {
     pub fn unit_hex_vertices(&self) -> Vec<f32> { views::unit_hex_vertices() }
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> { views::unit_rhombus_vertices(sector) }
     pub fn squad_target_arc(&self) -> Vec<f32> { views::squad_target_arc(&self.s) }
+    pub fn base_route_arc(&self) -> Vec<f32> { views::base_route_arc(&self.s) }
     pub fn vision_circles_flat(&self) -> Vec<f32> { views::vision_circles_flat(&self.s) }
 
     /// Покадровый шаг (60–144 FPS): сглаживание, камера, и единый `FrameView` для PixiJS.
@@ -410,11 +418,15 @@ impl ClientApp {
     ) -> bool {
         if tap.button == 2 {
             if let Some((enemy_id, slot)) = tactics::find_enemy_building_at(&self.s, wx, wy) {
+                self.s.base_route_target = Some((wx, wy));
                 self.s.net.send(&ClientMsg::SetFocus {
                     target_player_id: enemy_id,
                     slot: net::encode_slot(slot),
                 });
             } else {
+                if self.s.base.count_kind(BuildingKind::Engine) > 0 {
+                    self.s.base_route_target = Some((wx, wy));
+                }
                 self.s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
             }
             return true;
@@ -441,11 +453,13 @@ impl ClientApp {
             }
             self.s.mode = InteractionMode::neutral();
             if let Some((enemy_id, slot)) = tactics::find_enemy_building_at(&self.s, wx, wy) {
+                self.s.base_route_target = Some((wx, wy));
                 self.s.net.send(&ClientMsg::SetFocus {
                     target_player_id: enemy_id,
                     slot: net::encode_slot(slot),
                 });
             } else if self.s.base.count_kind(BuildingKind::Engine) > 0 {
+                self.s.base_route_target = Some((wx, wy));
                 self.s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
             }
             return true;

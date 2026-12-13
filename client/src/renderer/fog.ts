@@ -6,7 +6,7 @@ import { Sprite, Texture } from "pixi.js";
 
 /** Масштаб offscreen-канваса тумана (0.5 = четверть пикселей, плавно и быстро на мобильных GPU). */
 const FOG_RESOLUTION_SCALE = 0.5;
-const FOG_FILL_STYLE = "rgba(5, 8, 16, 0.56)";
+const FOG_FILL_STYLE = "rgba(8, 10, 15, 0.56)";
 
 /** Управляет спрайтом и offscreen-канвасом тумана войны поверх контейнера `world`. */
 export class FogOverlay {
@@ -67,7 +67,7 @@ export class FogOverlay {
       if (sr <= 1 || sx + sr < 0 || sy + sr < 0 || sx - sr > cw || sy - sr > ch) {
         continue;
       }
-      const grad = ctx.createRadialGradient(sx, sy, sr * 0.82, sx, sy, sr);
+      const grad = ctx.createRadialGradient(sx, sy, sr * 0.72, sx, sy, sr);
       grad.addColorStop(0, "rgba(0, 0, 0, 1)");
       grad.addColorStop(1, "rgba(0, 0, 0, 0)");
       ctx.fillStyle = grad;
