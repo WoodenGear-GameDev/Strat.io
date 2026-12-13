@@ -6,10 +6,12 @@ use std::collections::VecDeque;
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, Building, BuildingKind, RepairProgress, SlotId};
+use stratio_core::drone::{DroneKind, SquadTarget};
 use stratio_core::economy::EconomyState;
 use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_protocol::{
-    BaseSnapshot, ClientMsg, ErrorCode, NetBuildingKind, NetSlot, PROTOCOL_VERSION, ServerMsg,
+    BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, NetBuildingKind, NetDroneKind, NetSlot,
+    PROTOCOL_VERSION, ServerMsg,
 };
 
 use crate::camera::Camera;
@@ -27,6 +29,7 @@ enum PendingAction {
     Upgrade(SlotId),
     Repair(SlotId),
     Sell(SlotId),
+    SetBarracksMode(SlotId, bool, DroneKind),
 }
 
 /// Одна неподтверждённая команда в очереди предикта.
@@ -46,6 +49,8 @@ pub struct NetClient {
     last_error: Option<String>,
     /// Снимки баз всех остальных игроков в комнате (для отрисовки на арене).
     other_bases: Vec<BaseSnapshot>,
+    /// Снимки всех живых дронов комнаты из последнего `WorldSnapshot`.
+    drones: Vec<DroneSnapshot>,
     /// Ограниченная очередь неподтверждённых команд для повторного наката поверх `Snapshot`.
     pending_cmds: VecDeque<PendingCmd>,
     /// Ограниченная очередь готовых бинарных пакетов `postcard` для отправки в WebSocket (`O(1)` pop_front).
@@ -63,6 +68,7 @@ impl NetClient {
             rtt_ms: None,
             last_error: None,
             other_bases: Vec::new(),
+            drones: Vec::new(),
             pending_cmds: VecDeque::new(),
             outbox: VecDeque::new(),
         }
@@ -76,6 +82,7 @@ impl NetClient {
         self.rtt_ms = None;
         self.last_error = None;
         self.other_bases.clear();
+        self.drones.clear();
         self.pending_cmds.clear();
         self.outbox.clear();
 
@@ -92,6 +99,7 @@ impl NetClient {
         self.centered_once = false;
         self.rtt_ms = None;
         self.other_bases.clear();
+        self.drones.clear();
         self.pending_cmds.clear();
         self.outbox.clear();
     }
@@ -111,9 +119,19 @@ impl NetClient {
         self.last_error.take()
     }
 
+    /// Возвращает `player_id` текущего игрока в онлайн-сессии (если `Welcome` уже пришёл).
+    pub fn my_player_id(&self) -> Option<u32> {
+        self.my_player_id
+    }
+
     /// Возвращает список чужих баз из последнего `WorldSnapshot`.
     pub fn other_bases(&self) -> &[BaseSnapshot] {
         &self.other_bases
+    }
+
+    /// Возвращает список всех дронов из последнего `WorldSnapshot`.
+    pub fn drones(&self) -> &[DroneSnapshot] {
+        &self.drones
     }
 
     /// Забирает следующий готовый бинарный пакет для отправки через `WebSocket.send()` за O(1).
@@ -182,8 +200,48 @@ impl NetClient {
         });
     }
 
+    /// Ставит в очередь смену режима Казармы (пауза + тип дрона).
+    pub fn queue_barracks_mode(&mut self, slot: SlotId, paused: bool, drone_kind: DroneKind) {
+        if !self.online {
+            return;
+        }
+        let seq = self.alloc_seq();
+        self.push_pending(seq, PendingAction::SetBarracksMode(slot, paused, drone_kind));
+        self.push_msg(&ClientMsg::SetBarracksMode {
+            seq,
+            slot: encode_slot(slot),
+            paused,
+            drone_kind: encode_drone_kind(drone_kind),
+        });
+    }
+
+    /// Отправляет приказ отряду дронов лететь в точку `(x, y)`.
+    pub fn send_squad_order_point(&mut self, x: f32, y: f32) {
+        if !self.online {
+            return;
+        }
+        self.push_msg(&ClientMsg::SquadOrderPoint { x, y });
+    }
+
+    /// Отправляет переключение тумблера «Автоподкрепление».
+    pub fn send_auto_reinforce(&mut self, enabled: bool) {
+        if !self.online {
+            return;
+        }
+        self.push_msg(&ClientMsg::SquadSetAutoReinforce { enabled });
+    }
+
+    /// Отправляет команду «Домой» (отзыв всех дронов в гарнизон).
+    pub fn send_recall_home(&mut self) {
+        if !self.online {
+            return;
+        }
+        self.push_msg(&ClientMsg::SquadRecallHome);
+    }
+
     /// Обрабатывает входящий бинарный пакет от сервера (`ServerMsg`).
     /// Возвращает `true`, если изменилось визуальное состояние арены (нужно перерисовать базу/камеру).
+    #[allow(clippy::too_many_arguments)]
     pub fn on_server_packet(
         &mut self,
         bytes: &[u8],
@@ -191,6 +249,8 @@ impl NetClient {
         base: &mut BaseGrid,
         economy: &mut EconomyState,
         base_origin: &mut (f32, f32),
+        auto_reinforce: &mut bool,
+        squad_target: &mut SquadTarget,
         camera: &mut Camera,
         balance: &BalanceConfig,
     ) -> bool {
@@ -217,6 +277,12 @@ impl NetClient {
             ServerMsg::Snapshot(snap) => {
                 economy.energy = snap.energy;
                 economy.essence = snap.essence;
+                *auto_reinforce = snap.auto_reinforce;
+                *squad_target = match snap.squad_target {
+                    Some((x, y)) => SquadTarget::Point { x, y },
+                    None => SquadTarget::None,
+                };
+                self.drones = snap.drones;
                 self.other_bases.clear();
 
                 let mut applied_mine = false;
@@ -245,6 +311,9 @@ impl NetClient {
                                             remaining_hp: r.remaining_hp,
                                             hp_per_sec: r.hp_per_sec,
                                         }),
+                                        barracks_paused: b.barracks_paused,
+                                        barracks_drone: decode_drone_kind(b.barracks_drone),
+                                        spawn_timer_sec: 0.0,
                                     },
                                 ))
                             })
@@ -293,6 +362,9 @@ impl NetClient {
                 }
                 PendingAction::Sell(slot) => {
                     building::sell(base, economy, slot, balance);
+                }
+                PendingAction::SetBarracksMode(slot, paused, kind) => {
+                    building::set_barracks_mode(base, slot, paused, kind, balance);
                 }
             }
         }
@@ -362,6 +434,22 @@ fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
         BuildingKind::Barracks => NetBuildingKind::Barracks,
         BuildingKind::Node => NetBuildingKind::Node,
         BuildingKind::Engine => NetBuildingKind::Engine,
+    }
+}
+
+pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
+    match kind {
+        NetDroneKind::Raider => DroneKind::Raider,
+        NetDroneKind::Shooter => DroneKind::Shooter,
+        NetDroneKind::Titan => DroneKind::Titan,
+    }
+}
+
+fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
+    match kind {
+        DroneKind::Raider => NetDroneKind::Raider,
+        DroneKind::Shooter => NetDroneKind::Shooter,
+        DroneKind::Titan => NetDroneKind::Titan,
     }
 }
 

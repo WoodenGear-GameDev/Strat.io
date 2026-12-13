@@ -5,6 +5,7 @@
 
 pub mod building;
 pub mod config;
+pub mod drone;
 pub mod economy;
 pub mod grid;
 pub mod world;

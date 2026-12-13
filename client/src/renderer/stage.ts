@@ -5,6 +5,7 @@
  */
 import { type Application, Container, Graphics } from "pixi.js";
 import type { ArenaConfig, ClientApp } from "../wasm-pkg/stratio_wasm";
+import { drawDrones, drawSquadArcAndReticle } from "./drones";
 
 /** Цвета заливки и обводки для 6 видов модулей базы (индексы совпадают с `BuildingView.kind`). */
 const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
@@ -43,15 +44,19 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
   const openGrid = new Graphics();
   const welzlRing = new Graphics();
   const buildingsLayer = new Graphics();
+  const routeLayer = new Graphics();
+  const dronesLayer = new Graphics();
   try {
     const rings = new Graphics();
     drawRings(rings, arena);
     world.addChild(rings);
 
-    // Динамические слои базы: открытая сетка, окружность Вельцля и живые модули.
+    // Динамические слои базы и дронов: сетка, Вельцль, модули, дуга маршрута, дроны.
     world.addChild(openGrid);
     world.addChild(welzlRing);
     world.addChild(buildingsLayer);
+    world.addChild(routeLayer);
+    world.addChild(dronesLayer);
 
     redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
 
@@ -82,6 +87,8 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
       openGrid,
       welzlRing,
       buildingsLayer,
+      routeLayer,
+      dronesLayer,
       hoverContainer,
       hoverFull,
       hoverRhombuses,
@@ -112,6 +119,8 @@ function bindStageEvents(
   openGrid: Graphics,
   welzlRing: Graphics,
   buildingsLayer: Graphics,
+  routeLayer: Graphics,
+  dronesLayer: Graphics,
   hoverContainer: Container,
   hoverFull: Graphics,
   hoverRhombuses: Graphics[],
@@ -175,7 +184,10 @@ function bindStageEvents(
   });
 
   app.canvas.addEventListener("pointerup", (event) => {
-    engine.pointer_up(event.pointerId);
+    if (engine.pointer_up(event.pointerId, event.timeStamp)) {
+      applyCamera(world, engine);
+      notifyOutgoing();
+    }
   });
 
   app.canvas.addEventListener("pointercancel", (event) => {
@@ -187,12 +199,13 @@ function bindStageEvents(
     hoverContainer.visible = false;
   });
 
-  // Клавиатура: `WASD`/Стрелки и мгновенные хоткеи (`Space`, `Q`, `~`) обрабатываются строго в Rust.
+  // Клавиатура: `WASD`/Стрелки и тактические хоткеи (`Space`, `Q`/`~`, `E`, `Tab`, `F`, `H`).
   window.addEventListener("keydown", (event) => {
     if (engine.key_down(event.code)) {
       event.preventDefault();
       applyCamera(world, engine);
     }
+    notifyOutgoing();
   });
 
   window.addEventListener("keyup", (event) => {
@@ -204,13 +217,15 @@ function bindStageEvents(
     engine.clear_keys();
   });
 
-  // Покадровый цикл PixiJS (60–144 FPS): шагаем камеру по `WASD` и каждый кадр пересчитываем hover.
+  // Покадровый цикл PixiJS (60–144 FPS): камера, hover, полярная дуга и дроны.
   app.ticker.add((ticker) => {
     const dtSec = ticker.deltaMS / 1000;
     if (engine.tick_frame(dtSec)) {
       applyCamera(world, engine);
     }
     updateHover(hoverContainer, hoverFull, hoverRhombuses, engine);
+    drawSquadArcAndReticle(routeLayer, engine.squad_target_arc());
+    drawDrones(dronesLayer, engine.drones());
   });
 }
 

@@ -25,6 +25,21 @@ pub enum NetBuildingKind {
     Engine,
 }
 
+/// Тип дрона на проводе (Рейдер / Стрелок / Титан).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetDroneKind {
+    Raider,
+    Shooter,
+    Titan,
+}
+
+/// Роль дрона на проводе (гарнизон базы или активный отряд).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetDroneRole {
+    Garrison,
+    Squad,
+}
+
 /// Короткий код отказа сервера в ответ на вход или действие игрока.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ErrorCode {
@@ -60,6 +75,19 @@ pub enum ClientMsg {
     Repair { seq: u32, slot: NetSlot },
     /// Добровольная продажа модуля (с каскадом без возврата и без руин).
     Sell { seq: u32, slot: NetSlot },
+    /// Смена настроек Казармы: пауза и производимый тип дрона.
+    SetBarracksMode {
+        seq: u32,
+        slot: NetSlot,
+        paused: bool,
+        drone_kind: NetDroneKind,
+    },
+    /// Приказ отряду дронов лететь в точку `(x, y)` (если точка внутри `R_dock` — отзыв домой).
+    SquadOrderPoint { x: f32, y: f32 },
+    /// Переключение тумблера «Автоподкрепление».
+    SquadSetAutoReinforce { enabled: bool },
+    /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
+    SquadRecallHome,
     /// Замер задержки (RTT) до сервера.
     Ping { client_ts_ms: u32 },
 }
@@ -87,7 +115,10 @@ pub struct WorldSnapshot {
     pub last_ack_seq: u32,
     pub energy: f32,
     pub essence: f32,
+    pub auto_reinforce: bool,
+    pub squad_target: Option<(f32, f32)>,
     pub bases: Vec<BaseSnapshot>,
+    pub drones: Vec<DroneSnapshot>,
 }
 
 /// Состояние одной базы на арене внутри `WorldSnapshot`.
@@ -123,6 +154,22 @@ pub struct BuildingSnapshot {
     pub energy_invested: f32,
     pub essence_invested: f32,
     pub repair: Option<RepairSnapshot>,
+    pub barracks_paused: bool,
+    pub barracks_drone: NetDroneKind,
+}
+
+/// Один живой дрон на арене внутри `WorldSnapshot`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct DroneSnapshot {
+    pub id: u32,
+    pub owner_id: u32,
+    pub color_id: u8,
+    pub kind: NetDroneKind,
+    pub role: NetDroneRole,
+    pub x: f32,
+    pub y: f32,
+    pub hp: f32,
+    pub max_hp: f32,
 }
 
 /// Одна активная руина в сетевом снимке.

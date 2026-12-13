@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BuildingKind, SlotId};
+use stratio_core::drone::{DroneKind, DroneRole, SquadTarget};
 use stratio_core::grid::{self, AxialCoord, Rhombus};
 use stratio_core::world::{PlayerBase, WorldState};
 use stratio_protocol::{
-    BaseSnapshot, BuildingSnapshot, ClientMsg, ErrorCode, NetBuildingKind, NetSlot,
-    RepairSnapshot, RuinSnapshot, ServerMsg, WorldSnapshot,
+    BaseSnapshot, BuildingSnapshot, ClientMsg, DroneSnapshot, ErrorCode, NetBuildingKind,
+    NetDroneKind, NetDroneRole, NetSlot, RepairSnapshot, RuinSnapshot, ServerMsg, WorldSnapshot,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -114,6 +115,25 @@ fn handle_client_msg(
         return;
     }
 
+    // Приказы отряду дронов не используют `seq` предикта стройки и выполняются сразу.
+    match msg {
+        ClientMsg::SquadOrderPoint { x, y } => {
+            if x.is_finite() && y.is_finite() {
+                world.order_squad_point(player_id, x, y, balance);
+            }
+            return;
+        }
+        ClientMsg::SquadSetAutoReinforce { enabled } => {
+            world.set_auto_reinforce(player_id, enabled);
+            return;
+        }
+        ClientMsg::SquadRecallHome => {
+            world.recall_squad_home(player_id);
+            return;
+        }
+        _ => {}
+    }
+
     let Some(base) = world.base_mut(player_id) else {
         return;
     };
@@ -135,7 +155,20 @@ fn handle_client_msg(
             let res = apply_sell(base, slot, balance);
             (seq, res)
         }
-        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => return,
+        ClientMsg::SetBarracksMode {
+            seq,
+            slot,
+            paused,
+            drone_kind,
+        } => {
+            let res = apply_barracks_mode(base, slot, paused, drone_kind, balance);
+            (seq, res)
+        }
+        ClientMsg::Join { .. }
+        | ClientMsg::Ping { .. }
+        | ClientMsg::SquadOrderPoint { .. }
+        | ClientMsg::SquadSetAutoReinforce { .. }
+        | ClientMsg::SquadRecallHome => return,
     };
 
     base.last_ack_seq = base.last_ack_seq.max(seq);
@@ -219,6 +252,23 @@ fn apply_sell(
     }
 }
 
+/// Применяет смену режима Казармы (пауза + тип дрона с проверкой уровня Казармы).
+fn apply_barracks_mode(
+    base: &mut PlayerBase,
+    slot: NetSlot,
+    paused: bool,
+    drone_kind: NetDroneKind,
+    balance: &BalanceConfig,
+) -> Result<(), ErrorCode> {
+    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
+    let kind = decode_drone_kind(drone_kind);
+    if building::set_barracks_mode(&mut base.grid, slot, paused, kind, balance) {
+        Ok(())
+    } else {
+        Err(ErrorCode::InvalidSlot)
+    }
+}
+
 /// Собирает снимки всех баз и рассылает каждому игроку персональный `WorldSnapshot`.
 fn broadcast_snapshots(
     world: &WorldState,
@@ -235,17 +285,42 @@ fn broadcast_snapshots(
         .values()
         .map(|base| build_base_snapshot(base, hex_size))
         .collect();
+    let drone_snapshots: Vec<DroneSnapshot> = world
+        .drones()
+        .iter()
+        .map(|d| {
+            let color_id = world.bases().get(&d.owner_id).map_or(0, |b| b.color_id);
+            DroneSnapshot {
+                id: d.id,
+                owner_id: d.owner_id,
+                color_id,
+                kind: encode_drone_kind(d.kind),
+                role: encode_drone_role(d.role),
+                x: d.x,
+                y: d.y,
+                hp: d.hp,
+                max_hp: d.max_hp,
+            }
+        })
+        .collect();
 
     for (&player_id, sender) in clients {
         let Some(my_base) = world.bases().get(&player_id) else {
             continue;
+        };
+        let squad_target = match my_base.squad_target {
+            SquadTarget::None => None,
+            SquadTarget::Point { x, y } => Some((x, y)),
         };
         let snap = ServerMsg::Snapshot(WorldSnapshot {
             tick: world.tick(),
             last_ack_seq: my_base.last_ack_seq,
             energy: my_base.economy.energy,
             essence: my_base.economy.essence,
+            auto_reinforce: my_base.auto_reinforce,
+            squad_target,
             bases: base_snapshots.clone(),
+            drones: drone_snapshots.clone(),
         });
         if let Ok(bytes) = stratio_protocol::encode_server(&snap) {
             sender.send_snapshot(bytes);
@@ -272,6 +347,8 @@ fn build_base_snapshot(base: &PlayerBase, hex_size: f32) -> BaseSnapshot {
                 remaining_hp: r.remaining_hp,
                 hp_per_sec: r.hp_per_sec,
             }),
+            barracks_paused: b.barracks_paused,
+            barracks_drone: encode_drone_kind(b.barracks_drone),
         })
         .collect();
     let ruins = base
@@ -337,5 +414,28 @@ fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
         NetBuildingKind::Barracks => BuildingKind::Barracks,
         NetBuildingKind::Node => BuildingKind::Node,
         NetBuildingKind::Engine => BuildingKind::Engine,
+    }
+}
+
+fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
+    match kind {
+        DroneKind::Raider => NetDroneKind::Raider,
+        DroneKind::Shooter => NetDroneKind::Shooter,
+        DroneKind::Titan => NetDroneKind::Titan,
+    }
+}
+
+fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
+    match kind {
+        NetDroneKind::Raider => DroneKind::Raider,
+        NetDroneKind::Shooter => DroneKind::Shooter,
+        NetDroneKind::Titan => DroneKind::Titan,
+    }
+}
+
+fn encode_drone_role(role: DroneRole) -> NetDroneRole {
+    match role {
+        DroneRole::Garrison => NetDroneRole::Garrison,
+        DroneRole::Squad => NetDroneRole::Squad,
     }
 }

@@ -1,0 +1,43 @@
+# Характеристики 3 видов дронов и правила руления/колец (docs/architecture.md §4, §6, §8).
+# Числа перенесены 1-в-1 из stratio-vibe-prototype/config/balance.json (только поля, нужные в A.5).
+
+# Поле давления колец: потеря скорости за каждую ступень ниже `hq_level` (пол `0.50`) и DPS в долях от `max_hp`.
+cross_ring_speed_step = 0.25
+cross_ring_speed_floor = 0.50
+cross_ring_dps_per_tier = 0.09
+
+# Радиус обзора одного живого дрона (для `allowVisionClamp` камеры и будущего тумана войны).
+unit_vision_radius = 360.0
+
+# Дистанция выхода из `en_route_manual` и перехода на круговую орбиту вокруг цели.
+manual_arrive_radius = 116.0
+
+# Дополнительный запас `R_dock = welzl_r + dock_extra_hexes * hex_size`.
+dock_extra_hexes = 1.5
+
+[raider]
+cost = 12.0
+radius = 8.5
+hp = 80.0
+speed = 255.0
+supply_cost = 1
+spawn_interval_mult = 1.0
+min_barracks_level = 1
+
+[shooter]
+cost = 18.0
+radius = 9.5
+hp = 145.0
+speed = 175.0
+supply_cost = 2
+spawn_interval_mult = 1.25
+min_barracks_level = 2
+
+[titan]
+cost = 75.0
+radius = 14.0
+hp = 1050.0
+speed = 150.0
+supply_cost = 3
+spawn_interval_mult = 2.4
+min_barracks_level = 3

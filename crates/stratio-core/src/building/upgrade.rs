@@ -3,6 +3,7 @@
 //! возврат `75%/50%` пропорционально `hp / max_hp` и ремонт `0.35` Энергии/HP.
 
 use crate::config::BalanceConfig;
+use crate::drone::DroneKind;
 use crate::economy::{self, EconomyState};
 
 use super::cascade;
@@ -38,6 +39,9 @@ pub fn build(
             energy_invested: cost.energy,
             essence_invested: cost.essence,
             repair: None,
+            barracks_paused: false,
+            barracks_drone: DroneKind::Raider,
+            spawn_timer_sec: 0.0,
         },
     );
 
@@ -192,6 +196,33 @@ pub fn step_repairs(grid: &mut BaseGrid, dt_sec: f32) {
             building.repair = Some(progress);
         }
     }
+}
+
+/// Меняет настройки Казармы в слоте `slot`: паузу и производимый тип дрона.
+/// Возвращает `false`, если в слоте нет Казармы или её уровень ниже требуемого для типа дрона.
+pub fn set_barracks_mode(
+    grid: &mut BaseGrid,
+    slot: SlotId,
+    paused: bool,
+    drone_kind: DroneKind,
+    balance: &BalanceConfig,
+) -> bool {
+    let Some(building) = grid.buildings_mut().get_mut(&slot) else {
+        return false;
+    };
+    if building.kind != BuildingKind::Barracks {
+        return false;
+    }
+    let min_level = balance.drones.spec(drone_kind).min_barracks_level;
+    if building.level < min_level {
+        return false;
+    }
+    building.barracks_paused = paused;
+    if building.barracks_drone != drone_kind {
+        building.barracks_drone = drone_kind;
+        building.spawn_timer_sec = 0.0;
+    }
+    true
 }
 
 /// Максимальный допустимый уровень модуля: `3` для Ядра, `min(hq_lvl + 1, 3)` для остальных модулей.

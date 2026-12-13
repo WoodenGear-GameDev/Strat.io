@@ -6,6 +6,7 @@
 use serde::Deserialize;
 
 use crate::building::BuildingKind;
+use crate::drone::DroneKind;
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {
@@ -15,6 +16,8 @@ pub struct BalanceConfig {
     pub buildings: BuildingsConfig,
     /// Параметры экономики (старт, продажа, ремонт) из `balance/economy.toml`.
     pub economy: EconomyConfig,
+    /// Параметры 3 типов дронов и правила руления/колец из `balance/drones.toml`.
+    pub drones: DronesConfig,
 }
 
 /// Поля из `balance/world.toml`, реально используемые в текущем коде (Just-In-Time).
@@ -89,6 +92,12 @@ pub struct BuildingLevelConfig {
     /// Пассивная генерация Энергии в секунду.
     #[serde(default)]
     pub income_per_sec: f32,
+    /// Базовый интервал спавна дрона в секундах (используется у Казармы).
+    #[serde(default)]
+    pub spawn_interval_sec: f32,
+    /// Локальный лимит снабжения одной Казармы (`3 / 4 / 6` по уровням).
+    #[serde(default)]
+    pub supply_cap: u8,
 }
 
 /// Параметры экономики из `balance/economy.toml`.
@@ -100,6 +109,43 @@ pub struct EconomyConfig {
     pub repair_energy_per_hp: f32,
     pub repair_full_duration_sec: f32,
     pub repair_min_duration_sec: f32,
+}
+
+/// Параметры дронов и полярного руления из `balance/drones.toml`.
+#[derive(Deserialize)]
+pub struct DronesConfig {
+    pub cross_ring_speed_step: f32,
+    pub cross_ring_speed_floor: f32,
+    pub cross_ring_dps_per_tier: f32,
+    pub unit_vision_radius: f32,
+    pub manual_arrive_radius: f32,
+    pub dock_extra_hexes: f32,
+    pub raider: DroneSpec,
+    pub shooter: DroneSpec,
+    pub titan: DroneSpec,
+}
+
+/// Характеристики одного типа дрона (Рейдер / Стрелок / Титан).
+#[derive(Deserialize)]
+pub struct DroneSpec {
+    pub cost: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub speed: f32,
+    pub supply_cost: u8,
+    pub spawn_interval_mult: f32,
+    pub min_barracks_level: u8,
+}
+
+impl DronesConfig {
+    /// Возвращает характеристики дрона вида `kind`.
+    pub fn spec(&self, kind: DroneKind) -> &DroneSpec {
+        match kind {
+            DroneKind::Raider => &self.raider,
+            DroneKind::Shooter => &self.shooter,
+            DroneKind::Titan => &self.titan,
+        }
+    }
 }
 
 impl BuildingsConfig {
@@ -124,6 +170,7 @@ impl BalanceConfig {
         let world_toml = include_str!("../../../../balance/world.toml");
         let buildings_toml = include_str!("../../../../balance/buildings.toml");
         let economy_toml = include_str!("../../../../balance/economy.toml");
+        let drones_toml = include_str!("../../../../balance/drones.toml");
 
         let world: WorldConfig =
             toml::from_str(world_toml).expect("balance/world.toml должен быть валидным TOML");
@@ -131,11 +178,14 @@ impl BalanceConfig {
             .expect("balance/buildings.toml должен быть валидным TOML");
         let economy: EconomyConfig =
             toml::from_str(economy_toml).expect("balance/economy.toml должен быть валидным TOML");
+        let drones: DronesConfig =
+            toml::from_str(drones_toml).expect("balance/drones.toml должен быть валидным TOML");
 
         Self {
             world,
             buildings,
             economy,
+            drones,
         }
     }
 }

@@ -30,9 +30,9 @@ levels = [
 
 [barracks]
 levels = [
-  { cost = 90.0, hp = 300.0 },
-  { cost = 175.0, hp = 480.0 },
-  { cost = 450.0, hp = 680.0 },
+  { cost = 90.0, hp = 300.0, spawn_interval_sec = 0.85, supply_cap = 3 },
+  { cost = 175.0, hp = 480.0, spawn_interval_sec = 0.80, supply_cap = 4 },
+  { cost = 450.0, hp = 680.0, spawn_interval_sec = 0.75, supply_cap = 6 },
 ]
 
 [node]

@@ -19,9 +19,74 @@
         display: block;
         touch-action: none;
       }
+
+      .hud-bottom {
+        position: fixed;
+        left: 50%;
+        bottom: 14px;
+        transform: translateX(-50%);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        z-index: 10;
+        pointer-events: none;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+
+      .hud-row {
+        display: flex;
+        gap: 8px;
+        pointer-events: auto;
+      }
+
+      .hud-btn {
+        min-width: 72px;
+        min-height: 44px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid #334155;
+        background: rgba(15, 23, 42, 0.9);
+        color: #e2e8f0;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .hud-btn.active {
+        border-color: #38bdf8;
+        background: rgba(14, 116, 144, 0.85);
+        color: #ffffff;
+      }
+
+      .hud-btn:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+
+      .hud-status {
+        color: #94a3b8;
+        font-size: 12px;
+        background: rgba(15, 23, 42, 0.75);
+        padding: 4px 10px;
+        border-radius: 6px;
+      }
     </style>
   </head>
   <body>
+    <div class="hud-bottom">
+      <div id="hud-status" class="hud-status"></div>
+      <div id="hud-barracks" class="hud-row" hidden>
+        <button id="btn-barracks-pause" class="hud-btn" type="button">Пауза</button>
+        <button id="btn-barracks-kind" class="hud-btn" type="button">Рейдер</button>
+      </div>
+      <div class="hud-row">
+        <button id="btn-base" class="hud-btn" type="button">База</button>
+        <button id="btn-drones" class="hud-btn" type="button">Дроны</button>
+        <button id="btn-auto" class="hud-btn" type="button">Автоподкр.</button>
+        <button id="btn-home" class="hud-btn" type="button">Домой</button>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
