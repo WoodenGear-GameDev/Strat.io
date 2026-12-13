@@ -2,7 +2,7 @@
 //! Опирается на docs/network_and_meta.md §1, §3 и docs/architecture.md §8.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, ActionError, BuildingKind, TurretMode};
@@ -43,10 +43,26 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
     let mut clients: HashMap<u32, ClientSender> = HashMap::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tps_window: Option<(Instant, u32)> = None;
+    let mut server_tps: f32 = 20.0;
 
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                let now = Instant::now();
+                match &mut tps_window {
+                    // Первый мгновенный тик `interval` лишь фиксирует старт окна, чтобы не завышать TPS до 21.
+                    None => tps_window = Some((now, 0)),
+                    Some((start, ticks)) => {
+                        *ticks += 1;
+                        let elapsed = now.duration_since(*start).as_secs_f32();
+                        if elapsed >= 1.0 {
+                            server_tps = *ticks as f32 / elapsed;
+                            *start = now;
+                            *ticks = 0;
+                        }
+                    }
+                }
                 world.step_tick(TICK_DT_SEC, &balance);
                 send_game_overs(&mut world, &mut clients);
                 visibility::degrade_hidden_squad_targets(&mut world, &balance);
@@ -56,7 +72,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                 }
             }
             Some(event) = rx.recv() => {
-                handle_event(event, &mut world, &mut clients, &balance);
+                handle_event(event, &mut world, &mut clients, &balance, server_tps);
             }
             else => break,
         }
@@ -68,6 +84,7 @@ fn handle_event(
     world: &mut WorldState,
     clients: &mut HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     match event {
         RoomEvent::Join { nickname, reply } => {
@@ -80,7 +97,7 @@ fn handle_event(
             let _ = reply.send(Ok((player_id, receiver)));
         }
         RoomEvent::ClientPacket { player_id, msg } => {
-            handle_client_msg(player_id, msg, world, clients, balance);
+            handle_client_msg(player_id, msg, world, clients, balance, server_tps);
         }
         RoomEvent::Disconnect { player_id } => {
             world.remove_player(player_id);
@@ -95,6 +112,7 @@ fn handle_client_msg(
     world: &mut WorldState,
     clients: &HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     let Some(sender) = clients.get(&player_id) else {
         return;
@@ -106,6 +124,7 @@ fn handle_client_msg(
             let pong = ServerMsg::Pong {
                 client_ts_ms,
                 server_tick: world.tick(),
+                server_tps,
             };
             if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
                 sender.send_control(bytes);

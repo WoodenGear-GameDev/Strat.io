@@ -25,7 +25,7 @@
   - одноразовые боевые события: `HitscanShot { from_xy, to_xy, weapon_type, owner_color }` и `MeleeHit { drone_id, dir_u8 }` (для резкой клиентской анимации контактного удара).
 - **`MatchLeaderboard` (`~1` Гц):** простой пакет лидерборда текущего матча (`nickname`, `color_id`, `score`, `kills`).
 - **`GameOver` (разово):** `score`, `survival_sec`, `kills`, `buildings_destroyed`, `reason`.
-- **`Pong(client_ts_ms, server_tick: u32)`:** ответ на `Ping`.
+- **`Pong(client_ts_ms, server_tick: u32, server_tps: f32)`:** ответ на `Ping` с точным серверным TPS.
 - **`ActionError(code)`:** короткий код отказа (не хватает Энергии, невалидный слот, кулдаун и т. п.) для обратной связи в UI.
 
 ### Игровая нода (`stratio-game`)

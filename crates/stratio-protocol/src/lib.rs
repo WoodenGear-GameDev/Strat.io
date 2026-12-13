@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -176,8 +176,12 @@ pub enum ServerMsg {
         buildings_destroyed: u32,
         reason: String,
     },
-    /// Ответ на `Ping` с эхом клиентской метки времени и номером серверного тика.
-    Pong { client_ts_ms: u32, server_tick: u32 },
+    /// Ответ на `Ping` с эхом клиентской метки времени, номером тика и фактическим TPS сервера.
+    Pong {
+        client_ts_ms: u32,
+        server_tick: u32,
+        server_tps: f32,
+    },
     /// Отказ на конкретное действие `seq` или вход (`seq = 0`).
     ActionError { seq: u32, code: ErrorCode },
 }
