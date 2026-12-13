@@ -2,24 +2,36 @@
 //! Опирается на docs/architecture.md §5–§8: 6-фазный цикл тика `20` Гц.
 
 use std::collections::HashMap;
+use std::f32::consts::TAU;
 
 use crate::attractor::{self, Attractor};
-use crate::building::{self, BaseGrid, SlotId};
+use crate::building::{self, BaseGrid, BuildingKind, SlotId};
 use crate::combat::{self, GameOverEvent, HitscanShotEvent, MeleeHitEvent, RedFogSpot};
 use crate::config::BalanceConfig;
-use crate::drone::{self, Drone, DroneRole, SquadTarget};
+use crate::drone::{self, Drone, DroneKind, DroneRole, SquadTarget};
 use crate::economy::EconomyState;
-use crate::grid;
+use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
 use crate::movement::{self, BaseDisk, TeleportCharge};
 
+use super::command::{self, GameCommand};
 use super::spawn::{self, SpawnPoint};
 
 /// Количество цветов палитры игроков (циклически назначаются по `player_id`).
 const PLAYER_COLOR_COUNT: u8 = 8;
 
+/// Тип участника в комнате: живой игрок, PvP-бот или системная база Улья.
+/// Определяет особые правила физики/экономики (например, Улей не выталкивается гравитацией из Кольца 1).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ParticipantKind {
+    Human,
+    Bot,
+    Hive,
+}
+
 /// Полное состояние одной базы игрока в комнате.
 pub struct PlayerBase {
     pub id: u32,
+    pub kind: ParticipantKind,
     pub nickname: String,
     pub color_id: u8,
     pub x: f32,
@@ -45,6 +57,8 @@ pub struct PlayerBase {
     pub shared_breach_target: Option<(u32, SlotId)>,
     /// Сколько секунд прошло с последней атаки врага по зданию этой базы.
     pub last_attacked_sec: f32,
+    /// Накопленный урон по Ядру базы от каждого атакующего (используется для дележа `75% / 25%` за Ядро Улья).
+    pub hq_damage_by_player: HashMap<u32, f32>,
     pub score: f32,
     pub kills: u32,
     pub buildings_destroyed: u32,
@@ -52,6 +66,21 @@ pub struct PlayerBase {
 }
 
 impl PlayerBase {
+    /// Возвращает `true`, если база принадлежит живому игроку.
+    pub fn is_human(&self) -> bool {
+        self.kind == ParticipantKind::Human
+    }
+
+    /// Возвращает `true`, если база управляется PvP-ботом.
+    pub fn is_bot(&self) -> bool {
+        self.kind == ParticipantKind::Bot
+    }
+
+    /// Возвращает `true`, если это системная PvE-база Улья.
+    pub fn is_hive(&self) -> bool {
+        self.kind == ParticipantKind::Hive
+    }
+
     /// Возвращает `true`, если на базе активен спавн-щит или щит апа Ядра.
     pub fn has_shield(&self) -> bool {
         self.spawn_shield_sec > 0.0 || self.upgrade_shield_sec > 0.0
@@ -72,10 +101,15 @@ impl PlayerBase {
 }
 
 /// Системное действие жизненного цикла комнаты, недоступное обычным игрокам (`docs/architecture.md` §9).
-/// Новые варианты (`SpawnBot`, `DespawnBot`, `SpawnHive`) добавляются Just-In-Time на Этапе C.3.
 pub enum RoomAction {
     /// Спавнит новый разрушаемый Аттрактор в кольце `ring` (`0..=2`) в точке `(x, y)`.
     SpawnAttractor { ring: u8, x: f32, y: f32 },
+    /// Спавнит нового PvP-бота в Кольце 1 со стандартным спавн-щитом `40` с.
+    SpawnBot { nickname: String },
+    /// Плавно выводит PvP-бота из комнаты (игнорирует людей и Ульи для безопасности).
+    DespawnBot { player_id: u32 },
+    /// Спавнит системную базу Улья для слота `slot_index` (`0..hive.count`) в Кольце 1.
+    SpawnHive { slot_index: u8 },
 }
 
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
@@ -141,6 +175,16 @@ impl WorldState {
         &self.attractors
     }
 
+    /// Исполняет одну игровую команду участника (`GameCommand`) в Фазе 1 тика.
+    pub fn apply_command(
+        &mut self,
+        player_id: u32,
+        cmd: GameCommand,
+        balance: &BalanceConfig,
+    ) -> bool {
+        command::apply_command(self, player_id, cmd, balance)
+    }
+
     /// Исполняет системное действие жизненного цикла комнаты (`RoomAction`).
     pub fn apply_room_action(&mut self, action: RoomAction, balance: &BalanceConfig) {
         match action {
@@ -151,6 +195,18 @@ impl WorldState {
                 let id = self.next_attractor_id;
                 self.next_attractor_id += 1;
                 self.attractors.push(Attractor::new(id, ring, x, y, balance));
+            }
+            RoomAction::SpawnBot { nickname } => {
+                self.spawn_base(nickname, ParticipantKind::Bot, balance);
+            }
+            RoomAction::DespawnBot { player_id } => {
+                // Защита: директор может выводить только PvP-ботов, но не людей и не Ульи.
+                if self.bases.get(&player_id).is_some_and(|b| b.is_bot()) {
+                    self.remove_player(player_id);
+                }
+            }
+            RoomAction::SpawnHive { slot_index } => {
+                self.spawn_hive(slot_index, balance);
             }
         }
     }
@@ -171,8 +227,18 @@ impl WorldState {
         std::mem::take(&mut self.last_game_overs)
     }
 
-    /// Добавляет нового игрока в комнату со спавн-щитом `40` с и возвращает `player_id`.
+    /// Добавляет нового живого игрока в комнату со спавн-щитом `40` с и возвращает `player_id`.
     pub fn add_player(&mut self, nickname: String, balance: &BalanceConfig) -> Option<u32> {
+        self.spawn_base(nickname, ParticipantKind::Human, balance)
+    }
+
+    /// Общий спавн базы (человека, PvP-бота или Улья) по спирали подсолнуха в Кольце 1.
+    fn spawn_base(
+        &mut self,
+        nickname: String,
+        kind: ParticipantKind,
+        balance: &BalanceConfig,
+    ) -> Option<u32> {
         if self.bases.len() >= balance.world.max_players {
             return None;
         }
@@ -196,6 +262,7 @@ impl WorldState {
             player_id,
             PlayerBase {
                 id: player_id,
+                kind,
                 nickname,
                 color_id,
                 x,
@@ -213,6 +280,7 @@ impl WorldState {
                 manual_focus: None,
                 shared_breach_target: None,
                 last_attacked_sec: 999.0,
+                hq_damage_by_player: HashMap::new(),
                 score: 0.0,
                 kills: 0,
                 buildings_destroyed: 0,
@@ -220,6 +288,110 @@ impl WorldState {
             },
         );
         Some(player_id)
+    }
+
+    /// Спавнит системную базу Улья в Кольце 1 равномерно по кругу, без спавн-щита,
+    /// с Ядром `hive.hq_level`, бесплатной стартовой застройкой и энергией `hive.energy_cap * 0.5`.
+    fn spawn_hive(&mut self, slot_index: u8, balance: &BalanceConfig) {
+        let mut seed = (self.next_player_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (self.tick as u64)
+            ^ ((slot_index as u64) << 8);
+        let (hx, hy) = self.pick_hive_spawn_pos(slot_index, balance, &mut seed);
+
+        let nickname = format!("Улей #{}", slot_index + 1);
+        let Some(hive_id) = self.spawn_base(nickname, ParticipantKind::Hive, balance) else {
+            return;
+        };
+        let Some(base) = self.bases.get_mut(&hive_id) else {
+            return;
+        };
+
+        base.x = hx;
+        base.y = hy;
+        // У системного Улья нет стартовой неуязвимости — его можно атаковать сразу после появления.
+        base.spawn_shield_sec = 0.0;
+
+        // Апаем Ядро до `hive.hq_level` и бесплатно застраиваем стартовый аванпост
+        // через временную экономику, чтобы соблюсти все правила `BaseGrid` и общего ребра.
+        let mut temp_economy = EconomyState {
+            energy: 1_000_000.0,
+            essence: 1_000_000.0,
+        };
+        let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
+        while base.grid.hq_level() < balance.pve.hive.hq_level {
+            if !building::upgrade(&mut base.grid, &mut temp_economy, hq_slot, balance) {
+                break;
+            }
+        }
+        seed_hive_outpost(&mut base.grid, &mut temp_economy, balance, &mut seed);
+
+        base.economy.energy = balance.pve.hive.energy_cap * 0.5;
+        base.economy.essence = 0.0;
+    }
+
+    /// Выбирает точку спавна Улья в Кольце 1: середина наибольшего углового промежутка
+    /// между уже живыми Ульями, затем из 8 кандидатов рядом — самый далёкий от всех баз и Аттракторов.
+    fn pick_hive_spawn_pos(
+        &self,
+        slot_index: u8,
+        balance: &BalanceConfig,
+        seed: &mut u64,
+    ) -> (f32, f32) {
+        let mut hive_angles: Vec<f32> = self
+            .bases
+            .values()
+            .filter(|b| b.is_hive())
+            .map(|b| b.y.atan2(b.x).rem_euclid(TAU))
+            .collect();
+        hive_angles.sort_by(|a, b| a.total_cmp(b));
+
+        let mid_angle = if hive_angles.is_empty() {
+            let count = balance.pve.hive.count.max(1) as f32;
+            (slot_index as f32) * (TAU / count) + next_unit_f32(seed) * 0.5
+        } else if hive_angles.len() == 1 {
+            (hive_angles[0] + TAU * 0.5).rem_euclid(TAU)
+        } else {
+            let mut best_gap = -1.0_f32;
+            let mut best_mid = 0.0_f32;
+            for i in 0..hive_angles.len() {
+                let a = hive_angles[i];
+                let b = if i + 1 < hive_angles.len() {
+                    hive_angles[i + 1]
+                } else {
+                    hive_angles[0] + TAU
+                };
+                let gap = b - a;
+                if gap > best_gap {
+                    best_gap = gap;
+                    best_mid = (a + gap * 0.5).rem_euclid(TAU);
+                }
+            }
+            best_mid
+        };
+
+        let mut obstacles: Vec<(f32, f32)> = self.bases.values().map(|b| (b.x, b.y)).collect();
+        obstacles.extend(self.attractors.iter().map(|a| (a.x, a.y)));
+
+        let min_r = balance.world.spawn_min_radius;
+        let max_r = balance.world.spawn_max_radius.max(min_r + 1.0);
+        let mut best_pos = (min_r * mid_angle.cos(), min_r * mid_angle.sin());
+        let mut best_min_dist = -1.0_f32;
+
+        for _ in 0..8 {
+            let angle = mid_angle + (next_unit_f32(seed) - 0.5) * 0.44;
+            let radius = min_r + next_unit_f32(seed) * (max_r - min_r);
+            let x = radius * angle.cos();
+            let y = radius * angle.sin();
+            let min_dist = obstacles
+                .iter()
+                .map(|&(ox, oy)| (x - ox).hypot(y - oy))
+                .fold(f32::INFINITY, f32::min);
+            if min_dist > best_min_dist {
+                best_min_dist = min_dist;
+                best_pos = (x, y);
+            }
+        }
+        best_pos
     }
 
     /// Удаляет базу и всех дронов игрока с арены (вызывается сразу при закрытии WS в MVP).
@@ -416,6 +588,10 @@ impl WorldState {
             base.last_attacked_sec = (base.last_attacked_sec + dt_sec).min(999.0);
 
             base.economy.step_income(&base.grid, balance, dt_sec);
+            if base.is_hive() {
+                // Потолок Энергии Улья жёстко ограничен `hive.energy_cap` (`900.0`), чтобы он не копил бесконечный запас.
+                base.economy.energy = base.economy.energy.min(balance.pve.hive.energy_cap);
+            }
             building::step_repairs(&mut base.grid, dt_sec);
             building::step_ruins(&mut base.grid, dt_sec);
             drone::step_barracks_spawns(
@@ -547,15 +723,18 @@ impl WorldState {
                 }
             }
 
-            let hq_level = base.grid.hq_level();
-            movement::step_mass_gravity(
-                &mut base.x,
-                &mut base.y,
-                hq_level,
-                &mut base.hq_upgrade_shield,
-                dt_sec,
-                balance,
-            );
+            // Системный Улей имеет Ядро Lv2, но стоит в Кольце 1 — гравитация колец на него не действует.
+            if !base.is_hive() {
+                let hq_level = base.grid.hq_level();
+                movement::step_mass_gravity(
+                    &mut base.x,
+                    &mut base.y,
+                    hq_level,
+                    &mut base.hq_upgrade_shield,
+                    dt_sec,
+                    balance,
+                );
+            }
 
             let total_dx = base.x - old_x;
             let total_dy = base.y - old_y;
@@ -631,4 +810,139 @@ impl WorldState {
         self.apply_room_action(RoomAction::SpawnAttractor { ring, x, y }, balance);
         self.attractor_spawn_timer_sec = balance.pve.attractor.spawn_interval_sec;
     }
+}
+
+/// Бесплатно собирает стартовый аванпост Улья: `target_barracks` Казарм Lv2 (2 Рейдера + 1 Стрелок),
+/// `target_generators` Генераторов Lv2 в случайных ромбах и `target_turrets` Турелей Lv1 на внешнем периметре.
+fn seed_hive_outpost(
+    grid: &mut BaseGrid,
+    temp_economy: &mut EconomyState,
+    balance: &BalanceConfig,
+    seed: &mut u64,
+) {
+    let hive = &balance.pve.hive;
+
+    // 1. Сначала ставим Казармы Lv2 в случайные свободные гексы (вторая на Стрелков, остальные на Рейдеров).
+    for i in 0..hive.target_barracks {
+        let Some(slot) = pick_random_full_slot(grid, BuildingKind::Barracks, seed) else {
+            break;
+        };
+        if building::build(grid, temp_economy, slot, BuildingKind::Barracks, balance) {
+            building::upgrade(grid, temp_economy, slot, balance);
+            let drone_kind = if i == 1 {
+                DroneKind::Shooter
+            } else {
+                DroneKind::Raider
+            };
+            building::set_barracks_mode(grid, slot, false, drone_kind, balance);
+        }
+    }
+
+    // 2. Ставим Генераторы Lv2 в случайные свободные ромбы (примыкающие к Ядру/Казармам).
+    for _ in 0..hive.target_generators {
+        let Some(slot) = pick_random_generator_slot(grid, seed) else {
+            break;
+        };
+        if building::build(grid, temp_economy, slot, BuildingKind::Generator, balance) {
+            building::upgrade(grid, temp_economy, slot, balance);
+        }
+    }
+
+    // 3. Турели Lv1 ставим последними: к этому моменту открыт внешний пояс,
+    // поэтому они ложатся на внешний край базы и разносятся подальше друг от друга.
+    for _ in 0..hive.target_turrets {
+        let Some(slot) = pick_outer_turret_slot(grid, balance.world.hex_size) else {
+            break;
+        };
+        building::build(grid, temp_economy, slot, BuildingKind::Turret, balance);
+    }
+}
+
+/// Выбирает случайный валидный целый гекс (`can_place`) для постройки модуля `kind`.
+fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) -> Option<SlotId> {
+    let mut candidates: Vec<SlotId> = grid
+        .open_hexes()
+        .iter()
+        .map(|&c| SlotId::Full(c))
+        .filter(|&slot| building::can_place(grid, slot, kind))
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|s| (s.coord().q, s.coord().r));
+    let idx = (next_u64(seed) as usize) % candidates.len();
+    Some(candidates[idx])
+}
+
+/// Выбирает случайный валидный ромб (`can_place`) для постройки Генератора.
+fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
+    let mut candidates: Vec<SlotId> = Vec::new();
+    for &coord in grid.open_hexes() {
+        for rh in ALL_RHOMBUSES {
+            let slot = SlotId::Rhombus(coord, rh);
+            if building::can_place(grid, slot, BuildingKind::Generator) {
+                candidates.push(slot);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by_key(|s| match *s {
+        SlotId::Rhombus(c, r) => (c.q, c.r, r as u8),
+        SlotId::Full(c) => (c.q, c.r, 255),
+    });
+    let idx = (next_u64(seed) as usize) % candidates.len();
+    Some(candidates[idx])
+}
+
+/// Выбирает валидный гекс для Турели Улья на внешнем краю базы,
+/// одновременно максимально удалённый от Ядра и разнесённый подальше от уже стоящих Турелей.
+fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
+    let existing_turrets: Vec<(f32, f32)> = grid
+        .buildings()
+        .iter()
+        .filter(|(_, b)| b.kind == BuildingKind::Turret)
+        .map(|(&slot, _)| grid::axial_to_pixel(slot.coord(), hex_size))
+        .collect();
+
+    let mut best_slot: Option<SlotId> = None;
+    let mut best_score = f32::NEG_INFINITY;
+
+    for &coord in grid.open_hexes() {
+        let slot = SlotId::Full(coord);
+        if !building::can_place(grid, slot, BuildingKind::Turret) {
+            continue;
+        }
+        let (x, y) = grid::axial_to_pixel(coord, hex_size);
+        let dist_hq = x.hypot(y);
+        let min_turret_dist = if existing_turrets.is_empty() {
+            0.0
+        } else {
+            existing_turrets
+                .iter()
+                .map(|&(tx, ty)| (x - tx).hypot(y - ty))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let score = dist_hq + min_turret_dist;
+        if score > best_score {
+            best_score = score;
+            best_slot = Some(slot);
+        }
+    }
+    best_slot
+}
+
+/// Детерминированный шаг `splitmix64` (без зависимости от системного времени ОС).
+fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Возвращает псевдослучайное число в диапазоне `[0.0, 1.0)`.
+fn next_unit_f32(state: &mut u64) -> f32 {
+    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }

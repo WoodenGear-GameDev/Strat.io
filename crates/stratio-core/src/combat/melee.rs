@@ -131,9 +131,13 @@ pub fn step_melee(
 
                 if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
                     let dmg_mult = raider_building_mult(d.kind, b_kind, balance);
-                    if let Some(bm) = other_base.grid.building_mut(slot) {
-                        bm.hp = (bm.hp - spec.damage * dmg_mult).max(0.0);
-                    }
+                    let dealt = if let Some(bm) = other_base.grid.building_mut(slot) {
+                        let applied = (spec.damage * dmg_mult).min(bm.hp.max(0.0));
+                        bm.hp = (bm.hp - applied).max(0.0);
+                        applied
+                    } else {
+                        0.0
+                    };
                     other_base.last_attacked_sec = 0.0;
                     d.attack_cooldown_sec = spec.attack_cooldown_sec;
                     d.recoil_vx = nx * spec.bounce_building;
@@ -151,6 +155,7 @@ pub fn step_melee(
                         y: by,
                         killed_drone_idx: None,
                         damaged_building: Some((other_id, slot)),
+                        damage: dealt,
                     });
                 } else if spec.coll_bounce_building > 0.0 {
                     d.recoil_vx = nx * spec.coll_bounce_building;
@@ -226,6 +231,7 @@ fn apply_melee_drone_hit(
             None
         },
         damaged_building: None,
+        damage: 0.0,
     });
 }
 

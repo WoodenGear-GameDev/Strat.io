@@ -30,6 +30,8 @@ pub struct HitAttribution {
     pub y: f32,
     pub killed_drone_idx: Option<usize>,
     pub damaged_building: Option<(u32, SlotId)>,
+    /// Фактически нанесённый урон зданию (ограниченный остатком HP; для учёта вклада по Ядру Улья).
+    pub damage: f32,
 }
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
@@ -211,15 +213,20 @@ fn apply_hitscan_damage(
                 y: pos.1,
                 killed_drone_idx: if d.hp <= 0.0 { Some(idx) } else { None },
                 damaged_building: None,
+                damage: 0.0,
             });
             pos
         }
         CombatTarget::Building { owner_id, slot } => {
             if let Some(base) = bases.get_mut(&owner_id) {
                 let pos = targeting::building_world_pos(base, slot, balance.world.hex_size);
-                if let Some(b) = base.grid.building_mut(slot) {
-                    b.hp = (b.hp - base_damage * building_dmg_mult).max(0.0);
-                }
+                let dealt = if let Some(b) = base.grid.building_mut(slot) {
+                    let applied = (base_damage * building_dmg_mult).min(b.hp.max(0.0));
+                    b.hp = (b.hp - applied).max(0.0);
+                    applied
+                } else {
+                    0.0
+                };
                 base.last_attacked_sec = 0.0;
                 hits.push(HitAttribution {
                     attacker_id,
@@ -227,6 +234,7 @@ fn apply_hitscan_damage(
                     y: pos.1,
                     killed_drone_idx: None,
                     damaged_building: Some((owner_id, slot)),
+                    damage: dealt,
                 });
                 pos
             } else {
@@ -254,6 +262,7 @@ fn apply_hitscan_damage(
                         y: d.y,
                         killed_drone_idx: Some(idx),
                         damaged_building: None,
+                        damage: 0.0,
                     });
                 }
             }

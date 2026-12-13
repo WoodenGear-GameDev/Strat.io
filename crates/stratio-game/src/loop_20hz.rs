@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use stratio_core::BalanceConfig;
+use stratio_core::ai::{self, AiState};
 use stratio_core::building::{self, BuildingKind, SlotId};
 use stratio_core::drone::DroneKind;
 use stratio_core::grid::{AxialCoord, Rhombus};
@@ -43,6 +44,7 @@ pub fn spawn_room_loop(balance: BalanceConfig) -> mpsc::Sender<RoomEvent> {
 
 async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>) {
     let mut world = WorldState::new(&balance);
+    let mut ai = AiState::new(&balance);
     let mut clients: HashMap<u32, ClientSender> = HashMap::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -50,6 +52,15 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                // Фаза 1: системные действия директора и команды ИИ (Ульи + PvP-боты).
+                let (ai_cmds, room_actions) =
+                    ai::collect_ai_commands(&world, &mut ai, TICK_DT_SEC, &balance);
+                for action in room_actions {
+                    world.apply_room_action(action, &balance);
+                }
+                for (participant_id, cmd) in ai_cmds {
+                    world.apply_command(participant_id, cmd, &balance);
+                }
                 world.step_tick(TICK_DT_SEC, &balance);
                 send_game_overs(&mut world, &mut clients);
                 visibility::degrade_hidden_squad_targets(&mut world, &balance);

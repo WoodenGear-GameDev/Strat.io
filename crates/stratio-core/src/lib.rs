@@ -3,6 +3,7 @@
 //! единая правда правил для сервера (`stratio-game`) и клиента (`stratio-wasm`),
 //! без сети, асинхронности, системного времени ОС и доступа к ФС в рантайме.
 
+pub mod ai;
 pub mod attractor;
 pub mod building;
 pub mod combat;

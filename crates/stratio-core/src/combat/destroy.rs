@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use crate::building::{self, BuildingKind, SlotId};
 use crate::config::BalanceConfig;
 use crate::drone::{self, Drone, SquadTarget};
+use crate::pve;
 use crate::world::PlayerBase;
 
 use super::hitscan::HitAttribution;
@@ -72,11 +73,26 @@ pub fn resolve_destructions(
     }
     drones.retain(|d| d.hp > 0.0);
 
-    // 3. Собираем последнего атакующего для каждого повреждённого здания.
+    // 3. Собираем последнего атакующего для каждого повреждённого здания
+    //    и копим вклад урона по Ядру Улья (для дележа награды `75% / 25%`).
     let mut building_killers: HashMap<(u32, SlotId), u32> = HashMap::new();
     for hit in hits {
-        if let Some(key) = hit.damaged_building {
-            building_killers.insert(key, hit.attacker_id);
+        if let Some((owner_id, slot)) = hit.damaged_building {
+            building_killers.insert((owner_id, slot), hit.attacker_id);
+            if hit.damage > 0.0
+                && let Some(victim) = bases.get_mut(&owner_id)
+                && victim.is_hive()
+                && victim
+                    .grid
+                    .buildings()
+                    .get(&slot)
+                    .is_some_and(|b| b.kind == BuildingKind::Hq)
+            {
+                *victim
+                    .hq_damage_by_player
+                    .entry(hit.attacker_id)
+                    .or_insert(0.0) += hit.damage;
+            }
         }
     }
 
@@ -108,6 +124,7 @@ pub fn resolve_destructions(
         let Some(removed_info) = victim.grid.buildings().get(&slot).copied() else {
             continue;
         };
+        let victim_is_hive = victim.is_hive();
         let (bx, by) = targeting::building_world_pos(victim, slot, balance.world.hex_size);
         let cascade_lost = building::destroy_building(&mut victim.grid, slot, balance);
 
@@ -118,25 +135,32 @@ pub fn resolve_destructions(
         if let Some(kid) = killer_id
             && let Some(killer) = bases.get_mut(&kid)
         {
-            award_module_kill(
-                killer,
-                removed_info.kind,
-                removed_info.energy_invested,
-                removed_info.essence_invested,
-                1.0,
-                ring_mult,
-                balance,
-            );
-            for lost in cascade_lost {
+            if victim_is_hive {
+                award_hive_module_kill(killer, removed_info.kind, balance);
+                for lost in cascade_lost {
+                    award_hive_module_kill(killer, lost.kind, balance);
+                }
+            } else {
                 award_module_kill(
                     killer,
-                    lost.kind,
-                    lost.energy_invested,
-                    lost.essence_invested,
-                    balance.combat.cascade_kill_reward_mult,
+                    removed_info.kind,
+                    removed_info.energy_invested,
+                    removed_info.essence_invested,
+                    1.0,
                     ring_mult,
                     balance,
                 );
+                for lost in cascade_lost {
+                    award_module_kill(
+                        killer,
+                        lost.kind,
+                        lost.energy_invested,
+                        lost.essence_invested,
+                        balance.combat.cascade_kill_reward_mult,
+                        ring_mult,
+                        balance,
+                    );
+                }
             }
         }
 
@@ -152,7 +176,38 @@ pub fn resolve_destructions(
         };
         drones.retain(|d| d.owner_id != victim_id);
 
-        let killer_name = if let Some(kid) = killer_id
+        let killer_name = if victim.is_hive() {
+            let hq_max_hp = balance
+                .buildings
+                .level(BuildingKind::Hq, victim.grid.hq_level())
+                .hp;
+            let cfg = &balance.pve.hive;
+            let payouts = pve::split_pve_reward(
+                &victim.hq_damage_by_player,
+                killer_id,
+                hq_max_hp,
+                cfg.hq_energy_reward,
+                cfg.hq_essence_reward,
+                cfg.hq_score_reward,
+                balance,
+            );
+            for payout in payouts {
+                if let Some(recipient) = bases.get_mut(&payout.player_id) {
+                    recipient
+                        .economy
+                        .add_energy(payout.energy, &recipient.grid, balance);
+                    recipient.economy.essence += payout.essence;
+                    recipient.score += payout.score;
+                }
+            }
+            if let Some(kid) = killer_id
+                && let Some(killer) = bases.get_mut(&kid)
+            {
+                killer.kills += 1;
+                killer.buildings_destroyed += 1;
+            }
+            String::new()
+        } else if let Some(kid) = killer_id
             && let Some(killer) = bases.get_mut(&kid)
         {
             let hq_idx = (victim.grid.hq_level().clamp(1, 3) - 1) as usize;
@@ -196,17 +251,28 @@ pub fn resolve_destructions(
             }
         }
 
-        game_overs.push(GameOverEvent {
-            player_id: victim_id,
-            score: victim.score.round() as u32,
-            survival_sec: victim.survival_sec.floor() as u32,
-            kills: victim.kills,
-            buildings_destroyed: victim.buildings_destroyed,
-            reason: format!("Ядро уничтожено ({killer_name})"),
-        });
+        if !victim.is_hive() {
+            game_overs.push(GameOverEvent {
+                player_id: victim_id,
+                score: victim.score.round() as u32,
+                survival_sec: victim.survival_sec.floor() as u32,
+                kills: victim.kills,
+                buildings_destroyed: victim.buildings_destroyed,
+                reason: format!("Ядро уничтожено ({killer_name})"),
+            });
+        }
     }
 
     game_overs
+}
+
+/// Награда за разрушение модуля аванпоста Улья: `+5` Эссенции только за Генератор (`0` за Турели/Казармы) и `+50` очков.
+fn award_hive_module_kill(killer: &mut PlayerBase, kind: BuildingKind, balance: &BalanceConfig) {
+    if kind == BuildingKind::Generator {
+        killer.economy.essence += balance.pve.hive.generator_essence_reward;
+    }
+    killer.score += balance.pve.hive.module_score_reward;
+    killer.buildings_destroyed += 1;
 }
 
 #[allow(clippy::too_many_arguments)]

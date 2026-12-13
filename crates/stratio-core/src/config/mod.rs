@@ -288,13 +288,17 @@ pub struct HiveConfig {
     pub module_score_reward: f32,
 }
 
-/// Параметры ИИ из `balance/ai.toml`: директор комнаты, человеческие тайминги и архетипы PvP-ботов.
+/// Параметры ИИ из `balance/ai.toml`: директор комнаты, человеческие тайминги, макро, тактика и архетипы PvP-ботов.
 #[derive(Deserialize)]
 pub struct AiConfig {
     /// Параметры директора заполнения комнаты из секции `[director]`.
     pub director: DirectorConfig,
     /// Человеческие тайминги реакции и пороги боеготовности из секции `[pacing]`.
     pub pacing: BotPacingConfig,
+    /// Параметры развития базы, энергобаланса и резервов из секции `[base_build]`.
+    pub base_build: BotMacroConfig,
+    /// Параметры тактики отряда, памяти тумана войны и телепорта из секции `[tactics]`.
+    pub tactics: BotTacticsConfig,
     /// Список архетипов PvP-ботов из повторяющихся секций `[[archetypes]]`.
     pub archetypes: Vec<BotArchetypeConfig>,
 }
@@ -321,6 +325,44 @@ pub struct BotPacingConfig {
     pub combat_ready_enter_hp: f32,
     pub combat_ready_exit_hp: f32,
     pub combat_ready_enter_energy: f32,
+    pub max_actions_per_focus: u8,
+}
+
+/// Параметры развития базы и энергобаланса PvP-бота (`balance/ai.toml`, секция `[base_build]`).
+#[derive(Deserialize)]
+pub struct BotMacroConfig {
+    pub turret_duty_cycle: f32,
+    pub barracks_duty_cycle: f32,
+    pub lv1_reserve_cap_ratio: f32,
+    pub lv23_reserve_cap_ratio: f32,
+    pub idle_reserve_mult: f32,
+    pub early_no_reserve_buildings: usize,
+    pub barracks_resume_buffer: f32,
+    pub barracks_adapt_interval_sec: f32,
+    pub hq_essence_reserve_tech_rush: f32,
+    pub hq_essence_reserve_ratio: f32,
+    pub engine_min_combat_modules: usize,
+    pub engine_per_combat_modules: usize,
+    pub engine_build_speed_ratio: f32,
+    pub engine_upgrade_speed_ratio: f32,
+}
+
+/// Параметры тактики отряда, памяти тумана войны и телепорта (`balance/ai.toml`, секция `[tactics]`).
+#[derive(Deserialize)]
+pub struct BotTacticsConfig {
+    pub memory_ttl_sec: f32,
+    pub retreat_scan_radius: f32,
+    pub finish_no_retreat_hp: f32,
+    pub finish_no_defend_hp: f32,
+    pub mission_switch_mult: f32,
+    pub mission_hold_defend_sec: f32,
+    pub mission_hold_beacon_sec: f32,
+    pub mission_hold_siege_sec: f32,
+    pub mission_hold_scout_sec: f32,
+    pub order_antispam_dist: f32,
+    pub order_antispam_sec: f32,
+    pub beacon_telegraph_lead_sec: f32,
+    pub teleport_jitter_px: f32,
 }
 
 /// Профиль одного архетипа PvP-бота (`balance/ai.toml`, элемент `[[archetypes]]`).
@@ -328,7 +370,21 @@ pub struct BotPacingConfig {
 pub struct BotArchetypeConfig {
     pub id: String,
     pub weight: f32,
+    pub role: BotRoleConfig,
     pub character: BotCharacterConfig,
+}
+
+/// Структурная роль архетипа: доля турелей, целевая скорость, состав армии и поведенческие флаги.
+#[derive(Deserialize, Clone, Copy)]
+pub struct BotRoleConfig {
+    pub turret_share: f32,
+    pub target_speed: f32,
+    /// Базовые доли `[Рейдер, Стрелок, Титан]`.
+    pub army_mix: [f32; 3],
+    pub turret_reserve_sec: f32,
+    pub uses_reinforce: bool,
+    pub prefer_border_camp: bool,
+    pub prefer_node_snipe: bool,
 }
 
 /// 10 осей характера PvP-бота в диапазоне `0.0..=1.0` (5 макро-векторов и 5 микро-приоритетов).
