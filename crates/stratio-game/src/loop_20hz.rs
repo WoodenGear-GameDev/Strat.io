@@ -2,17 +2,14 @@
 //! Опирается на docs/network_and_meta.md §1, §3 и docs/architecture.md §8.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use stratio_core::BalanceConfig;
 use stratio_core::ai::{self, AiState};
-use stratio_core::building::{self, BuildingKind, SlotId};
+use stratio_core::building::{self, ActionError, BuildingKind, TurretMode};
 use stratio_core::drone::DroneKind;
-use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::world::{PlayerBase, WorldState};
-use stratio_protocol::{
-    ClientMsg, ErrorCode, NetBuildingKind, NetDroneKind, NetSlot, ServerMsg,
-};
+use stratio_core::world::WorldState;
+use stratio_protocol::{ClientMsg, ErrorCode, ServerMsg};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::outbound::{self, ClientReceiver, ClientSender};
@@ -48,10 +45,26 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
     let mut clients: HashMap<u32, ClientSender> = HashMap::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tps_window: Option<(Instant, u32)> = None;
+    let mut server_tps: f32 = 20.0;
 
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                let now = Instant::now();
+                match &mut tps_window {
+                    // Первый мгновенный тик `interval` лишь фиксирует старт окна, чтобы не завышать TPS до 21.
+                    None => tps_window = Some((now, 0)),
+                    Some((start, ticks)) => {
+                        *ticks += 1;
+                        let elapsed = now.duration_since(*start).as_secs_f32();
+                        if elapsed >= 1.0 {
+                            server_tps = *ticks as f32 / elapsed;
+                            *start = now;
+                            *ticks = 0;
+                        }
+                    }
+                }
                 // Фаза 1: системные действия директора и команды ИИ (Ульи + PvP-боты).
                 let (ai_cmds, room_actions) =
                     ai::collect_ai_commands(&world, &mut ai, TICK_DT_SEC, &balance);
@@ -70,7 +83,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                 }
             }
             Some(event) = rx.recv() => {
-                handle_event(event, &mut world, &mut clients, &balance);
+                handle_event(event, &mut world, &mut clients, &balance, server_tps);
             }
             else => break,
         }
@@ -82,6 +95,7 @@ fn handle_event(
     world: &mut WorldState,
     clients: &mut HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     match event {
         RoomEvent::Join { nickname, reply } => {
@@ -94,7 +108,7 @@ fn handle_event(
             let _ = reply.send(Ok((player_id, receiver)));
         }
         RoomEvent::ClientPacket { player_id, msg } => {
-            handle_client_msg(player_id, msg, world, clients, balance);
+            handle_client_msg(player_id, msg, world, clients, balance, server_tps);
         }
         RoomEvent::Disconnect { player_id } => {
             world.remove_player(player_id);
@@ -109,114 +123,162 @@ fn handle_client_msg(
     world: &mut WorldState,
     clients: &HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     let Some(sender) = clients.get(&player_id) else {
         return;
     };
 
-    match msg {
+    let sequenced: Option<(u32, Result<(), ActionError>)> = match msg {
+        ClientMsg::Join { .. } => None,
         ClientMsg::Ping { client_ts_ms } => {
             let pong = ServerMsg::Pong {
                 client_ts_ms,
                 server_tick: world.tick(),
+                server_tps,
             };
             if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
                 sender.send_control(bytes);
             }
-            return;
+            None
         }
         ClientMsg::SquadOrderPoint { x, y } => {
             if x.is_finite() && y.is_finite() {
                 world.order_squad_point(player_id, x, y, balance);
             }
-            return;
+            None
         }
         ClientMsg::SquadOrderEntity {
             target_player_id,
             slot,
         } => {
-            if let Some(decoded) = decode_slot(slot) {
+            if let Some(decoded) = visibility::decode_slot(slot) {
                 world.order_squad_entity(player_id, target_player_id, decoded, balance);
             }
-            return;
+            None
         }
         ClientMsg::SquadSetAutoReinforce { enabled } => {
             world.set_auto_reinforce(player_id, enabled);
-            return;
+            None
         }
         ClientMsg::SquadRecallHome => {
             world.recall_squad_home(player_id);
-            return;
+            None
         }
         ClientMsg::BaseMove { x, y } => {
             if x.is_finite() && y.is_finite() {
-                world.set_base_move(player_id, x, y);
+                world.set_base_move(player_id, x, y, balance);
             }
-            return;
-        }
-        ClientMsg::BaseTeleport { x, y } => {
-            if let Err(not_enough_energy) = world.start_teleport(player_id, x, y, balance) {
-                let code = if not_enough_energy {
-                    ErrorCode::NotEnoughResources
-                } else {
-                    ErrorCode::InvalidSlot
-                };
-                send_action_error(sender, 0, code);
-            }
-            return;
+            None
         }
         ClientMsg::SetFocus {
             target_player_id,
             slot,
         } => {
-            if let Some(decoded) = decode_slot(slot) {
+            if let Some(decoded) = visibility::decode_slot(slot) {
                 world.set_manual_focus(player_id, target_player_id, decoded);
             }
-            return;
+            None
         }
-        _ => {}
-    }
-
-    let Some(base) = world.base_mut(player_id) else {
-        return;
-    };
-
-    let (seq, result) = match msg {
-        ClientMsg::Build { seq, slot, kind } => (seq, apply_build(base, slot, kind, balance)),
-        ClientMsg::Upgrade { seq, slot } => (seq, apply_upgrade(base, slot, balance)),
-        ClientMsg::Repair { seq, slot } => (seq, apply_repair(base, slot, balance)),
-        ClientMsg::Sell { seq, slot } => (seq, apply_sell(base, slot, balance)),
+        ClientMsg::BaseTeleport { seq, x, y } => {
+            let res = if x.is_finite() && y.is_finite() {
+                world.start_teleport(player_id, x, y, balance)
+            } else {
+                Err(ActionError::InvalidSlot)
+            };
+            Some((seq, res))
+        }
+        ClientMsg::Build { seq, slot, kind } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_kind =
+                    BuildingKind::from_u8(kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
+                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                building::build(
+                    &mut base.grid,
+                    &mut base.economy,
+                    decoded_slot,
+                    decoded_kind,
+                    balance,
+                )
+            })();
+            Some((seq, res))
+        }
+        ClientMsg::Upgrade { seq, slot } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                base.upgrade_module(decoded_slot, balance).map(|_| ())
+            })();
+            Some((seq, res))
+        }
+        ClientMsg::Repair { seq, slot } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                building::start_repair(&mut base.grid, &mut base.economy, decoded_slot, balance)
+            })();
+            Some((seq, res))
+        }
+        ClientMsg::Sell { seq, slot } => {
+            let res = visibility::decode_slot(slot)
+                .ok_or(ActionError::InvalidSlot)
+                .and_then(|decoded| world.sell_building(player_id, decoded, balance));
+            Some((seq, res))
+        }
         ClientMsg::SetBarracksMode {
             seq,
             slot,
             paused,
             drone_kind,
-        } => (
-            seq,
-            apply_barracks_mode(base, slot, paused, drone_kind, balance),
-        ),
-        ClientMsg::SetTurretMode { seq, slot, mode } => {
-            (seq, apply_turret_mode(base, slot, mode, balance))
+        } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_drone =
+                    DroneKind::from_u8(drone_kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
+                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                building::set_barracks_mode(
+                    &mut base.grid,
+                    decoded_slot,
+                    paused,
+                    decoded_drone,
+                    balance,
+                )
+            })();
+            Some((seq, res))
         }
-        _ => return,
+        ClientMsg::SetTurretMode { seq, slot, mode } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_mode = TurretMode::from_u8(mode).ok_or(ActionError::InvalidSlot)?;
+                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                building::set_turret_mode(&mut base.grid, decoded_slot, decoded_mode, balance)
+            })();
+            Some((seq, res))
+        }
     };
 
-    base.last_ack_seq = base.last_ack_seq.max(seq);
-    if let Err(code) = result {
-        send_action_error(sender, seq, code);
-    }
-}
-
-fn send_action_error(sender: &ClientSender, seq: u32, code: ErrorCode) {
-    let err = ServerMsg::ActionError { seq, code };
-    if let Ok(bytes) = stratio_protocol::encode_server(&err) {
-        sender.send_control(bytes);
+    if let Some((seq, result)) = sequenced {
+        if let Some(base) = world.base_mut(player_id) {
+            base.last_ack_seq = base.last_ack_seq.max(seq);
+        }
+        if let Err(err) = result {
+            let code = match err {
+                ActionError::InvalidSlot => ErrorCode::InvalidSlot,
+                ActionError::NotEnoughResources => ErrorCode::NotEnoughResources,
+            };
+            let msg = ServerMsg::ActionError { seq, code };
+            if let Ok(bytes) = stratio_protocol::encode_server(&msg) {
+                sender.send_control(bytes);
+            }
+        }
     }
 }
 
 fn send_game_overs(world: &mut WorldState, clients: &mut HashMap<u32, ClientSender>) {
     for ev in world.take_game_overs() {
-        if let Some(sender) = clients.get(&ev.player_id) {
+        // Удаляем погибшего игрока из `clients`, чтобы не слать ему пустые снапшоты 20 раз/с.
+        if let Some(sender) = clients.remove(&ev.player_id) {
             let msg = ServerMsg::GameOver {
                 score: ev.score,
                 survival_sec: ev.survival_sec,
@@ -236,8 +298,13 @@ fn broadcast_snapshots(
     clients: &HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
 ) {
+    if clients.is_empty() {
+        return;
+    }
+    let global = visibility::collect_global_markers(world, balance);
     for (&player_id, sender) in clients {
-        let Some(snap) = visibility::build_player_snapshot(player_id, world, balance) else {
+        let Some(snap) = visibility::build_player_snapshot(player_id, world, &global, balance)
+        else {
             continue;
         };
         if let Ok(bytes) = stratio_protocol::encode_server(&ServerMsg::Snapshot(snap)) {
@@ -258,139 +325,5 @@ fn broadcast_leaderboard(world: &WorldState, clients: &HashMap<u32, ClientSender
     };
     for sender in clients.values() {
         sender.send_control(bytes.clone());
-    }
-}
-
-fn apply_build(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    kind: NetBuildingKind,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let kind = decode_kind(kind);
-    if !building::can_place(&base.grid, slot, kind) {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    if building::build(&mut base.grid, &mut base.economy, slot, kind, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
-    }
-}
-
-fn apply_upgrade(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    if !building::can_upgrade(&base.grid, slot) {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    let is_hq = base
-        .grid
-        .buildings()
-        .get(&slot)
-        .is_some_and(|b| b.kind == BuildingKind::Hq);
-    if building::upgrade(&mut base.grid, &mut base.economy, slot, balance) {
-        if is_hq {
-            base.on_hq_upgraded(balance);
-        }
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
-    }
-}
-
-fn apply_repair(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let needs_repair = base
-        .grid
-        .buildings()
-        .get(&slot)
-        .is_some_and(|b| b.repair.is_none() && b.hp < b.max_hp);
-    if !needs_repair {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    if building::start_repair(&mut base.grid, &mut base.economy, slot, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
-    }
-}
-
-fn apply_sell(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    if building::sell(&mut base.grid, &mut base.economy, slot, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::InvalidSlot)
-    }
-}
-
-fn apply_barracks_mode(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    paused: bool,
-    drone_kind: NetDroneKind,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let kind = decode_drone_kind(drone_kind);
-    if building::set_barracks_mode(&mut base.grid, slot, paused, kind, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::InvalidSlot)
-    }
-}
-
-fn apply_turret_mode(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    mode: u8,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    if building::set_turret_mode(&mut base.grid, slot, mode, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::InvalidSlot)
-    }
-}
-
-fn decode_slot(slot: NetSlot) -> Option<SlotId> {
-    match slot {
-        NetSlot::Full { q, r } => Some(SlotId::Full(AxialCoord { q, r })),
-        NetSlot::Rhombus { q, r, sector } => {
-            Rhombus::from_index(sector).map(|rh| SlotId::Rhombus(AxialCoord { q, r }, rh))
-        }
-    }
-}
-
-fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
-    match kind {
-        NetBuildingKind::Hq => BuildingKind::Hq,
-        NetBuildingKind::Generator => BuildingKind::Generator,
-        NetBuildingKind::Turret => BuildingKind::Turret,
-        NetBuildingKind::Barracks => BuildingKind::Barracks,
-        NetBuildingKind::Node => BuildingKind::Node,
-        NetBuildingKind::Engine => BuildingKind::Engine,
-    }
-}
-
-fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    match kind {
-        NetDroneKind::Raider => DroneKind::Raider,
-        NetDroneKind::Shooter => DroneKind::Shooter,
-        NetDroneKind::Titan => DroneKind::Titan,
     }
 }

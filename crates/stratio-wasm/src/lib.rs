@@ -1,204 +1,77 @@
-//! Браузерный WASM-мост Stratio (`stratio-wasm`) — тонкий фасад `ClientApp`.
-//! Всегда работает поверх игровой ноды `stratio-game` (без оффлайн-песочницы),
-//! делегируя логику в `views`, `tools`, `squad`, `camera`, `input` и `net`.
+//! Браузерный WASM-мост Stratio (`stratio-wasm`): контроллер `ClientApp` без лишней прокси-прослойки.
+//! Делегирует рендер-DTO в `views`, тактику в `tactics`, 60 FPS сглаживание в `smoothing`, сеть в `net`.
 
+mod arena_view;
 mod camera;
+mod hud_view;
 mod input;
 mod net;
-mod squad;
+mod smoothing;
+mod tactics;
 mod tools;
 mod views;
 
-use stratio_core::BalanceConfig;
-use stratio_core::building::{BaseGrid, BuildingKind};
-use stratio_core::drone::SquadTarget;
-use stratio_core::economy::EconomyState;
-use stratio_core::movement;
+use serde::Serialize;
+use stratio_core::building::BuildingKind;
+use stratio_protocol::ClientMsg;
+use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use camera::{Camera, CameraContext};
-use input::{BrushState, DoubleTapDetector, HotkeyAction, HotkeyState, PointerTracker};
+use input::MoveOutcome;
 use net::NetClient;
-use squad::SquadState;
-use tools::ActiveTool;
-
-pub use views::{ArenaConfig, BuildingView, CameraView, HexSnap, TacticalUiState};
+use smoothing::SyncInput;
+use tactics::ClientState;
+use tools::{EditTool, InteractionMode};
 
 const MAX_FRAME_DT_SEC: f32 = 0.1;
 const BRUSH_STEP_HEX_MULT: f32 = 0.45;
-const MOVE_CAMERA_CHANGED: u8 = 1;
-const MOVE_BASE_CHANGED: u8 = 2;
 
-/// Главный контроллер состояния браузерного клиента.
 #[wasm_bindgen]
 pub struct ClientApp {
-    balance: BalanceConfig,
-    base: BaseGrid,
-    base_origin: (f32, f32),
-    economy: EconomyState,
-    active_tool: ActiveTool,
-    camera: Camera,
-    pointer: PointerTracker,
-    brush: BrushState,
-    hotkeys: HotkeyState,
-    double_tap: DoubleTapDetector,
-    net: NetClient,
-    squad: SquadState,
-    last_cursor: Option<(f32, f32)>,
-    last_down_is_touch: bool,
-    last_down_button: i16,
+    s: ClientState,
 }
 
 #[wasm_bindgen]
 impl ClientApp {
     #[wasm_bindgen(constructor)]
     pub fn new(view_w: f32, view_h: f32) -> Self {
-        let balance = BalanceConfig::embedded();
-        let base = BaseGrid::new(&balance);
-        let economy = EconomyState::new(&balance);
-        let net = NetClient::new(&balance);
-        Self {
-            balance,
-            base,
-            base_origin: (0.0, 0.0),
-            economy,
-            active_tool: ActiveTool::None,
-            camera: Camera::new(view_w, view_h),
-            pointer: PointerTracker::new(),
-            brush: BrushState::new(),
-            hotkeys: HotkeyState::new(),
-            double_tap: DoubleTapDetector::new(),
-            net,
-            squad: SquadState::new(),
-            last_cursor: None,
-            last_down_is_touch: false,
-            last_down_button: 0,
-        }
+        Self { s: ClientState::new(view_w, view_h) }
     }
 
-    // --- Сеть (`net.rs`) ---
+    // --- Сеть ---
 
     pub fn enable_online(&mut self, nickname: &str) {
-        self.net.start_online(nickname);
+        self.s.reset_match();
+        self.s.net.start_online(nickname);
+    }
+
+    pub fn on_disconnect(&mut self) {
+        self.s.reset_match();
+        self.s.net.on_disconnect();
     }
 
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
-        self.net.take_outgoing()
+        self.s.net.take_outgoing()
     }
 
     pub fn build_ping_packet(&self, now_ms: u32) -> Vec<u8> {
         NetClient::build_ping(now_ms)
     }
 
-    pub fn on_server_packet(&mut self, bytes: &[u8], now_ms: u32) -> bool {
-        let changed = self.net.on_server_packet(
-            bytes,
-            now_ms,
-            &mut self.base,
-            &mut self.economy,
-            &mut self.base_origin,
-            &mut self.squad.auto_reinforce,
-            &mut self.squad.target,
-            &mut self.camera,
-            &self.balance,
-        );
-        if matches!(self.squad.target, SquadTarget::None)
-            && self.camera.context() == CameraContext::Drones
-        {
-            self.camera.set_context(CameraContext::Base);
-        }
-        changed
-    }
-
     pub fn rtt_ms(&self) -> i32 {
-        self.net.rtt_ms()
+        self.s.net.rtt_ms.map_or(-1, |ms| ms as i32)
     }
 
     pub fn take_last_error(&mut self) -> Option<String> {
-        self.net.take_last_error()
-    }
-
-    pub fn on_disconnect(&mut self) {
-        self.net.on_disconnect();
-    }
-
-    // --- Данные для рендера PixiJS (`views.rs`) ---
-
-    pub fn arena_config(&self) -> ArenaConfig {
-        views::build_arena_config(
-            self.base_origin,
-            &self.base,
-            self.base_vision_radius(),
-            &self.balance,
-        )
-    }
-
-    pub fn open_hex_centers(&self) -> Vec<f32> {
-        views::build_open_hex_centers(self.base_origin, &self.base, &self.balance)
-    }
-
-    pub fn buildings(&self) -> Vec<BuildingView> {
-        views::build_buildings(self.base_origin, &self.base, &self.net, &self.balance)
-    }
-
-    pub fn unit_hex_vertices(&self) -> Vec<f32> {
-        views::build_unit_hex_vertices()
-    }
-
-    pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> {
-        views::build_unit_rhombus_vertices(sector)
-    }
-
-    pub fn camera_view(&self) -> CameraView {
-        views::build_camera_view(&self.camera)
-    }
-
-    pub fn drones(&self) -> Vec<f32> {
-        views::build_drones(&self.net)
-    }
-
-    pub fn squad_target_arc(&self) -> Vec<f32> {
-        views::build_squad_target_arc(self.base_origin, self.squad.target)
-    }
-
-    pub fn vision_circles_flat(&self) -> Vec<f32> {
-        views::build_vision_circles_flat(
-            self.base_origin,
-            &self.base,
-            &self.squad,
-            &self.net,
-            &self.balance,
-        )
-    }
-
-    pub fn shields_flat(&self) -> Vec<f32> {
-        views::build_shields_flat(self.base_origin, &self.net, &self.balance)
-    }
-
-    pub fn teleport_preview_flat(&self) -> Vec<f32> {
-        views::build_teleport_preview_flat(
-            self.active_tool,
-            self.last_cursor,
-            &self.camera,
-            self.base_origin,
-            &self.base,
-            &self.economy,
-            &self.squad,
-            &self.net,
-            &self.balance,
-        )
-    }
-
-    pub fn minimap_flat(&self) -> Vec<f32> {
-        views::build_minimap_flat(self.base_origin, &self.squad, &self.net)
+        self.s.net.last_error.take()
     }
 
     /// Возвращает все Аттракторы плоским массивом по 6 `f32`:
     /// `[x, y, radius, hp_ratio, telegraph_progress, ring, ...]`.
     /// `telegraph_progress == 0.0` означает активный маяк; `> 0.0` — идёт 20-секундный телеграф.
     pub fn attractors_flat(&self) -> Vec<f32> {
-        let total_telegraph = self.balance.pve.attractor.telegraph_sec.max(0.1);
-        let attractors = self.net.attractors();
+        let total_telegraph = self.s.balance.pve.attractor.telegraph_sec.max(0.1);
+        let attractors = &self.s.net.data.attractors;
         let mut out = Vec::with_capacity(attractors.len() * 6);
         for a in attractors {
             let hp_ratio = (a.hp / a.max_hp.max(1.0)).clamp(0.0, 1.0);
@@ -219,161 +92,196 @@ impl ClientApp {
         out
     }
 
-    /// Забирает накопленные `HitscanShot` плоским массивом по 6 `f32`:
-    /// `[from_x, from_y, to_x, to_y, weapon_type, owner_color, ...]`.
-    pub fn take_hitscan_shots_flat(&mut self) -> Vec<f32> {
-        let shots = self.net.take_hitscan_shots();
-        let mut out = Vec::with_capacity(shots.len() * 6);
-        for s in shots {
-            out.extend_from_slice(&[
-                s.from_x,
-                s.from_y,
-                s.to_x,
-                s.to_y,
-                s.weapon_type as f32,
-                s.owner_color as f32,
-            ]);
+    pub fn on_server_packet(&mut self, bytes: &[u8], now_ms: u32) -> bool {
+        let out = self.s.net.on_server_packet(
+            bytes,
+            now_ms,
+            &mut self.s.base,
+            &mut self.s.economy,
+            &mut self.s.base_origin,
+            &self.s.balance,
+        );
+        if let Some(err) = self.s.net.last_error.clone() {
+            tactics::show_toast(&mut self.s, err);
         }
-        out
-    }
-
-    /// Забирает накопленные `MeleeHit` плоским массивом по 2 `f32`: `[drone_id, dir_u8, ...]`.
-    pub fn take_melee_hits_flat(&mut self) -> Vec<f32> {
-        let hits = self.net.take_melee_hits();
-        let mut out = Vec::with_capacity(hits.len() * 2);
-        for h in hits {
-            out.extend_from_slice(&[h.drone_id as f32, h.dir_u8 as f32]);
-        }
-        out
-    }
-
-    /// Возвращает строки таблицы лидеров матча (`nick\tscore\tkills` через `\n`).
-    pub fn leaderboard_text(&self) -> String {
-        let mut out = String::new();
-        for (i, e) in self.net.leaderboard().iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
+        if let Some((auto_reinforce, squad_target)) = out.squad_update {
+            let prev_target = self.s.squad_target;
+            self.s.auto_reinforce = auto_reinforce;
+            self.s.squad_target = squad_target;
+            // Единственный источник правды для `squad_target` — серверный `Snapshot`.
+            match (prev_target, squad_target) {
+                (None, Some(_)) => self.s.camera.focus_drones(),
+                (Some((px, py)), Some((nx, ny))) if (nx - px).hypot(ny - py) > 20.0 => {
+                    self.s.camera.focus_drones();
+                }
+                (_, None) if self.s.camera.is_drones() => self.s.camera.reset_to_base(),
+                _ => {}
             }
-            out.push_str(&format!("{}. {} — {} ({} убийств)", i + 1, e.nickname, e.score, e.kills));
         }
-        out
+        if out.changed {
+            self.s.camera.set_base_origin(self.s.base_origin, out.recenter_camera);
+            if out.base_jumped {
+                self.s.camera.start_transfer_to_base();
+                self.s.base_route_target = None;
+            }
+            if let Some((tx, ty)) = self.s.base_route_target
+                && (tx - self.s.base_origin.0).hypot(ty - self.s.base_origin.1) < 18.0
+            {
+                self.s.base_route_target = None;
+            }
+            if let InteractionMode::Neutral { selected: Some(slot) } = self.s.mode
+                && !self.s.base.has_building(slot)
+            {
+                self.s.mode = InteractionMode::neutral();
+            }
+            if self.s.mode.is_teleport_mode() && self.s.net.is_teleport_busy() {
+                self.s.mode = InteractionMode::neutral();
+            }
+            self.s.smoother.sync(SyncInput {
+                my_id: self.s.net.my_player_id(),
+                my_origin: self.s.base_origin,
+                my_base: &self.s.base,
+                other_bases: &self.s.net.data.other_bases,
+                drones: &self.s.net.data.drones,
+                shots: &self.s.net.data.hitscan_shots,
+                hex_size: self.s.balance.world.hex_size,
+            });
+        }
+        out.changed
     }
 
-    /// Возвращает текст экрана `GameOver`, если Ядро игрока уничтожено.
-    pub fn game_over_text(&self) -> Option<String> {
-        self.net.game_over().map(|g| {
-            format!(
-                "{}\nОчки: {} | Убийств: {} | Модулей: {} | Время: {} с",
-                g.reason, g.score, g.kills, g.buildings_destroyed, g.survival_sec
-            )
-        })
+    // --- Данные рендера и HUD ---
+
+    pub fn arena_config(&self) -> JsValue { to_js(&views::arena_config(&self.s)) }
+    pub fn minimap(&self) -> JsValue { to_js(&views::minimap(&self.s)) }
+    pub fn ui_state(&self) -> JsValue { to_js(&hud_view::build_ui_state(&self.s)) }
+    pub fn unit_hex_vertices(&self) -> Vec<f32> { views::unit_hex_vertices() }
+    pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> { views::unit_rhombus_vertices(sector) }
+    pub fn squad_target_arc(&self) -> Vec<f32> { views::squad_target_arc(&self.s) }
+    pub fn base_route_arc(&self) -> Vec<f32> { views::base_route_arc(&self.s) }
+    pub fn vision_circles_flat(&self) -> Vec<f32> { views::vision_circles_flat(&self.s) }
+
+    /// Покадровый шаг (60–144 FPS): сглаживание, камера, и единый `FrameView` для PixiJS.
+    pub fn step_frame(&mut self, dt_sec: f32) -> JsValue {
+        let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
+        tactics::step_hud_timers(&mut self.s, dt);
+        self.s.smoother.step(
+            dt,
+            self.s.net.my_player_id(),
+            self.s.base_origin,
+            &self.s.net.data.other_bases,
+            &self.s.net.data.drones,
+        );
+        tactics::rebuild_vision_cache(&mut self.s);
+
+        if let Some((dx, dy)) = self.s.hotkeys.move_direction() {
+            let step = self.s.balance.world.camera_wasd_speed * dt;
+            self.s.camera.pan_by_screen(-dx * step, -dy * step, &self.s.vision_cache);
+        } else {
+            self.s.camera.step_follow(
+                dt,
+                self.s.squad_target,
+                !self.s.gesture.has_active(),
+                &self.s.vision_cache,
+            );
+        }
+
+        to_js(&views::frame_view(&mut self.s))
     }
 
-    pub fn ui_state(&self) -> TacticalUiState {
-        views::build_ui_state(
-            self.active_tool,
-            self.last_cursor,
-            &self.camera,
-            self.base_origin,
-            &self.base,
-            &self.economy,
-            &self.squad,
-            &self.net,
-            &self.balance,
-        )
-    }
-
-    pub fn hover_hex(&self) -> Option<HexSnap> {
-        views::build_hover_hex(
-            self.active_tool,
-            self.last_cursor,
-            &self.camera,
-            self.base_origin,
-            &self.base,
-            &self.economy,
-            &self.balance,
-        )
-    }
-
-    // --- Тактические кнопки, режимы Казармы/Турели, телепорт и миникарта ---
+    // --- Тактические кнопки, модули базы и миникарта ---
 
     pub fn btn_base(&mut self) {
-        if let SquadTarget::Point { x, y } = self.squad.target
-            && SquadState::is_inside_dock(x, y, self.base_origin, &self.base, &self.balance)
+        if let Some((x, y)) = self.s.squad_target
+            && tactics::is_inside_dock(&self.s, x, y)
         {
             self.btn_recall_home();
             return;
         }
-        self.camera.reset_to_base();
+        self.s.camera.reset_to_base();
     }
 
     pub fn btn_drones(&mut self) {
-        if let SquadTarget::Point { x, y } = self.squad.target {
-            self.active_tool = ActiveTool::None;
-            self.camera.set_context(CameraContext::Drones);
-            self.camera.focus_point(x, y);
+        if self.s.squad_target.is_some() {
+            self.s.mode = InteractionMode::neutral();
+            self.s.camera.focus_drones();
         }
     }
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
-        self.squad.toggle_auto_reinforce(&mut self.net);
+        self.s.auto_reinforce = !self.s.auto_reinforce;
+        self.s.net.send(&ClientMsg::SquadSetAutoReinforce { enabled: self.s.auto_reinforce });
     }
 
     pub fn btn_recall_home(&mut self) {
-        self.squad.recall_home(&mut self.net, &mut self.camera);
+        self.s.mode = InteractionMode::neutral();
+        self.s.net.send(&ClientMsg::SquadRecallHome);
+        self.s.camera.reset_to_base();
     }
 
     pub fn btn_teleport_aim(&mut self) {
-        self.active_tool = if self.active_tool == ActiveTool::TeleportAim {
-            ActiveTool::None
+        self.s.mode = if self.s.mode.is_teleport_mode() || self.s.net.is_teleport_busy() {
+            InteractionMode::neutral()
         } else {
-            self.squad.selected_building = None;
-            ActiveTool::TeleportAim
+            InteractionMode::TeleportAim
         };
     }
 
-    /// Выбирает инструмент стройки/редактирования с экранной кнопки (`0..=7`; повторный клик сбрасывает).
-    pub fn select_tool_code(&mut self, code: i8) -> bool {
-        let target = match code {
-            0 => ActiveTool::Build(BuildingKind::Generator),
-            1 => ActiveTool::Build(BuildingKind::Turret),
-            2 => ActiveTool::Build(BuildingKind::Barracks),
-            3 => ActiveTool::Build(BuildingKind::Node),
-            4 => ActiveTool::Build(BuildingKind::Engine),
-            5 => ActiveTool::Upgrade,
-            6 => ActiveTool::Repair,
-            7 => ActiveTool::Sell,
-            _ => ActiveTool::None,
+    pub fn confirm_teleport(&mut self) -> bool {
+        let InteractionMode::TeleportConfirm { x, y } = self.s.mode else {
+            return false;
         };
-        if self.active_tool == target {
-            self.active_tool = ActiveTool::None;
-            false
-        } else {
-            self.select_tool(target)
+        let ok = tactics::can_teleport_preview(&self.s, x, y);
+        if ok {
+            self.s.net.send_base_teleport(x, y);
+        }
+        self.s.mode = InteractionMode::neutral();
+        ok
+    }
+
+    pub fn cancel_teleport(&mut self) {
+        if self.s.mode.is_teleport_mode() {
+            self.s.mode = InteractionMode::neutral();
         }
     }
 
-    pub fn toggle_selected_barracks_pause(&mut self) -> bool {
-        self.squad
-            .toggle_selected_barracks_pause(&mut self.base, &mut self.net, &self.balance)
+    pub fn btn_upgrade_hq(&mut self) -> bool {
+        tactics::apply_to_slot(&mut self.s, tactics::hq_slot(), EditTool::Upgrade)
     }
 
-    pub fn cycle_selected_barracks_drone(&mut self) -> bool {
-        self.squad
-            .cycle_selected_barracks_drone(&mut self.base, &mut self.net, &self.balance)
+    pub fn card_upgrade(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Upgrade)
+        })
     }
 
-    pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool {
-        self.squad
-            .set_selected_turret_mode(mode, &mut self.base, &mut self.net, &self.balance)
+    pub fn card_repair(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Repair)
+        })
     }
 
-    /// Быстрый фокус по клику на миникарте: переключается к ближайшей своей точке (`База`/`Дроны`).
-    pub fn focus_minimap_world(&mut self, world_x: f32, world_y: f32) {
-        if let SquadTarget::Point { x, y } = self.squad.target {
-            let d_base = (world_x - self.base_origin.0).hypot(world_y - self.base_origin.1);
-            let d_squad = (world_x - x).hypot(world_y - y);
-            if d_squad < d_base {
+    pub fn card_sell(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Sell)
+        })
+    }
+
+    pub fn select_tool_code(&mut self, code: i8) {
+        match EditTool::from_code(code) {
+            Some(tool) if self.s.mode != InteractionMode::Edit(tool) => self.select_edit_tool(tool),
+            _ => self.s.mode = InteractionMode::neutral(),
+        }
+    }
+
+    pub fn toggle_selected_barracks_pause(&mut self) -> bool { tactics::toggle_barracks_pause(&mut self.s) }
+    pub fn set_selected_barracks_drone(&mut self, kind: u8) -> bool { tactics::set_barracks_drone(&mut self.s, kind) }
+    pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool { tactics::set_turret_mode(&mut self.s, mode) }
+
+    pub fn focus_minimap_world(&mut self, wx: f32, wy: f32) {
+        if let Some((x, y)) = self.s.squad_target {
+            let origin = self.s.my_render_origin();
+            if (wx - x).hypot(wy - y) < (wx - origin.0).hypot(wy - origin.1) {
                 self.btn_drones();
                 return;
             }
@@ -381,319 +289,222 @@ impl ClientApp {
         self.btn_base();
     }
 
-    // --- Камера, указатели, клавиатура и покадровый тик ---
+    // --- Камера и ввод ---
 
-    pub fn resize(&mut self, view_w: f32, view_h: f32) {
-        self.camera.set_viewport(view_w, view_h);
+    pub fn resize(&mut self, view_w: f32, view_h: f32) { self.s.camera.set_viewport(view_w, view_h); }
+
+    pub fn zoom_at(&mut self, sx: f32, sy: f32, factor: f32) {
+        self.s.last_cursor = Some((sx, sy));
+        self.s.camera.zoom_at(sx, sy, factor, &self.s.vision_cache);
     }
 
-    pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
-        self.last_cursor = Some((screen_x, screen_y));
-        let circles = self
-            .squad
-            .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
-        self.camera.zoom_at(screen_x, screen_y, factor, &circles);
-    }
-
-    pub fn pointer_down(
-        &mut self,
-        pointer_id: i32,
-        screen_x: f32,
-        screen_y: f32,
-        pointer_type: &str,
-        button: i16,
-    ) -> bool {
-        self.last_cursor = Some((screen_x, screen_y));
-        self.last_down_is_touch = pointer_type == "touch";
-        self.last_down_button = button;
-        self.pointer
-            .on_down(pointer_id, screen_x, screen_y, pointer_type);
-
-        if self.pointer.active_count() > 1
-            || button != 0
-            || self.active_tool == ActiveTool::None
-            || self.active_tool == ActiveTool::TeleportAim
+    pub fn pointer_down(&mut self, id: i32, sx: f32, sy: f32, pointer_type: &str, button: i16) -> bool {
+        self.s.last_cursor = Some((sx, sy));
+        let origin = self.s.my_render_origin();
+        let brush_world = if button == 0
+            && !self.s.gesture.has_active()
+            && self.s.mode.edit_tool().is_some()
         {
-            self.brush.cancel();
-            if self.pointer.active_count() > 1 {
-                self.double_tap.clear();
-            }
-            return false;
-        }
-
-        let (wx, wy) = self.camera.screen_to_world(screen_x, screen_y);
-        if !tools::is_inside_base_buffer(wx, wy, self.base_origin, &self.base, &self.balance) {
-            return false;
-        }
-
-        self.brush.start(pointer_id, wx, wy);
-        tools::apply_at_world(
-            self.active_tool,
-            wx,
-            wy,
-            true,
-            self.base_origin,
-            &mut self.base,
-            &mut self.economy,
-            &mut self.brush,
-            &mut self.net,
-            &self.balance,
-        )
-    }
-
-    pub fn pointer_move(&mut self, pointer_id: i32, screen_x: f32, screen_y: f32) -> u8 {
-        self.last_cursor = Some((screen_x, screen_y));
-
-        if self.pointer.active_count() == 1 && self.brush.is_active_for(pointer_id) {
-            let (wx, wy) = self.camera.screen_to_world(screen_x, screen_y);
-            let max_step = self.balance.world.hex_size * BRUSH_STEP_HEX_MULT;
-            let mut base_changed = false;
-            for (px, py) in self.brush.sample_segment(wx, wy, max_step) {
-                if tools::apply_at_world(
-                    self.active_tool,
-                    px,
-                    py,
-                    false,
-                    self.base_origin,
-                    &mut self.base,
-                    &mut self.economy,
-                    &mut self.brush,
-                    &mut self.net,
-                    &self.balance,
-                ) {
-                    base_changed = true;
-                }
-            }
-            return if base_changed { MOVE_BASE_CHANGED } else { 0 };
-        }
-
-        let circles = self
-            .squad
-            .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
-        let moved = self
-            .pointer
-            .on_move(pointer_id, screen_x, screen_y, &mut self.camera, &circles);
-        if moved {
-            self.double_tap.clear();
-            MOVE_CAMERA_CHANGED
+            let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
+            tools::is_inside_base_buffer(wx, wy, origin, &self.s.base, &self.s.balance)
+                .then_some((wx, wy))
         } else {
-            0
-        }
-    }
-
-    pub fn pointer_up(&mut self, pointer_id: i32, now_ms: f64) -> bool {
-        let was_brush = self.brush.finish_if(pointer_id);
-        let click_pos = self.pointer.on_up(pointer_id);
-        let Some((sx, sy)) = click_pos.filter(|_| !was_brush) else {
-            return false;
+            None
         };
 
-        let (wx, wy) = self.camera.screen_to_world(sx, sy);
-
-        // Режим `TeleportAim`: ЛКМ/тап запускает Гиперпрыжок (если точка валидна), ПКМ отменяет.
-        if self.active_tool == ActiveTool::TeleportAim {
-            if self.last_down_button == 0
-                && self.squad.can_teleport_preview(
-                    wx,
-                    wy,
-                    self.base_origin,
-                    &self.base,
-                    self.economy.energy,
-                    &self.net,
-                    &self.balance,
-                )
-            {
-                self.net.send_base_teleport(wx, wy);
-                self.active_tool = ActiveTool::None;
-                return true;
+        if !self.s.gesture.on_down(id, sx, sy, pointer_type == "touch", button, brush_world) {
+            if self.s.gesture.is_pinch() {
+                self.s.double_tap.clear();
             }
-            self.active_tool = ActiveTool::None;
             return false;
         }
+        brush_world.is_some_and(|(wx, wy)| self.apply_brush_point(wx, wy, true))
+    }
 
-        if self.active_tool != ActiveTool::None {
-            self.active_tool = ActiveTool::None;
-            return false;
-        }
-
-        // Короткий ПКМ на ПК: по врагу — ручной фокус `SetFocus`, по пустоте — движение базы `BaseMove`.
-        if self.last_down_button == 2 {
-            if let Some((enemy_id, slot)) =
-                squad::find_enemy_building_at(wx, wy, &self.net, &self.balance)
-            {
-                self.net.send_set_focus(enemy_id, slot);
-            } else {
-                self.net.send_base_move(wx, wy);
+    pub fn pointer_move(&mut self, id: i32, sx: f32, sy: f32) -> bool {
+        self.s.last_cursor = Some((sx, sy));
+        let max_step = self.s.balance.world.hex_size * BRUSH_STEP_HEX_MULT;
+        match self.s.gesture.on_move(id, sx, sy, max_step, &mut self.s.camera, &self.s.vision_cache) {
+            MoveOutcome::None => false,
+            MoveOutcome::CameraMoved => {
+                self.s.double_tap.clear();
+                false
             }
-            return true;
-        }
-        if self.last_down_button != 0 {
-            return false;
-        }
-
-        let inside_dock =
-            SquadState::is_inside_dock(wx, wy, self.base_origin, &self.base, &self.balance);
-
-        if self.camera.context() == CameraContext::Drones {
-            if inside_dock {
-                self.btn_recall_home();
-            } else {
-                self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
+            MoveOutcome::BrushPoints(points) => {
+                let mut changed = false;
+                for (px, py) in points {
+                    changed |= self.apply_brush_point(px, py, false);
+                }
+                changed
             }
-            return true;
-        }
-
-        if self.last_down_is_touch {
-            if !inside_dock && self.double_tap.record_touch_tap(now_ms, sx, sy) {
-                self.squad.selected_building = None;
-                self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
-                return true;
-            }
-            self.squad
-                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
-            return false;
-        }
-
-        if inside_dock {
-            self.squad
-                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
-            false
-        } else {
-            self.squad.selected_building = None;
-            self.squad
-                .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
-            true
         }
     }
 
-    pub fn pointer_cancel(&mut self, pointer_id: i32) {
-        self.brush.finish_if(pointer_id);
-        self.pointer.on_cancel(pointer_id);
+    pub fn pointer_up(&mut self, id: i32, now_ms: f64) -> bool {
+        let Some(tap) = self.s.gesture.on_up(id) else {
+            return false;
+        };
+        let (wx, wy) = self.s.camera.screen_to_world(tap.x, tap.y);
+        match self.s.mode {
+            InteractionMode::TeleportAim => {
+                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
+                    if tap.is_touch {
+                        self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
+                    } else {
+                        self.s.net.send_base_teleport(wx, wy);
+                        self.s.mode = InteractionMode::neutral();
+                    }
+                    true
+                } else {
+                    self.s.mode = InteractionMode::neutral();
+                    false
+                }
+            }
+            InteractionMode::TeleportConfirm { .. } => {
+                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
+                    self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
+                    true
+                } else {
+                    self.s.mode = InteractionMode::neutral();
+                    false
+                }
+            }
+            InteractionMode::Edit(_) => {
+                self.s.mode = InteractionMode::neutral();
+                true
+            }
+            InteractionMode::Neutral { .. } => self.handle_neutral_tap(tap, wx, wy, now_ms),
+        }
     }
 
-    pub fn pointer_leave(&mut self) {
-        self.last_cursor = None;
-    }
+    pub fn pointer_cancel(&mut self, id: i32) { self.s.gesture.on_cancel(id); }
+    pub fn pointer_leave(&mut self) { self.s.last_cursor = None; }
+    pub fn key_up(&mut self, code: &str) { self.s.hotkeys.set_key(code, false); }
+    pub fn clear_keys(&mut self) { self.s.hotkeys.clear(); }
 
     pub fn key_down(&mut self, code: &str) -> bool {
         match code {
-            "Digit1" => self.select_tool(ActiveTool::Build(BuildingKind::Generator)),
-            "Digit2" => self.select_tool(ActiveTool::Build(BuildingKind::Turret)),
-            "Digit3" => self.select_tool(ActiveTool::Build(BuildingKind::Barracks)),
-            "Digit4" => self.select_tool(ActiveTool::Build(BuildingKind::Node)),
-            "Digit5" => self.select_tool(ActiveTool::Build(BuildingKind::Engine)),
-            "KeyU" => self.select_tool(ActiveTool::Upgrade),
-            "KeyR" => self.select_tool(ActiveTool::Repair),
-            "KeyX" => self.select_tool(ActiveTool::Sell),
-            "KeyT" => {
-                self.btn_teleport_aim();
-                false
+            "Digit1" => self.select_edit_tool(EditTool::Build(BuildingKind::Generator)),
+            "Digit2" => self.select_edit_tool(EditTool::Build(BuildingKind::Turret)),
+            "Digit3" => self.select_edit_tool(EditTool::Build(BuildingKind::Barracks)),
+            "Digit4" => self.select_edit_tool(EditTool::Build(BuildingKind::Node)),
+            "Digit5" => self.select_edit_tool(EditTool::Build(BuildingKind::Engine)),
+            "KeyU" => self.select_edit_tool(EditTool::Upgrade),
+            "KeyR" => self.select_edit_tool(EditTool::Repair),
+            "KeyX" => self.select_edit_tool(EditTool::Sell),
+            "KeyT" => self.btn_teleport_aim(),
+            "Escape" => self.s.mode = InteractionMode::neutral(),
+            "KeyF" => self.btn_toggle_auto_reinforce(),
+            "KeyQ" | "Backquote" => { self.btn_base(); return true; }
+            "KeyE" => { self.btn_drones(); return true; }
+            "Tab" => {
+                if self.s.camera.is_drones() { self.btn_base(); } else { self.btn_drones(); }
+                return true;
             }
-            "Escape" => {
-                self.active_tool = ActiveTool::None;
-                self.squad.selected_building = None;
-                false
+            "Space" => {
+                if self.s.camera.is_drones() { self.btn_drones(); } else { self.btn_base(); }
+                return true;
             }
-            _ => {
-                let action = self.hotkeys.on_key_down(code);
-                self.handle_hotkey_action(action)
-            }
-        }
-    }
-
-    pub fn key_up(&mut self, code: &str) {
-        self.hotkeys.on_key_up(code);
-    }
-
-    pub fn clear_keys(&mut self) {
-        self.hotkeys.clear();
-    }
-
-    pub fn tick_frame(&mut self, dt_sec: f32) -> bool {
-        let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
-
-        if let Some((dir_x, dir_y)) = self.hotkeys.move_direction() {
-            let step = self.balance.world.camera_wasd_speed * dt;
-            let circles = self
-                .squad
-                .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
-            self.camera
-                .pan_by_screen(-dir_x * step, -dir_y * step, &circles);
-            return true;
-        }
-
-        if self.camera.step_follow_transfer(dt) {
-            return true;
-        }
-
-        if self.camera.context() == CameraContext::Drones
-            && self.pointer.active_count() == 0
-            && let SquadTarget::Point { x, y } = self.squad.target
-        {
-            return self.camera.follow_target(x, y);
+            "KeyH" => { self.btn_recall_home(); return true; }
+            _ => return self.s.hotkeys.set_key(code, true),
         }
         false
     }
 
-    fn select_tool(&mut self, tool: ActiveTool) -> bool {
-        self.active_tool = tool;
-        self.squad.selected_building = None;
-        if self.camera.context() == CameraContext::Drones {
-            self.camera.reset_to_base();
-            true
+    fn select_edit_tool(&mut self, tool: EditTool) {
+        self.s.mode = InteractionMode::Edit(tool);
+        if self.s.camera.is_drones() {
+            self.s.camera.reset_to_base();
+        }
+    }
+
+    fn apply_brush_point(&mut self, wx: f32, wy: f32, smart_rhombus: bool) -> bool {
+        let Some(tool) = self.s.mode.edit_tool() else {
+            return false;
+        };
+        let origin = self.s.my_render_origin();
+        let slot = tool.slot_at_world(wx, wy, smart_rhombus, origin, &self.s.base, &self.s.balance);
+        if !self.s.gesture.mark_brush_slot(slot) {
+            return false;
+        }
+        let ok = tools::apply_edit(
+            tool,
+            slot,
+            &mut self.s.base,
+            &mut self.s.economy,
+            &mut self.s.net,
+            &self.s.balance,
+        );
+        if ok {
+            tactics::rebuild_vision_cache(&mut self.s);
+        }
+        ok
+    }
+
+    fn handle_neutral_tap(
+        &mut self,
+        tap: input::gesture::TapEvent,
+        wx: f32,
+        wy: f32,
+        now_ms: f64,
+    ) -> bool {
+        if tap.button == 2 {
+            if let Some((enemy_id, slot)) = tactics::find_enemy_building_at(&self.s, wx, wy) {
+                self.s.base_route_target = Some((wx, wy));
+                self.s.net.send(&ClientMsg::SetFocus {
+                    target_player_id: enemy_id,
+                    slot: net::encode_slot(slot),
+                });
+            } else {
+                if self.s.base.count_kind(BuildingKind::Engine) > 0 {
+                    self.s.base_route_target = Some((wx, wy));
+                }
+                self.s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
+            }
+            return true;
+        }
+        if tap.button != 0 {
+            return false;
+        }
+
+        let inside_dock = tactics::is_inside_dock(&self.s, wx, wy);
+        if self.s.camera.is_drones() {
+            if inside_dock { self.btn_recall_home(); } else { tactics::issue_squad_order(&mut self.s, wx, wy); }
+            return true;
+        }
+        if tap.is_touch {
+            if !inside_dock && self.s.double_tap.record_touch_tap(now_ms, tap.x, tap.y) {
+                tactics::issue_squad_order(&mut self.s, wx, wy);
+                return true;
+            }
+            if let Some(slot) = tactics::find_my_building_at(&self.s, wx, wy) {
+                let next_mode = InteractionMode::Neutral { selected: Some(slot) };
+                let changed = self.s.mode != next_mode;
+                self.s.mode = next_mode;
+                return changed;
+            }
+            self.s.mode = InteractionMode::neutral();
+            if let Some((enemy_id, slot)) = tactics::find_enemy_building_at(&self.s, wx, wy) {
+                self.s.base_route_target = Some((wx, wy));
+                self.s.net.send(&ClientMsg::SetFocus {
+                    target_player_id: enemy_id,
+                    slot: net::encode_slot(slot),
+                });
+            } else if self.s.base.count_kind(BuildingKind::Engine) > 0 {
+                self.s.base_route_target = Some((wx, wy));
+                self.s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
+            }
+            return true;
+        }
+        if inside_dock {
+            tactics::try_select_module_at(&mut self.s, wx, wy)
         } else {
-            false
+            tactics::issue_squad_order(&mut self.s, wx, wy);
+            true
         }
     }
+}
 
-    fn handle_hotkey_action(&mut self, action: HotkeyAction) -> bool {
-        match action {
-            HotkeyAction::None => false,
-            HotkeyAction::PreventDefault => true,
-            HotkeyAction::FocusBase => {
-                self.btn_base();
-                true
-            }
-            HotkeyAction::FocusDrones => {
-                self.btn_drones();
-                true
-            }
-            HotkeyAction::ToggleContext => {
-                if self.camera.context() == CameraContext::Base {
-                    self.btn_drones();
-                } else {
-                    self.btn_base();
-                }
-                true
-            }
-            HotkeyAction::CenterCurrent => {
-                if self.camera.context() == CameraContext::Drones {
-                    self.btn_drones();
-                } else {
-                    self.btn_base();
-                }
-                true
-            }
-            HotkeyAction::ToggleAutoReinforce => {
-                self.btn_toggle_auto_reinforce();
-                false
-            }
-            HotkeyAction::RecallHome => {
-                self.btn_recall_home();
-                true
-            }
-        }
-    }
-
-    fn base_vision_radius(&self) -> f32 {
-        let w = &self.balance.world;
-        let turret_bonus =
-            (self.base.count_kind(BuildingKind::Turret) as f32 * w.turret_vision_per_turret)
-                .min(w.turret_vision_cap);
-        movement::zone_radius(self.base.hq_level(), &self.balance)
-            + w.base_vision_extra
-            + turret_bonus
-    }
+fn to_js<T: Serialize>(value: &T) -> JsValue {
+    serde_wasm_bindgen::to_value(value).unwrap_or(JsValue::UNDEFINED)
 }

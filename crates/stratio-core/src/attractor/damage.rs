@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use crate::building::BuildingKind;
+use crate::building::{BuildingKind, ModuleState};
 use crate::combat::{self, HitscanShotEvent, MeleeHitEvent};
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind};
+use crate::drone::{Drone, DroneKind, DroneState};
 use crate::pve::{self, PveRewardPayout};
 use crate::world::PlayerBase;
 
@@ -71,10 +71,14 @@ pub fn step_attractor_combat(
             let (mode, level) = match base.grid.buildings().get(&slot) {
                 Some(b)
                     if b.kind == BuildingKind::Turret
-                        && b.hp > 0.0
-                        && b.attack_cooldown_sec <= 0.0 =>
+                        && b.hp > 0.0 =>
                 {
-                    (b.turret_mode, b.level)
+                    match b.state {
+                        ModuleState::Turret { mode, cooldown_sec } if cooldown_sec <= 0.0 => {
+                            (mode, b.level)
+                        }
+                        _ => continue,
+                    }
                 }
                 _ => continue,
             };
@@ -88,8 +92,10 @@ pub fn step_attractor_combat(
             };
 
             base.economy.energy = (base.economy.energy - stats.shot_cost).max(0.0);
-            if let Some(b) = base.grid.building_mut(slot) {
-                b.attack_cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
+            if let Some(b) = base.grid.building_mut(slot)
+                && let ModuleState::Turret { cooldown_sec, .. } = &mut b.state
+            {
+                *cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
             }
             let attr = &mut attractors[idx];
             apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
@@ -98,7 +104,7 @@ pub fn step_attractor_combat(
                 from_y: ty,
                 to_x: attr.x,
                 to_y: attr.y,
-                weapon_type: mode,
+                weapon_type: mode.to_u8(),
                 owner_color: color_id,
             });
         }
@@ -110,7 +116,7 @@ pub fn step_attractor_combat(
         if d.kind != DroneKind::Shooter
             || d.hp <= 0.0
             || d.attack_cooldown_sec > 0.0
-            || d.en_route_manual
+            || d.state == DroneState::SquadTransit
         {
             continue;
         }

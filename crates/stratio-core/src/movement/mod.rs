@@ -6,10 +6,9 @@ mod push;
 mod rings;
 mod teleport;
 
-pub use engine::{base_move_speed, carry_patrol_drones, max_turret_range, step_base_move};
+pub use engine::{base_move_speed, carry_patrol_drones, clamp_base_target, step_base_move};
 pub use push::{BaseDisk, collect_base_disks, compute_base_push_deltas, push_drones_out_of_shields};
 pub use rings::{equilibrium_radius, min_ring_border, step_mass_gravity, zone_radius};
 pub use teleport::{
-    TeleportCharge, VisionArea, can_teleport_to, collect_player_vision, pull_patrol_for_teleport,
-    teleport_cost,
+    VisionArea, can_teleport_to, collect_player_vision, pull_patrol_for_teleport, teleport_cost,
 };

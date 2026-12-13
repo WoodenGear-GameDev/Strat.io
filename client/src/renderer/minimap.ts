@@ -1,20 +1,13 @@
 /**
- * Тактическая миникарта в углу экрана (`minimap.ts`, 2D Canvas).
- * Рисует 3 кольца, свою базу, цель отряда, Топ-3 лидеров, `intruder_ping` и красный туман.
- * Клик по миникарте фокусирует ближайшую свою точку (`База` / `Дроны`).
+ * Тактическая миникарта в правом нижнем углу (`minimap.ts`, 2D Canvas) в палитре прототипа.
+ * Рисует 3 кольца, градиенты красного тумана, Топ-3 с ободками золото/серебро/бронза,
+ * `intruder_ping`, свою базу, цель отряда и прицел текущей камеры.
  */
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
+import { playerColorCss } from "./palette";
+import type { ArenaConfig, MinimapView } from "./types";
 
-const PLAYER_CSS_COLORS: ReadonlyArray<string> = [
-  "#38bdf8",
-  "#f87171",
-  "#4ade80",
-  "#fbbf24",
-  "#c084fc",
-  "#fb923c",
-  "#2dd4bf",
-  "#f472b6",
-];
+const TOP3_RIMS = ["#ffd166", "#e2e8f0", "#e09f67"];
 
 const ATTRACTOR_CSS_COLORS: ReadonlyArray<string> = ["#38bdf8", "#f59e0b", "#e879f9"];
 
@@ -26,24 +19,19 @@ export interface MinimapHandle {
 export function mountMinimap(
   canvas: HTMLCanvasElement,
   engine: ClientApp,
-  mapRadius: number,
-  ring1Radius: number,
-  ring2Radius: number,
-  onCameraFocus: () => void,
+  arena: ArenaConfig,
 ): MinimapHandle {
   const ctx = canvas.getContext("2d");
   const size = canvas.width;
   const half = size * 0.5;
-  const scale = (half - 6) / mapRadius;
+  const radius = half - 3;
+  const scale = (radius - 2) / arena.map_radius;
 
   canvas.addEventListener("click", (event) => {
     const rect = canvas.getBoundingClientRect();
     const sx = ((event.clientX - rect.left) / rect.width) * size;
     const sy = ((event.clientY - rect.top) / rect.height) * size;
-    const worldX = (sx - half) / scale;
-    const worldY = (sy - half) / scale;
-    engine.focus_minimap_world(worldX, worldY);
-    onCameraFocus();
+    engine.focus_minimap_world((sx - half) / scale, (sy - half) / scale);
   });
 
   const draw = (): void => {
@@ -52,74 +40,60 @@ export function mountMinimap(
     }
     ctx.clearRect(0, 0, size, size);
 
-    // Фон и 3 кольца арены.
-    ctx.fillStyle = "rgba(8, 13, 24, 0.88)";
+    // Фон миникарты и рамка `#434954`.
+    ctx.fillStyle = "rgba(18, 19, 22, 0.88)";
     ctx.beginPath();
-    ctx.arc(half, half, half - 4, 0, Math.PI * 2);
+    ctx.arc(half, half, radius, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = "#434954";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
 
-    drawRing(ctx, half, ring1Radius * scale, "rgba(56, 189, 248, 0.45)");
-    drawRing(ctx, half, ring2Radius * scale, "rgba(245, 158, 11, 0.45)");
-    drawRing(ctx, half, mapRadius * scale, "rgba(239, 68, 68, 0.7)");
+    // Кольцо 1 (с мягкой заливкой `0.08`), Кольцо 2 и внешняя граница.
+    ctx.fillStyle = "rgba(129, 201, 149, 0.08)";
+    ctx.beginPath();
+    ctx.arc(half, half, arena.ring1_radius * scale, 0, Math.PI * 2);
+    ctx.fill();
+    drawRing(ctx, half, arena.ring1_radius * scale, "rgba(129, 201, 149, 0.48)");
+    drawRing(ctx, half, arena.ring2_radius * scale, "rgba(186, 165, 224, 0.45)");
+    drawRing(ctx, half, arena.map_radius * scale, "rgba(201, 91, 98, 0.65)");
 
-    const data = engine.minimap_flat();
-    if (data.length < 8) {
-      return;
-    }
+    const data = engine.minimap() as MinimapView;
 
-    let idx = 0;
-    const baseX = data[idx++];
-    const baseY = data[idx++];
-    const hasTarget = data[idx++] > 0.5;
-    const targetX = data[idx++];
-    const targetY = data[idx++];
-
-    const topCount = Math.round(data[idx++]);
-    const topStart = idx;
-    idx += topCount * 4;
-
-    const pingCount = Math.round(data[idx++]);
-    const pingStart = idx;
-    idx += pingCount * 3;
-
-    const fogCount = Math.round(data[idx++]);
-    const fogStart = idx;
-
-    // 1. Пятна «красного тумана» (активный бой).
-    ctx.fillStyle = "rgba(239, 68, 68, 0.35)";
-    for (let i = 0; i < fogCount; i += 1) {
-      const fx = half + data[fogStart + i * 2] * scale;
-      const fy = half + data[fogStart + i * 2 + 1] * scale;
+    // Градиентные пятна красного тумана.
+    for (const f of data.red_fog) {
+      const fx = half + f.x * scale;
+      const fy = half + f.y * scale;
+      const grad = ctx.createRadialGradient(fx, fy, 1, fx, fy, 9);
+      grad.addColorStop(0, "rgba(242, 139, 130, 0.55)");
+      grad.addColorStop(1, "rgba(242, 139, 130, 0)");
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(fx, fy, 7, 0, Math.PI * 2);
+      ctx.arc(fx, fy, 9, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 2. Засветки `intruder_ping` (высокотировые дроны во внутренних кольцах).
-    for (let i = 0; i < pingCount; i += 1) {
-      const px = half + data[pingStart + i * 3] * scale;
-      const py = half + data[pingStart + i * 3 + 1] * scale;
-      ctx.fillStyle = "#f97316";
+    // Оранжево-красные точки `intruder_ping`.
+    ctx.fillStyle = "#ff6b4a";
+    for (const p of data.intruder_pings) {
       ctx.beginPath();
-      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.arc(half + p.x * scale, half + p.y * scale, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 3. Маркеры Топ-3 лидеров (золотой ободок).
-    for (let i = 0; i < topCount; i += 1) {
-      const lx = half + data[topStart + i * 4] * scale;
-      const ly = half + data[topStart + i * 4 + 1] * scale;
-      const colorId = Math.round(data[topStart + i * 4 + 2]);
-      ctx.fillStyle = PLAYER_CSS_COLORS[colorId % PLAYER_CSS_COLORS.length] ?? "#fbbf24";
-      ctx.strokeStyle = "#fde047";
-      ctx.lineWidth = 1.5;
+    // Топ-3 лидеров с ободками золото / серебро / бронза.
+    ctx.lineWidth = 1.8;
+    for (let i = 0; i < data.top_leaders.length; i += 1) {
+      const m = data.top_leaders[i];
+      ctx.fillStyle = playerColorCss(m.color_id);
+      ctx.strokeStyle = TOP3_RIMS[i] ?? TOP3_RIMS[2];
       ctx.beginPath();
-      ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+      ctx.arc(half + m.x * scale, half + m.y * scale, 4.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
 
-    // 3.5. Аттракторы и их 20-секундные телеграфы (ромб цветом кольца поверх тумана).
+    // Аттракторы и их 20-секундные телеграфы (ромб цветом кольца поверх тумана).
     const attractors = engine.attractors_flat();
     for (let i = 0; i + 5 < attractors.length; i += 6) {
       const ax = half + attractors[i] * scale;
@@ -147,24 +121,32 @@ export function mountMinimap(
       }
     }
 
-    // 4. Своя база (белая точка) и цель отряда (голубой крестик).
-    ctx.fillStyle = "#ffffff";
+    // Своя база `#a8c7fa`.
+    ctx.fillStyle = "#a8c7fa";
     ctx.beginPath();
-    ctx.arc(half + baseX * scale, half + baseY * scale, 4, 0, Math.PI * 2);
+    ctx.arc(half + data.base_x * scale, half + data.base_y * scale, 3.8, 0, Math.PI * 2);
     ctx.fill();
 
-    if (hasTarget) {
-      const tx = half + targetX * scale;
-      const ty = half + targetY * scale;
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 1.5;
+    // Янтарный крестик цели отряда `#e8c584`.
+    if (data.target) {
+      const tx = half + data.target[0] * scale;
+      const ty = half + data.target[1] * scale;
+      ctx.strokeStyle = "#e8c584";
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.moveTo(tx - 4, ty);
-      ctx.lineTo(tx + 4, ty);
-      ctx.moveTo(tx, ty - 4);
-      ctx.lineTo(tx, ty + 4);
+      ctx.moveTo(tx - 4, ty - 4);
+      ctx.lineTo(tx + 4, ty + 4);
+      ctx.moveTo(tx + 4, ty - 4);
+      ctx.lineTo(tx - 4, ty + 4);
       ctx.stroke();
     }
+
+    // Прямоугольник-прицел текущей камеры (`10×8` `#e3e5e8`).
+    const cx = half + data.cam_x * scale;
+    const cy = half + data.cam_y * scale;
+    ctx.strokeStyle = "#e3e5e8";
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(cx - 5, cy - 4, 10, 8);
   };
 
   return { draw };

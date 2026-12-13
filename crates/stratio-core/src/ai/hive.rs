@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::building::{self, BaseGrid, BuildingKind, SlotId};
-use crate::combat;
+use crate::combat::{self, TargetSlot};
 use crate::config::BalanceConfig;
-use crate::drone::{DroneKind, SquadTarget};
+use crate::drone::{DroneKind, SquadOrder, SquadTarget};
 use crate::economy;
 use crate::grid::{self, ALL_RHOMBUSES};
 use crate::world::{GameCommand, PlayerBase, WorldState};
@@ -131,7 +131,7 @@ fn step_self_defense(
     if let Some((target_id, slot)) =
         find_nearby_enemy_module(world, hive, aggro, balance.world.hex_size)
     {
-        if hive.manual_focus != Some((target_id, slot)) {
+        if hive.manual_focus != Some(TargetSlot { owner_id: target_id, slot }) {
             commands.push((
                 hive.id,
                 GameCommand::SetFocus {
@@ -141,10 +141,13 @@ fn step_self_defense(
             ));
         }
         let already_on_target = matches!(
-            hive.squad_target,
-            SquadTarget::Entity {
-                target_player_id,
-                slot: cur_slot,
+            hive.squad_order,
+            SquadOrder::Active {
+                target: SquadTarget::Entity {
+                    target_player_id,
+                    slot: cur_slot,
+                    ..
+                },
                 ..
             } if target_player_id == target_id && cur_slot == slot
         );
@@ -209,8 +212,11 @@ fn step_ring1_guardian(
             continue;
         }
         let already_raiding = matches!(
-            hive.squad_target,
-            SquadTarget::Entity { target_player_id, .. } if target_player_id == violator.id
+            hive.squad_order,
+            SquadOrder::Active {
+                target: SquadTarget::Entity { target_player_id, .. },
+                ..
+            } if target_player_id == violator.id
         );
         if already_raiding {
             continue;
@@ -233,7 +239,7 @@ fn step_ring1_guardian(
             continue;
         }
         if let Some(hive) = world.bases().get(&hive_id)
-            && !matches!(hive.squad_target, SquadTarget::None)
+            && !matches!(hive.squad_order, SquadOrder::None)
         {
             commands.push((hive_id, GameCommand::SquadRecallHome));
         }
@@ -293,8 +299,10 @@ fn step_repair_and_regrow(
         .grid
         .buildings()
         .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Barracks)
-        .map(|(&slot, b)| (slot, b.level, b.barracks_drone))
+        .filter_map(|(&slot, b)| {
+            let (_, drone) = b.barracks_info()?;
+            Some((slot, b.level, drone))
+        })
         .collect();
 
     // Если есть >= 2 Казармы, но ни одна не производит Стрелков — переключаем одну на Стрелков.

@@ -19,6 +19,7 @@ hq_kill_energy_min = 140.0
 
 # Награды в Эссенции и очках (включая каскад `0.5x` и бонус 3-го кольца `1.2x`).
 drone_kill_score_mult = 0.04
+drone_kill_essence_ratio = 0.04
 module_kill_score_mult = 0.20
 module_kill_essence_energy_ratio = 0.04
 special_module_kill_essence_ratio = 0.20

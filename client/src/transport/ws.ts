@@ -2,23 +2,17 @@
  * Бинарный WebSocket-транспорт клиента: всегда подключается к игровой ноде `stratio-game`.
  * Опциональные URL-параметры для локального теста: `?name=Player1&ws=ws://127.0.0.1:8081/ws`.
  */
-import type { StageHandle } from "../renderer/stage";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
-const DEFAULT_WS_URL = "ws://127.0.0.1:8081/ws";
+const DEV_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
-/**
- * Подключает клиента к `stratio-game` по бинарному WebSocket.
- * Возвращает колбэк `flushOutgoing()`, который сцена и кнопки вызывают после команд игрока.
- */
 export function connectGameSocket(
   engine: ClientApp,
-  stage: StageHandle,
   onStatus: (text: string | null) => void,
 ): () => void {
   const params = new URLSearchParams(window.location.search);
-  const wsUrl = params.get("ws") || DEFAULT_WS_URL;
+  const wsUrl = params.get("ws") || defaultWsUrl();
   const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
 
   onStatus(`Подключение к ${wsUrl}...`);
@@ -29,11 +23,7 @@ export function connectGameSocket(
     if (ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    while (true) {
-      const packet = engine.take_outgoing();
-      if (packet === undefined) {
-        break;
-      }
+    for (let packet = engine.take_outgoing(); packet !== undefined; packet = engine.take_outgoing()) {
       ws.send(packet);
     }
   };
@@ -57,12 +47,7 @@ export function connectGameSocket(
     if (!(event.data instanceof ArrayBuffer)) {
       return;
     }
-    const bytes = new Uint8Array(event.data);
-    const changed = engine.on_server_packet(bytes, performance.now() >>> 0);
-    if (changed) {
-      stage.applyCamera();
-      stage.redrawBase();
-    }
+    engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
     const err = engine.take_last_error();
     if (err !== undefined) {
       console.warn("[stratio-ws]", err);
@@ -80,10 +65,23 @@ export function connectGameSocket(
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    stage.redrawBase();
     onStatus(`Нет связи с сервером (${wsUrl})`);
     document.title = "Stratio (нет связи с stratio-game)";
   });
 
   return flushOutgoing;
+}
+
+/**
+ * Выбирает дефолтный адрес WebSocket:
+ * - в локальном `vite dev`/`preview` (`localhost:5173` или `127.0.0.1:5173`) — прямо на `stratio-game` (`:8081`);
+ * - на VPS за обратным прокси (Nginx/Caddy) — на тот же хост по `/ws` с `wss:` на HTTPS или `ws:` на HTTP.
+ */
+function defaultWsUrl(): string {
+  const { protocol, hostname, host, port } = window.location;
+  if ((hostname === "127.0.0.1" || hostname === "localhost") && port === "5173") {
+    return DEV_WS_URL;
+  }
+  const wsProto = protocol === "https:" ? "wss:" : "ws:";
+  return `${wsProto}//${host}/ws`;
 }

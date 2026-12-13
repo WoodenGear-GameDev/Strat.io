@@ -65,8 +65,8 @@ fn compute_energy_reserve(
 
     let mut turret_eps = 0.0_f32;
     for b in base.grid.buildings().values() {
-        if b.kind == BuildingKind::Turret {
-            let stats = balance.combat.turret_level_stats(b.turret_mode, b.level);
+        if let Some(mode) = b.turret_mode() {
+            let stats = balance.combat.turret_level_stats(mode, b.level);
             turret_eps += stats.shot_cost * stats.fire_rate;
         }
     }
@@ -97,32 +97,30 @@ fn pick_barracks_pause(
 ) -> Option<GameCommand> {
     let has_turrets = base.grid.count_kind(BuildingKind::Turret) > 0;
     if in_combat && has_turrets && base.economy.energy < reserve {
-        let active = base
-            .grid
-            .buildings()
-            .iter()
-            .find(|(_, b)| b.kind == BuildingKind::Barracks && !b.barracks_paused);
-        if let Some((&slot, b)) = active {
+        let active = base.grid.buildings().iter().find_map(|(&slot, b)| {
+            let (paused, drone_kind) = b.barracks_info()?;
+            (!paused).then_some((slot, drone_kind))
+        });
+        if let Some((slot, drone_kind)) = active {
             return Some(GameCommand::SetBarracksMode {
                 slot,
                 paused: true,
-                drone_kind: b.barracks_drone,
+                drone_kind,
             });
         }
     }
 
     let resume_at = reserve + balance.ai.base_build.barracks_resume_buffer;
     if !in_combat || base.economy.energy > resume_at {
-        let paused = base
-            .grid
-            .buildings()
-            .iter()
-            .find(|(_, b)| b.kind == BuildingKind::Barracks && b.barracks_paused);
-        if let Some((&slot, b)) = paused {
+        let paused = base.grid.buildings().iter().find_map(|(&slot, b)| {
+            let (is_paused, drone_kind) = b.barracks_info()?;
+            is_paused.then_some((slot, drone_kind))
+        });
+        if let Some((slot, drone_kind)) = paused {
             return Some(GameCommand::SetBarracksMode {
                 slot,
                 paused: false,
-                drone_kind: b.barracks_drone,
+                drone_kind,
             });
         }
     }
@@ -219,8 +217,10 @@ fn pick_barracks_drone_mode(
         .grid
         .buildings()
         .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Barracks)
-        .map(|(&s, b)| (s, b.level, b.barracks_drone, b.barracks_paused))
+        .filter_map(|(&s, b)| {
+            let (paused, drone) = b.barracks_info()?;
+            Some((s, b.level, drone, paused))
+        })
         .collect();
     if barracks.is_empty() {
         return None;
@@ -487,18 +487,16 @@ fn estimate_energy_drain(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
     let cfg = &balance.ai.base_build;
     let mut drain = 0.0_f32;
     for b in base.grid.buildings().values() {
-        match b.kind {
-            BuildingKind::Turret => {
-                let stats = balance.combat.turret_level_stats(b.turret_mode, b.level);
-                drain += stats.shot_cost * stats.fire_rate * cfg.turret_duty_cycle;
-            }
-            BuildingKind::Barracks if !b.barracks_paused => {
-                let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
-                let d_spec = balance.drones.spec(b.barracks_drone);
-                let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);
-                drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
-            }
-            _ => {}
+        if let Some(mode) = b.turret_mode() {
+            let stats = balance.combat.turret_level_stats(mode, b.level);
+            drain += stats.shot_cost * stats.fire_rate * cfg.turret_duty_cycle;
+        } else if let Some((paused, drone_kind)) = b.barracks_info()
+            && !paused
+        {
+            let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
+            let d_spec = balance.drones.spec(drone_kind);
+            let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);
+            drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
         }
     }
     drain

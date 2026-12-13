@@ -9,7 +9,7 @@ use crate::drone::DroneKind;
 use crate::economy;
 use crate::grid;
 use crate::movement::{self, VisionArea};
-use crate::world::{GameCommand, PlayerBase, WorldState};
+use crate::world::{BaseMotion, GameCommand, PlayerBase, WorldState};
 
 use super::{BotMemory, tactics};
 
@@ -25,7 +25,7 @@ pub fn pick_action(
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     // 1. Защитный или атакующий Гиперпрыжок (`teleport_cooldown_sec = 8.0` с).
-    if base.teleport.is_none() && mem.teleport_cooldown_sec <= 0.0 {
+    if !matches!(base.motion, BaseMotion::Teleporting { .. }) && mem.teleport_cooldown_sec <= 0.0 {
         if let Some(cmd) = pick_teleport_action(world, base, vision, mem, arch, rng_seed, balance) {
             mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
             return Some(cmd);
@@ -61,14 +61,13 @@ fn pick_turret_mode_action(
         .grid
         .buildings()
         .iter()
-        .filter(|(_, b)| {
-            b.kind == BuildingKind::Turret
-                && b.level >= 2
-                && (!in_combat || b.hp >= b.max_hp * 0.90)
-        })
-        .map(|(&slot, b)| {
+        .filter_map(|(&slot, b)| {
+            let mode = b.turret_mode()?;
+            if b.level < 2 || (in_combat && b.hp < b.max_hp * 0.90) {
+                return None;
+            }
             let (lx, ly) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
-            (slot, b.level, b.turret_mode, lx.hypot(ly))
+            Some((slot, b.level, mode.to_u8(), lx.hypot(ly)))
         })
         .collect();
     if turrets.is_empty() {
@@ -469,7 +468,7 @@ fn pick_best_kite_point(
 }
 
 fn issue_move_if_far(base: &PlayerBase, x: f32, y: f32) -> Option<GameCommand> {
-    if let Some((mx, my)) = base.move_target
+    if let BaseMotion::MoveTo { x: mx, y: my } = base.motion
         && (mx - x).hypot(my - y) < 80.0
     {
         return None;

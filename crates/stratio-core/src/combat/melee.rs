@@ -8,11 +8,10 @@ use std::f32::consts::TAU;
 use crate::building::BuildingKind;
 use crate::config::BalanceConfig;
 use crate::drone::{Drone, DroneKind};
-use crate::grid;
 use crate::world::PlayerBase;
 
-use super::hitscan::HitAttribution;
-use super::targeting;
+use super::hitscan::{HitAttribution, HitTarget};
+use super::targeting::{self, TargetSlot};
 
 /// Одноразовое событие контактного удара для резкого клиентского рывка/искр.
 #[derive(Clone, Copy)]
@@ -78,96 +77,91 @@ pub fn step_melee(
         }
     }
 
-    // 3. Контактный бой и столкновение дрон ↔ вражеское здание.
+    // 3. Контактный бой и столкновение дрон ↔ вражеское здание (без промежуточного `Vec<SlotId>`).
     let hex_size = balance.world.hex_size;
     for d in drones.iter_mut() {
         if d.hp <= 0.0 {
             continue;
         }
         let spec = balance.drones.spec(d.kind);
-        let mut hit_building = false;
 
         for (&other_id, other_base) in bases.iter_mut() {
-            if other_id == d.owner_id || other_base.has_shield() {
+            if other_id == d.owner_id || other_base.shield.is_active() {
                 continue;
             }
-            let welzl = grid::open_hexes_enclosing_circle(other_base.grid.open_hexes(), hex_size);
+            let welzl = other_base.grid.welzl();
             if (other_base.x + welzl.x - d.x).hypot(other_base.y + welzl.y - d.y)
                 > welzl.radius + spec.radius + 36.0
             {
                 continue;
             }
 
-            let slots: Vec<_> = other_base.grid.buildings().keys().copied().collect();
-            for slot in slots {
-                let Some(b) = other_base.grid.buildings().get(&slot) else {
-                    continue;
-                };
+            let mut collision = None;
+            for (&slot, b) in other_base.grid.buildings() {
                 if b.hp <= 0.0 {
                     continue;
                 }
-                let b_kind = b.kind;
-                let b_radius = balance.buildings.spec(b_kind).radius;
+                let b_radius = balance.buildings.spec(b.kind).radius;
                 let (bx, by) = targeting::building_world_pos(other_base, slot, hex_size);
                 let dx = d.x - bx;
                 let dy = d.y - by;
                 let dist = dx.hypot(dy);
                 let min_dist = spec.radius + b_radius;
-                if dist > min_dist + 2.0 {
-                    continue;
-                }
-
-                let (nx, ny) = if dist > 1e-3 {
-                    (dx / dist, dy / dist)
-                } else {
-                    (1.0, 0.0)
-                };
-
-                // Выносим дрона на край модуля, чтобы не проникал внутрь стен.
-                if dist < min_dist {
-                    d.x = bx + nx * min_dist;
-                    d.y = by + ny * min_dist;
-                }
-
-                if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
-                    let dmg_mult = raider_building_mult(d.kind, b_kind, balance);
-                    let dealt = if let Some(bm) = other_base.grid.building_mut(slot) {
-                        let applied = (spec.damage * dmg_mult).min(bm.hp.max(0.0));
-                        bm.hp = (bm.hp - applied).max(0.0);
-                        applied
+                if dist <= min_dist + 2.0 {
+                    let (nx, ny) = if dist > 1e-3 {
+                        (dx / dist, dy / dist)
                     } else {
-                        0.0
+                        (1.0, 0.0)
                     };
-                    other_base.last_attacked_sec = 0.0;
-                    d.attack_cooldown_sec = spec.attack_cooldown_sec;
-                    d.recoil_vx = nx * spec.bounce_building;
-                    d.recoil_vy = ny * spec.bounce_building;
-
-                    events.push(MeleeHitEvent {
-                        drone_id: d.id,
-                        dir_u8: encode_dir_u8(-nx, -ny),
-                        x: bx,
-                        y: by,
-                    });
-                    hits.push(HitAttribution {
-                        attacker_id: d.owner_id,
-                        x: bx,
-                        y: by,
-                        killed_drone_idx: None,
-                        damaged_building: Some((other_id, slot)),
-                        damage: dealt,
-                    });
-                } else if spec.coll_bounce_building > 0.0 {
-                    d.recoil_vx = nx * spec.coll_bounce_building;
-                    d.recoil_vy = ny * spec.coll_bounce_building;
+                    collision = Some((slot, b.kind, bx, by, nx, ny, dist, min_dist));
+                    break;
                 }
+            }
 
-                hit_building = true;
-                break;
+            let Some((slot, b_kind, bx, by, nx, ny, dist, min_dist)) = collision else {
+                continue;
+            };
+
+            if dist < min_dist {
+                d.x = bx + nx * min_dist;
+                d.y = by + ny * min_dist;
             }
-            if hit_building {
-                break;
+
+            if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
+                let dmg_mult = raider_building_mult(d.kind, b_kind, balance);
+                let dealt = if let Some(bm) = other_base.grid.building_mut(slot) {
+                    let applied = (spec.damage * dmg_mult).min(bm.hp.max(0.0));
+                    bm.hp = (bm.hp - applied).max(0.0);
+                    applied
+                } else {
+                    0.0
+                };
+                other_base.last_attacked_sec = 0.0;
+                d.attack_cooldown_sec = spec.attack_cooldown_sec;
+                d.recoil_vx = nx * spec.bounce_building;
+                d.recoil_vy = ny * spec.bounce_building;
+
+                events.push(MeleeHitEvent {
+                    drone_id: d.id,
+                    dir_u8: encode_dir_u8(-nx, -ny),
+                    x: bx,
+                    y: by,
+                });
+                hits.push(HitAttribution {
+                    attacker_id: d.owner_id,
+                    x: bx,
+                    y: by,
+                    target: HitTarget::DamagedBuilding(TargetSlot {
+                        owner_id: other_id,
+                        slot,
+                    }),
+                    damage: dealt,
+                });
+            } else if spec.coll_bounce_building > 0.0 {
+                d.recoil_vx = nx * spec.coll_bounce_building;
+                d.recoil_vy = ny * spec.coll_bounce_building;
             }
+            break;
         }
     }
 
@@ -192,26 +186,13 @@ fn apply_melee_drone_hit(
     drones[attacker_idx].attack_cooldown_sec = spec.attack_cooldown_sec;
     drones[victim_idx].hp = (drones[victim_idx].hp - spec.damage).max(0.0);
 
-    // Сохраняем множитель массы Титана (`0.45` для самого Титана / `1.45` против Титана).
-    let attacker_self_mult = if attacker_kind == DroneKind::Titan {
-        balance.combat.titan_self_recoil_mult
-    } else if victim_kind == DroneKind::Titan {
-        balance.combat.titan_vs_enemy_recoil_mult
-    } else {
-        1.0
-    };
-    let victim_push_mult = if victim_kind == DroneKind::Titan {
-        balance.combat.titan_self_recoil_mult
-    } else if attacker_kind == DroneKind::Titan {
-        balance.combat.titan_vs_enemy_recoil_mult
-    } else {
-        1.0
-    };
+    let attacker_mult = titan_recoil_mult(attacker_kind, victim_kind, balance);
+    let victim_mult = titan_recoil_mult(victim_kind, attacker_kind, balance);
 
-    drones[attacker_idx].recoil_vx = -nx * spec.recoil_unit * attacker_self_mult;
-    drones[attacker_idx].recoil_vy = -ny * spec.recoil_unit * attacker_self_mult;
-    drones[victim_idx].recoil_vx = nx * spec.recoil_unit * victim_push_mult;
-    drones[victim_idx].recoil_vy = ny * spec.recoil_unit * victim_push_mult;
+    drones[attacker_idx].recoil_vx = -nx * spec.recoil_unit * attacker_mult;
+    drones[attacker_idx].recoil_vy = -ny * spec.recoil_unit * attacker_mult;
+    drones[victim_idx].recoil_vx = nx * spec.recoil_unit * victim_mult;
+    drones[victim_idx].recoil_vy = ny * spec.recoil_unit * victim_mult;
 
     let hit_x = drones[victim_idx].x;
     let hit_y = drones[victim_idx].y;
@@ -225,14 +206,24 @@ fn apply_melee_drone_hit(
         attacker_id: drones[attacker_idx].owner_id,
         x: hit_x,
         y: hit_y,
-        killed_drone_idx: if drones[victim_idx].hp <= 0.0 {
-            Some(victim_idx)
+        target: if drones[victim_idx].hp <= 0.0 {
+            HitTarget::KilledDrone(victim_idx)
         } else {
-            None
+            HitTarget::DamagedDrone
         },
-        damaged_building: None,
         damage: 0.0,
     });
+}
+
+/// Множитель отдачи для `self_kind` при контакте с `other_kind` (`0.45` Титан / `1.45` против Титана).
+fn titan_recoil_mult(self_kind: DroneKind, other_kind: DroneKind, balance: &BalanceConfig) -> f32 {
+    if self_kind == DroneKind::Titan {
+        balance.combat.titan_self_recoil_mult
+    } else if other_kind == DroneKind::Titan {
+        balance.combat.titan_vs_enemy_recoil_mult
+    } else {
+        1.0
+    }
 }
 
 /// Множители контактного урона Рейдера (`0.45x` по Ядру/Турели/Узлу, `1.70x` по Генератору, `1.0x` остальные).

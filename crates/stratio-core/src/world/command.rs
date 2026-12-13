@@ -2,7 +2,7 @@
 //! Опирается на docs/architecture.md §9: Улей и боты действуют строго через те же правила
 //! `building::*` и `WorldState::*`, что и живые игроки.
 
-use crate::building::{self, BuildingKind, SlotId};
+use crate::building::{self, BuildingKind, SlotId, TurretMode};
 use crate::config::BalanceConfig;
 use crate::drone::DroneKind;
 
@@ -96,7 +96,7 @@ pub fn apply_command(
             if !x.is_finite() || !y.is_finite() {
                 return false;
             }
-            world.set_base_move(player_id, x, y);
+            world.set_base_move(player_id, x, y, balance);
             true
         }
         GameCommand::BaseTeleport { x, y } => {
@@ -116,7 +116,7 @@ pub fn apply_command(
             let Some(base) = world.base_mut(player_id) else {
                 return false;
             };
-            building::build(&mut base.grid, &mut base.economy, slot, kind, balance)
+            building::build(&mut base.grid, &mut base.economy, slot, kind, balance).is_ok()
         }
         GameCommand::Upgrade { slot } => {
             let Some(base) = world.base_mut(player_id) else {
@@ -127,7 +127,7 @@ pub fn apply_command(
                 .buildings()
                 .get(&slot)
                 .is_some_and(|b| b.kind == BuildingKind::Hq);
-            if building::upgrade(&mut base.grid, &mut base.economy, slot, balance) {
+            if building::upgrade(&mut base.grid, &mut base.economy, slot, balance).is_ok() {
                 if is_hq {
                     base.on_hq_upgraded(balance);
                 }
@@ -140,14 +140,9 @@ pub fn apply_command(
             let Some(base) = world.base_mut(player_id) else {
                 return false;
             };
-            building::start_repair(&mut base.grid, &mut base.economy, slot, balance)
+            building::start_repair(&mut base.grid, &mut base.economy, slot, balance).is_ok()
         }
-        GameCommand::Sell { slot } => {
-            let Some(base) = world.base_mut(player_id) else {
-                return false;
-            };
-            building::sell(&mut base.grid, &mut base.economy, slot, balance)
-        }
+        GameCommand::Sell { slot } => world.sell_building(player_id, slot, balance).is_ok(),
         GameCommand::SetBarracksMode {
             slot,
             paused,
@@ -156,13 +151,16 @@ pub fn apply_command(
             let Some(base) = world.base_mut(player_id) else {
                 return false;
             };
-            building::set_barracks_mode(&mut base.grid, slot, paused, drone_kind, balance)
+            building::set_barracks_mode(&mut base.grid, slot, paused, drone_kind, balance).is_ok()
         }
         GameCommand::SetTurretMode { slot, mode } => {
+            let Some(parsed) = TurretMode::from_u8(mode) else {
+                return false;
+            };
             let Some(base) = world.base_mut(player_id) else {
                 return false;
             };
-            building::set_turret_mode(&mut base.grid, slot, mode, balance)
+            building::set_turret_mode(&mut base.grid, slot, parsed, balance).is_ok()
         }
     }
 }

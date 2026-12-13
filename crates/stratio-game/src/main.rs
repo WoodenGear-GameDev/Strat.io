@@ -1,7 +1,8 @@
 //! Игровая нода Stratio (`stratio-game`): HTTP `GET /health`, WebSocket `/ws` и тик `20` Гц.
 //! Опирается на docs/network_and_meta.md §1 и §5:
 //! - адрес задаётся `GAME_NODE_ADDR` (по умолчанию `127.0.0.1:8081`);
-//! - `DEV_BYPASS_AUTH=1` разрешает локальный dev-вход без `stratio-meta`.
+//! - `DEV_BYPASS_AUTH` временно включён по умолчанию (до реализации `stratio-meta` в Треке B);
+//!   явно выключается через `DEV_BYPASS_AUTH=0` или `false`.
 
 mod loop_20hz;
 mod outbound;
@@ -30,8 +31,12 @@ struct AppState {
 #[tokio::main]
 async fn main() {
     let addr = std::env::var("GAME_NODE_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string());
+    // Пока `stratio-meta` ещё не создан, dev-обход авторизации включён по умолчанию,
+    // чтобы деплой на VPS работал сразу без правки `/etc/stratio/stratio.env`.
+    // При появлении `stratio-meta` (Трек B) дефолт вернётся в `false`.
     let dev_bypass_auth = std::env::var("DEV_BYPASS_AUTH")
-        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+        .unwrap_or(true);
 
     let balance = BalanceConfig::embedded();
     let room_tx = loop_20hz::spawn_room_loop(balance);

@@ -8,7 +8,7 @@ use std::f32::consts::TAU;
 use crate::building::{BuildingKind, SlotId};
 use crate::combat;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::drone::{Drone, DroneKind, DroneRole, SquadTarget};
+use crate::drone::{Drone, DroneKind, SquadOrder, SquadTarget};
 use crate::movement::{self, VisionArea};
 use crate::world::{GameCommand, PlayerBase, WorldState};
 
@@ -138,7 +138,7 @@ pub fn pick_squad_action(
     let squad_drones: Vec<&Drone> = my_drones
         .iter()
         .copied()
-        .filter(|d| d.role == DroneRole::Squad)
+        .filter(|d| d.state.is_squad())
         .collect();
     let garrison_count = my_drones.len().saturating_sub(squad_drones.len());
 
@@ -242,7 +242,7 @@ fn evaluate_best_mission(
     } else {
         ((supply_cap as f32) * (0.65 - 0.30 * ch.aggression)).round().max(3.0) as usize
     };
-    let in_field = my_drones.iter().any(|d| d.role == DroneRole::Squad);
+    let in_field = my_drones.iter().any(|d| d.state.is_squad());
     let wave_ready = my_drones.len() >= min_wave || (in_field && my_drones.len() >= 2);
     let my_power = drones_power(my_drones);
     let has_ranged = my_drones.iter().any(|d| d.kind != DroneKind::Raider);
@@ -337,7 +337,7 @@ fn execute_mission(
     let tac = &balance.ai.tactics;
     match mem.mission {
         SquadMission::DefendHome | SquadMission::Rally => {
-            if !matches!(base.squad_target, SquadTarget::None) {
+            if !matches!(base.squad_order, SquadOrder::None) {
                 return Some(GameCommand::SquadRecallHome);
             }
             None
@@ -352,10 +352,13 @@ fn execute_mission(
                 && let Some(slot) = pick_target_module(target_base, arch, is_hive, base, world)
             {
                 let already = matches!(
-                    base.squad_target,
-                    SquadTarget::Entity {
-                        target_player_id,
-                        slot: cur_slot,
+                    base.squad_order,
+                    SquadOrder::Active {
+                        target: SquadTarget::Entity {
+                            target_player_id,
+                            slot: cur_slot,
+                            ..
+                        },
                         ..
                     } if target_player_id == target_id && cur_slot == slot
                 );
@@ -387,7 +390,10 @@ fn issue_point_order(
     force_resend: bool,
 ) -> Option<GameCommand> {
     if !force_resend
-        && let SquadTarget::Point { x: cx, y: cy } = base.squad_target
+        && let SquadOrder::Active {
+            target: SquadTarget::Point { x: cx, y: cy },
+            ..
+        } = base.squad_order
         && (cx - x).hypot(cy - y) < tac.order_antispam_dist
         && mem.last_order_age_sec < tac.order_antispam_sec
     {

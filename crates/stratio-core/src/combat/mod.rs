@@ -1,5 +1,5 @@
 //! Боевая система Stratio: `hitscan` (3 режима Турели + Стрелок), контактный бой с отдачей,
-//! выбор цели по приоритетам (`Shared Breach Target`), разрушения, каскад и смерть Ядра.
+//! выбор цели по приоритетам, разрушения, каскад и смерть Ядра.
 //! Опирается на docs/architecture.md §6–§8.
 
 mod destroy;
@@ -8,7 +8,7 @@ mod los;
 mod melee;
 mod targeting;
 
-pub use destroy::{GameOverEvent, RedFogSpot, resolve_destructions};
+pub use destroy::{GameOverEvent, RedFogSpot, resolve_destructions, retarget_attackers};
 pub use hitscan::{HitscanShotEvent, step_hitscan};
 pub use melee::{MeleeHitEvent, step_melee};
-pub use targeting::{building_world_pos, pick_aggro_target};
+pub use targeting::{TargetSlot, building_world_pos, pick_aggro_target};

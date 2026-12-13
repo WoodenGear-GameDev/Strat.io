@@ -1,9 +1,11 @@
-//! Движение базы на Движках, авто-подлёт при фокусе и перенос патрульных дронов.
+//! Движение базы на Движках (`BaseMove`) и перенос патрульных дронов.
 //! Опирается на docs/architecture.md §8: `speed = min(sum(thrust) / max(sum(mass), 1), 155)`.
 
 use crate::building::{BaseGrid, BuildingKind};
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneRole};
+use crate::drone::{Drone, DroneState};
+
+use super::rings;
 
 /// Считает максимальную скорость перемещения базы на её живых Движках (`px/с`).
 pub fn base_move_speed(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
@@ -24,47 +26,56 @@ pub fn base_move_speed(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
     (total_thrust / total_mass.max(1.0)).min(balance.world.max_base_speed)
 }
 
-/// Возвращает максимальную дальность стрельбы среди живых Турелей базы (для авто-подлёта при фокусе).
-pub fn max_turret_range(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
-    let mut best = 0.0_f32;
-    for b in grid.buildings().values() {
-        if b.kind == BuildingKind::Turret {
-            let stats = balance.combat.turret_level_stats(b.turret_mode, b.level);
-            best = best.max(stats.range);
+/// Зажимает точку назначения `BaseMove` в достижимую область кольца и арены,
+/// чтобы база не упиралась бесконечно в границу карты или внутреннего кольца.
+pub fn clamp_base_target(x: f32, y: f32, hq_level: u8, balance: &BalanceConfig) -> (f32, f32) {
+    let min_border = rings::min_ring_border(hq_level, balance);
+    let min_r = if min_border > 0.0 {
+        min_border + balance.world.ring_margin
+    } else {
+        0.0
+    };
+    let max_r = (balance.world.map_radius - rings::zone_radius(hq_level, balance)).max(min_r + 1.0);
+    let r = x.hypot(y);
+    if r < min_r {
+        if r > 1e-3 {
+            let scale = min_r / r;
+            (x * scale, y * scale)
+        } else {
+            (min_r, 0.0)
         }
+    } else if r > max_r {
+        let scale = max_r / r;
+        (x * scale, y * scale)
+    } else {
+        (x, y)
     }
-    best
 }
 
-/// Двигает базу `(x, y)` к цели `(tx, ty)` со скоростью `speed`, останавливаясь на дистанции `stop_dist`.
-/// Возвращает `((dx, dy), reached)` — фактический сдвиг базы и флаг достижения цели.
+/// Двигает базу `(x, y)` к точке `(tx, ty)` со скоростью `speed`; возвращает `true`, если цель достигнута.
 pub fn step_base_move(
     x: &mut f32,
     y: &mut f32,
     tx: f32,
     ty: f32,
-    stop_dist: f32,
     speed: f32,
     dt_sec: f32,
-) -> ((f32, f32), bool) {
+) -> bool {
     if speed <= 0.0 || dt_sec <= 0.0 {
-        return ((0.0, 0.0), false);
+        return false;
     }
 
     let dx = tx - *x;
     let dy = ty - *y;
     let dist = dx.hypot(dy);
-    let remaining = dist - stop_dist;
-    if remaining <= 2.0 {
-        return ((0.0, 0.0), true);
+    if dist <= 2.0 {
+        return true;
     }
 
-    let step = (speed * dt_sec).min(remaining);
-    let mv_x = (dx / dist) * step;
-    let mv_y = (dy / dist) * step;
-    *x += mv_x;
-    *y += mv_y;
-    ((mv_x, mv_y), step >= remaining - 1e-3)
+    let step = (speed * dt_sec).min(dist);
+    *x += (dx / dist) * step;
+    *y += (dy / dist) * step;
+    step >= dist - 1e-3
 }
 
 /// Переносит патрульных дронов вместе с движущейся базой в радиусе `zr + 120` (docs/architecture.md §8).
@@ -83,7 +94,7 @@ pub fn carry_patrol_drones(
     let carry_r = zone_r + 120.0;
     for d in drones {
         if d.owner_id == owner_id
-            && d.role == DroneRole::Garrison
+            && d.state == DroneState::Garrison
             && (d.x - old_base_x).hypot(d.y - old_base_y) <= carry_r
         {
             d.x += dx;

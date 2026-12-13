@@ -5,30 +5,70 @@
 use stratio_core::BalanceConfig;
 use stratio_core::building::{BuildingKind, SlotId};
 use stratio_core::combat;
-use stratio_core::drone::{self, DroneKind, DroneRole, SquadTarget};
-use stratio_core::grid;
+use stratio_core::drone::{self, DroneKind, SquadOrder, SquadTarget};
+use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_core::movement::{self, VisionArea};
-use stratio_core::world::{PlayerBase, WorldState};
+use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
     LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, RedFogMarker,
-    RepairSnapshot, RuinSnapshot, TopLeaderMarker, WorldSnapshot,
+    RepairSnapshot, RuinSnapshot, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
 };
 
+/// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
+pub struct GlobalMarkers {
+    pub top_leaders: Vec<TopLeaderMarker>,
+    pub intruder_pings: Vec<IntruderPing>,
+    pub red_fog: Vec<RedFogMarker>,
+}
+
+/// Декодирует сетевой слот `NetSlot` в внутренний `SlotId` ядра.
+pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
+    match slot {
+        NetSlot::Full { q, r } => Some(SlotId::Full(AxialCoord { q, r })),
+        NetSlot::Rhombus { q, r, sector } => {
+            Rhombus::from_index(sector).map(|rh| SlotId::Rhombus(AxialCoord { q, r }, rh))
+        }
+    }
+}
+
+/// Собирает глобальные маркеры (Топ-3, `intruder_ping`, красный туман) один раз за тик.
+pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> GlobalMarkers {
+    let top_leaders = collect_top_leaders(world, balance);
+    let intruder_pings = collect_intruder_pings(world, balance);
+    let red_fog = world
+        .red_fog()
+        .iter()
+        .map(|spot| RedFogMarker {
+            x: spot.x,
+            y: spot.y,
+        })
+        .collect();
+    GlobalMarkers {
+        top_leaders,
+        intruder_pings,
+        red_fog,
+    }
+}
+
 /// Деградирует `SquadTarget::Entity` в `SquadTarget::Point(last_x, last_y)`, если целевой враг
-/// ушёл из всех кругов обзора игрока (скрылся в тумане войны, `docs/client_and_controls.md` §4).
+/// исчез или ушёл из всех кругов обзора игрока (скрылся в тумане войны, `docs/client_and_controls.md` §4).
 pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceConfig) {
     let pad = balance.world.server_fog_pad;
     let hex_size = balance.world.hex_size;
-    let mut updates: Vec<(u32, SquadTarget)> = Vec::new();
+    let mut updates: Vec<(u32, SquadOrder)> = Vec::new();
 
     for (&player_id, base) in world.bases() {
-        let SquadTarget::Entity {
-            target_player_id,
-            slot,
-            last_x,
-            last_y,
-        } = base.squad_target
+        let SquadOrder::Active {
+            target:
+                SquadTarget::Entity {
+                    target_player_id,
+                    slot,
+                    last_x,
+                    last_y,
+                },
+            had_drones,
+        } = base.squad_order
         else {
             continue;
         };
@@ -36,13 +76,29 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
         let Some(target_base) = world.bases().get(&target_player_id) else {
             updates.push((
                 player_id,
-                SquadTarget::Point {
-                    x: last_x,
-                    y: last_y,
+                SquadOrder::Active {
+                    target: SquadTarget::Point {
+                        x: last_x,
+                        y: last_y,
+                    },
+                    had_drones,
                 },
             ));
             continue;
         };
+        if !target_base.grid.has_building(slot) {
+            updates.push((
+                player_id,
+                SquadOrder::Active {
+                    target: SquadTarget::Point {
+                        x: last_x,
+                        y: last_y,
+                    },
+                    had_drones,
+                },
+            ));
+            continue;
+        }
 
         let vision = movement::collect_player_vision(
             player_id,
@@ -53,30 +109,31 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
             balance,
         );
         let (tx, ty) = combat::building_world_pos(target_base, slot, hex_size);
-        if is_point_visible(tx, ty, pad, &vision) {
-            updates.push((
-                player_id,
-                SquadTarget::Entity {
-                    target_player_id,
-                    slot,
-                    last_x: tx,
-                    last_y: ty,
-                },
-            ));
+        let new_target = if is_circle_visible(tx, ty, pad, &vision) {
+            SquadTarget::Entity {
+                target_player_id,
+                slot,
+                last_x: tx,
+                last_y: ty,
+            }
         } else {
-            updates.push((
-                player_id,
-                SquadTarget::Point {
-                    x: last_x,
-                    y: last_y,
-                },
-            ));
-        }
+            SquadTarget::Point {
+                x: last_x,
+                y: last_y,
+            }
+        };
+        updates.push((
+            player_id,
+            SquadOrder::Active {
+                target: new_target,
+                had_drones,
+            },
+        ));
     }
 
-    for (player_id, new_target) in updates {
+    for (player_id, new_order) in updates {
         if let Some(base) = world.base_mut(player_id) {
-            base.squad_target = new_target;
+            base.squad_order = new_order;
         }
     }
 }
@@ -86,10 +143,10 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
 pub fn build_player_snapshot(
     player_id: u32,
     world: &WorldState,
+    global: &GlobalMarkers,
     balance: &BalanceConfig,
 ) -> Option<WorldSnapshot> {
     let my_base = world.bases().get(&player_id)?;
-    let hex_size = balance.world.hex_size;
     let pad = balance.world.server_fog_pad;
 
     let vision = movement::collect_player_vision(
@@ -101,37 +158,36 @@ pub fn build_player_snapshot(
         balance,
     );
 
-    // 1. Базы: своя всегда видна; чужая — только если её окружность Вельцля пересекает обзор.
+    // 1. Базы: своя всегда видна; чужая — только если её кэшированный круг Вельцля пересекает обзор.
     let mut visible_bases = Vec::new();
     for (&other_id, base) in world.bases() {
-        let welzl = grid::open_hexes_enclosing_circle(base.grid.open_hexes(), hex_size);
+        let welzl = base.grid.welzl();
         let visible = other_id == player_id
             || is_circle_visible(base.x + welzl.x, base.y + welzl.y, welzl.radius + pad, &vision);
         if visible {
-            visible_bases.push(build_base_snapshot(
-                base,
-                welzl.x,
-                welzl.y,
-                welzl.radius,
-                balance,
-            ));
+            visible_bases.push(build_base_snapshot(base, balance));
         }
     }
 
     // 2. Дроны: свои всегда видны; чужие — только внутри кругов обзора.
     let mut visible_drones = Vec::new();
     for d in world.drones() {
-        let visible = d.owner_id == player_id || is_point_visible(d.x, d.y, pad, &vision);
+        let visible = d.owner_id == player_id || is_circle_visible(d.x, d.y, pad, &vision);
         if !visible {
             continue;
         }
         let color_id = world.bases().get(&d.owner_id).map_or(0, |b| b.color_id);
+        let role = if d.state.is_squad() {
+            NetDroneRole::Squad
+        } else {
+            NetDroneRole::Garrison
+        };
         visible_drones.push(DroneSnapshot {
             id: d.id,
             owner_id: d.owner_id,
             color_id,
             kind: encode_drone_kind(d.kind),
-            role: encode_drone_role(d.role),
+            role,
             x: d.x,
             y: d.y,
             hp: d.hp,
@@ -144,8 +200,8 @@ pub fn build_player_snapshot(
         .last_hitscan_shots()
         .iter()
         .filter(|s| {
-            is_point_visible(s.from_x, s.from_y, pad, &vision)
-                || is_point_visible(s.to_x, s.to_y, pad, &vision)
+            is_circle_visible(s.from_x, s.from_y, pad, &vision)
+                || is_circle_visible(s.to_x, s.to_y, pad, &vision)
         })
         .map(|s| HitscanShot {
             from_x: s.from_x,
@@ -160,22 +216,10 @@ pub fn build_player_snapshot(
     let melee_hits: Vec<MeleeHit> = world
         .last_melee_hits()
         .iter()
-        .filter(|m| is_point_visible(m.x, m.y, pad, &vision))
+        .filter(|m| is_circle_visible(m.x, m.y, pad, &vision))
         .map(|m| MeleeHit {
             drone_id: m.drone_id,
             dir_u8: m.dir_u8,
-        })
-        .collect();
-
-    // 4. Глобальные исключения поверх тумана: Топ-3, `intruder_ping` и красный туман.
-    let top_leaders = collect_top_leaders(world, balance);
-    let intruder_pings = collect_intruder_pings(world, balance);
-    let red_fog: Vec<RedFogMarker> = world
-        .red_fog()
-        .iter()
-        .map(|spot| RedFogMarker {
-            x: spot.x,
-            y: spot.y,
         })
         .collect();
 
@@ -193,13 +237,6 @@ pub fn build_player_snapshot(
             telegraph_remaining_sec: a.telegraph_remaining_sec,
         })
         .collect();
-
-    let squad_target = match my_base.squad_target {
-        SquadTarget::None => None,
-        SquadTarget::Point { x, y } => Some((x, y)),
-        SquadTarget::Entity { last_x, last_y, .. } => Some((last_x, last_y)),
-    };
-
     Some(WorldSnapshot {
         tick: world.tick(),
         last_ack_seq: my_base.last_ack_seq,
@@ -207,16 +244,16 @@ pub fn build_player_snapshot(
         essence: my_base.economy.essence,
         score: my_base.score.round() as u32,
         auto_reinforce: my_base.auto_reinforce,
-        squad_target,
+        squad_target: my_base.squad_order.snapshot_xy(),
         under_attack: my_base.last_attacked_sec < 1.0,
         bases: visible_bases,
         drones: visible_drones,
         attractors,
         hitscan_shots,
         melee_hits,
-        top_leaders,
-        intruder_pings,
-        red_fog,
+        top_leaders: global.top_leaders.clone(),
+        intruder_pings: global.intruder_pings.clone(),
+        red_fog: global.red_fog.clone(),
     })
 }
 
@@ -262,7 +299,7 @@ fn collect_intruder_pings(world: &WorldState, balance: &BalanceConfig) -> Vec<In
         let Some(owner) = world.bases().get(&d.owner_id) else {
             continue;
         };
-        if owner.hq_upgrade_shield {
+        if owner.shield.is_ring_pressure_immune() {
             continue;
         }
         let ring = drone::ring_of_point(d.x, d.y, balance);
@@ -277,32 +314,32 @@ fn collect_intruder_pings(world: &WorldState, balance: &BalanceConfig) -> Vec<In
     pings
 }
 
-fn build_base_snapshot(
-    base: &PlayerBase,
-    welzl_x: f32,
-    welzl_y: f32,
-    welzl_radius: f32,
-    balance: &BalanceConfig,
-) -> BaseSnapshot {
+fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapshot {
+    let welzl = base.grid.welzl();
     let buildings = base
         .grid
         .buildings()
         .iter()
-        .map(|(&slot, b)| BuildingSnapshot {
-            slot: encode_slot(slot),
-            kind: encode_kind(b.kind),
-            level: b.level,
-            hp: b.hp,
-            max_hp: b.max_hp,
-            energy_invested: b.energy_invested,
-            essence_invested: b.essence_invested,
-            repair: b.repair.map(|r| RepairSnapshot {
-                remaining_hp: r.remaining_hp,
-                hp_per_sec: r.hp_per_sec,
-            }),
-            barracks_paused: b.barracks_paused,
-            barracks_drone: encode_drone_kind(b.barracks_drone),
-            turret_mode: b.turret_mode,
+        .map(|(&slot, b)| {
+            let (barracks_paused, barracks_drone) =
+                b.barracks_info().unwrap_or((false, DroneKind::Raider));
+            let turret_mode = b.turret_mode().map_or(0, |m| m.to_u8());
+            BuildingSnapshot {
+                slot: encode_slot(slot),
+                kind: encode_kind(b.kind),
+                level: b.level,
+                hp: b.hp,
+                max_hp: b.max_hp,
+                energy_invested: b.energy_invested,
+                essence_invested: b.essence_invested,
+                repair: b.repair.map(|r| RepairSnapshot {
+                    remaining_hp: r.remaining_hp,
+                    hp_per_sec: r.hp_per_sec,
+                }),
+                barracks_paused,
+                barracks_drone: encode_drone_kind(barracks_drone),
+                turret_mode,
+            }
         })
         .collect();
     let ruins = base
@@ -315,9 +352,23 @@ fn build_base_snapshot(
         })
         .collect();
 
-    let (teleport_target, teleport_remaining_sec) = match base.teleport {
-        Some(tp) => (Some((tp.target_x, tp.target_y)), tp.remaining_sec),
-        None => (None, 0.0),
+    let shield = base.shield.snapshot_info().map(|(remaining_sec, is_upgrade)| {
+        ShieldSnapshot {
+            remaining_sec,
+            is_upgrade,
+        }
+    });
+    let teleport = match base.motion {
+        BaseMotion::Teleporting {
+            target_x,
+            target_y,
+            remaining_sec,
+        } => Some(TeleportSnapshot {
+            target_x,
+            target_y,
+            remaining_sec,
+        }),
+        BaseMotion::Idle | BaseMotion::MoveTo { .. } => None,
     };
 
     BaseSnapshot {
@@ -326,22 +377,15 @@ fn build_base_snapshot(
         color_id: base.color_id,
         x: base.x,
         y: base.y,
-        welzl_x,
-        welzl_y,
-        welzl_radius,
+        welzl_x: welzl.x,
+        welzl_y: welzl.y,
+        welzl_radius: welzl.radius,
         zone_radius: movement::zone_radius(base.grid.hq_level(), balance),
-        has_shield: base.has_shield(),
-        teleport_target,
-        teleport_remaining_sec,
+        shield,
+        teleport,
         buildings,
         ruins,
     }
-}
-
-fn is_point_visible(x: f32, y: f32, pad: f32, vision: &[VisionArea]) -> bool {
-    vision
-        .iter()
-        .any(|v| (x - v.x).hypot(y - v.y) <= v.radius + pad)
 }
 
 fn is_circle_visible(x: f32, y: f32, r: f32, vision: &[VisionArea]) -> bool {
@@ -362,27 +406,9 @@ fn encode_slot(slot: SlotId) -> NetSlot {
 }
 
 fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
-    match kind {
-        BuildingKind::Hq => NetBuildingKind::Hq,
-        BuildingKind::Generator => NetBuildingKind::Generator,
-        BuildingKind::Turret => NetBuildingKind::Turret,
-        BuildingKind::Barracks => NetBuildingKind::Barracks,
-        BuildingKind::Node => NetBuildingKind::Node,
-        BuildingKind::Engine => NetBuildingKind::Engine,
-    }
+    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
 }
 
 fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    match kind {
-        DroneKind::Raider => NetDroneKind::Raider,
-        DroneKind::Shooter => NetDroneKind::Shooter,
-        DroneKind::Titan => NetDroneKind::Titan,
-    }
-}
-
-fn encode_drone_role(role: DroneRole) -> NetDroneRole {
-    match role {
-        DroneRole::Garrison => NetDroneRole::Garrison,
-        DroneRole::Squad => NetDroneRole::Squad,
-    }
+    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
 }

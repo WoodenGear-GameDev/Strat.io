@@ -9,7 +9,7 @@ mod tactics;
 use std::collections::HashMap;
 
 use crate::config::BalanceConfig;
-use crate::drone::SquadTarget;
+use crate::drone::SquadOrder;
 use crate::economy;
 use crate::movement;
 use crate::world::{GameCommand, PlayerBase, WorldState};
@@ -140,7 +140,7 @@ pub fn step(
 
         // Экстренное прерывание паузы: база под огнём, а отряд в поле не в `DefendHome`.
         let urgent_defend = base.last_attacked_sec < 1.0
-            && !matches!(base.squad_target, SquadTarget::None)
+            && !matches!(base.squad_order, SquadOrder::None)
             && mem.mission != SquadMission::DefendHome;
         if urgent_defend {
             mem.focus = FocusArea::Squad;

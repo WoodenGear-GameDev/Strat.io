@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -38,6 +38,50 @@ pub enum NetDroneKind {
 pub enum NetDroneRole {
     Garrison,
     Squad,
+}
+
+impl NetBuildingKind {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Hq => 0,
+            Self::Generator => 1,
+            Self::Turret => 2,
+            Self::Barracks => 3,
+            Self::Node => 4,
+            Self::Engine => 5,
+        }
+    }
+
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hq),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Turret),
+            3 => Some(Self::Barracks),
+            4 => Some(Self::Node),
+            5 => Some(Self::Engine),
+            _ => None,
+        }
+    }
+}
+
+impl NetDroneKind {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Raider => 0,
+            Self::Shooter => 1,
+            Self::Titan => 2,
+        }
+    }
+
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Raider),
+            1 => Some(Self::Shooter),
+            2 => Some(Self::Titan),
+            _ => None,
+        }
+    }
 }
 
 /// Короткий код отказа сервера в ответ на вход или действие игрока.
@@ -101,8 +145,8 @@ pub enum ClientMsg {
     SquadRecallHome,
     /// Движение базы на Движках в точку `(x, y)`.
     BaseMove { x: f32, y: f32 },
-    /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)`.
-    BaseTeleport { x: f32, y: f32 },
+    /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.
+    BaseTeleport { seq: u32, x: f32, y: f32 },
     /// Ручной фокус огня турелей и гарнизона на вражеском модуле.
     SetFocus {
         target_player_id: u32,
@@ -132,8 +176,12 @@ pub enum ServerMsg {
         buildings_destroyed: u32,
         reason: String,
     },
-    /// Ответ на `Ping` с эхом клиентской метки времени и номером серверного тика.
-    Pong { client_ts_ms: u32, server_tick: u32 },
+    /// Ответ на `Ping` с эхом клиентской метки времени, номером тика и фактическим TPS сервера.
+    Pong {
+        client_ts_ms: u32,
+        server_tick: u32,
+        server_tps: f32,
+    },
     /// Отказ на конкретное действие `seq` или вход (`seq = 0`).
     ActionError { seq: u32, code: ErrorCode },
 }
@@ -225,6 +273,21 @@ pub struct WorldSnapshot {
     pub red_fog: Vec<RedFogMarker>,
 }
 
+/// Активный щит базы в сетевом снимке (спавн-щит `40` с или щит апа Ядра `15` с).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ShieldSnapshot {
+    pub remaining_sec: f32,
+    pub is_upgrade: bool,
+}
+
+/// Активная зарядка Гиперпрыжка базы (`1.05` с) в сетевом снимке.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TeleportSnapshot {
+    pub target_x: f32,
+    pub target_y: f32,
+    pub remaining_sec: f32,
+}
+
 /// Состояние одной базы на арене внутри `WorldSnapshot`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BaseSnapshot {
@@ -237,9 +300,8 @@ pub struct BaseSnapshot {
     pub welzl_y: f32,
     pub welzl_radius: f32,
     pub zone_radius: f32,
-    pub has_shield: bool,
-    pub teleport_target: Option<(f32, f32)>,
-    pub teleport_remaining_sec: f32,
+    pub shield: Option<ShieldSnapshot>,
+    pub teleport: Option<TeleportSnapshot>,
     pub buildings: Vec<BuildingSnapshot>,
     pub ruins: Vec<RuinSnapshot>,
 }
