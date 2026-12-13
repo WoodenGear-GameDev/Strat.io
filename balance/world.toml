@@ -16,3 +16,9 @@ base_vision_extra = 360.0
 
 # Скорость ручного пана камеры с клавиатуры (WASD / Стрелки) в экранных пикселях/сек (balance.json: camera_wasd_speed).
 camera_wasd_speed = 650.0
+
+# Системные параметры комнаты и спирали подсолнуха для спавна в Кольце 1 (docs/architecture.md §3, §7).
+max_players = 40
+spawn_points_count = 96
+spawn_min_radius = 450.0
+spawn_max_radius = 1800.0

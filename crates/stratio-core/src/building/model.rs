@@ -181,4 +181,25 @@ impl BaseGrid {
             }
         }
     }
+
+    /// Полностью заменяет здания и руины базы данными из авторитетного серверного снапшота
+    /// и пересчитывает открытые гексы `open_hexes`.
+    pub fn apply_snapshot(
+        &mut self,
+        buildings: Vec<(SlotId, Building)>,
+        ruins: Vec<(SlotId, f32)>,
+        balance: &BalanceConfig,
+    ) {
+        self.buildings.clear();
+        for (slot, building) in buildings {
+            self.buildings.insert(slot, building);
+        }
+
+        self.ruins.clear();
+        for (slot, remaining_sec) in ruins {
+            self.ruins.insert(slot, remaining_sec);
+        }
+
+        self.rebuild_open_hexes(balance);
+    }
 }

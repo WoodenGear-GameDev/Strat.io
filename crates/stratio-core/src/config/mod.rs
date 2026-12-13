@@ -35,6 +35,14 @@ pub struct WorldConfig {
     pub base_vision_extra: f32,
     /// Скорость пана камеры с клавиатуры (`WASD` / Стрелки) в пикселях/сек (`balance.json: camera_wasd_speed`).
     pub camera_wasd_speed: f32,
+    /// Жёсткий лимит игроков в одной комнате.
+    pub max_players: usize,
+    /// Количество предвычисленных якорных точек спирали подсолнуха в Кольце 1 (`64–128`).
+    pub spawn_points_count: usize,
+    /// Минимальный радиус спавна баз от центра арены `(0, 0)`.
+    pub spawn_min_radius: f32,
+    /// Максимальный радиус спавна баз внутри Кольца 1.
+    pub spawn_max_radius: f32,
 }
 
 /// Все параметры зданий из `balance/buildings.toml`.

@@ -5,6 +5,7 @@
  */
 import { Application } from "pixi.js";
 import { mountStage } from "./renderer/stage";
+import { connectDevSocket } from "./transport/ws";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
@@ -33,5 +34,7 @@ async function bootstrap(): Promise<void> {
   // `ClientApp` живёт всё время работы вкладки: он 1 раз парсит `balance/world.toml`
   // и хранит состояние камеры `База` в памяти WASM.
   const engine = new ClientApp(app.screen.width, app.screen.height);
-  mountStage(app, engine);
+  const stage = mountStage(app, engine);
+  const flushOutgoing = connectDevSocket(engine, stage);
+  stage.setOnOutgoing(flushOutgoing);
 }

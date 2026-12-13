@@ -14,6 +14,10 @@ pub struct Camera {
     pub y: f32,
     /// Текущий масштаб (`1.0` = 1 мировой пиксель равен 1 CSS-пикселю).
     pub zoom: f32,
+    /// Мировая координата X центра своей базы (вокруг неё работает `allowVisionClamp` и `Space`).
+    base_x: f32,
+    /// Мировая координата Y центра своей базы.
+    base_y: f32,
     /// Ширина окна канваса в CSS-пикселях.
     view_w: f32,
     /// Высота окна канваса в CSS-пикселях.
@@ -27,8 +31,20 @@ impl Camera {
             x: 0.0,
             y: 0.0,
             zoom: 1.0,
+            base_x: 0.0,
+            base_y: 0.0,
             view_w,
             view_h,
+        }
+    }
+
+    /// Обновляет мировую позицию своей базы; при `recenter == true` сразу переносит туда камеру.
+    pub fn set_base_origin(&mut self, base_x: f32, base_y: f32, recenter: bool) {
+        self.base_x = base_x;
+        self.base_y = base_y;
+        if recenter {
+            self.x = base_x;
+            self.y = base_y;
         }
     }
 
@@ -67,10 +83,10 @@ impl Camera {
         self.clamp_to_vision(vision_radius);
     }
 
-    /// Возвращает камеру ровно на Ядро `(0, 0)` (клавиша `Space` / кнопка `База`).
+    /// Возвращает камеру ровно на Ядро своей базы (клавиша `Space` / кнопка `База`).
     pub fn reset_to_base(&mut self) {
-        self.x = 0.0;
-        self.y = 0.0;
+        self.x = self.base_x;
+        self.y = self.base_y;
     }
 
     /// Переводит экранные пиксели `(screen_x, screen_y)` (от левого верхнего угла канваса)
@@ -90,15 +106,16 @@ impl Camera {
         (offset_x, offset_y)
     }
 
-    /// Ограничивает позицию камеры кругом обзора `vision_radius` вокруг Ядра (`allowVisionClamp`).
+    /// Ограничивает позицию камеры кругом обзора `vision_radius` вокруг Ядра своей базы (`allowVisionClamp`).
     /// Если камера вышла за круг, мягко проецирует её обратно на окружность радиуса `vision_radius`.
     fn clamp_to_vision(&mut self, vision_radius: f32) {
-        // `hypot` вычисляет длину вектора √(x² + y²) — расстояние от Ядра `(0, 0)` до камеры.
-        let dist = self.x.hypot(self.y);
+        let dx = self.x - self.base_x;
+        let dy = self.y - self.base_y;
+        let dist = dx.hypot(dy);
         if dist > vision_radius {
             let scale = vision_radius / dist;
-            self.x *= scale;
-            self.y *= scale;
+            self.x = self.base_x + dx * scale;
+            self.y = self.base_y + dy * scale;
         }
     }
 }

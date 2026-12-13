@@ -20,46 +20,53 @@ const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
 const PREVIEW_VALID_COLOR = 0x22c55e;
 const PREVIEW_INVALID_COLOR = 0xef4444;
 
+/** Внешний интерфейс сцены для сетевого транспорта (`ws.ts`). */
+export interface StageHandle {
+  applyCamera(): void;
+  redrawBase(): void;
+  setOnOutgoing(callback: () => void): void;
+}
+
 /**
  * Строит мировой контейнер `world`, рисует кольца, открытую сетку, модули базы и подсветку слота,
  * затем связывает события браузера с `ClientApp` в Rust.
  */
-export function mountStage(app: Application, engine: ClientApp): void {
+export function mountStage(app: Application, engine: ClientApp): StageHandle {
   const world = new Container();
   const unitVertices = engine.unit_hex_vertices();
   const unitRhombuses = [0, 1, 2].map((sector) => engine.unit_rhombus_vertices(sector));
+  let onOutgoing: () => void = () => {};
 
   // Читаем статические параметры арены 1 раз при старте и сразу освобождаем временный WASM-объект.
   const arena = engine.arena_config();
+  const hexSize = arena.hex_size;
+  const openGrid = new Graphics();
+  const welzlRing = new Graphics();
+  const buildingsLayer = new Graphics();
   try {
     const rings = new Graphics();
     drawRings(rings, arena);
     world.addChild(rings);
 
     // Динамические слои базы: открытая сетка, окружность Вельцля и живые модули.
-    const openGrid = new Graphics();
     world.addChild(openGrid);
-
-    const welzlRing = new Graphics();
     world.addChild(welzlRing);
-
-    const buildingsLayer = new Graphics();
     world.addChild(buildingsLayer);
 
-    redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, arena.hex_size, engine);
+    redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
 
     // Контейнер подсветки: внутри белый целый гекс и 3 белых ромба, цвет задаётся через `tint`.
     const hoverContainer = new Container();
     hoverContainer.visible = false;
 
     const hoverFull = new Graphics();
-    drawScaledPoly(hoverFull, unitVertices, arena.hex_size, 0xffffff, 0xffffff, 0.25);
+    drawScaledPoly(hoverFull, unitVertices, hexSize, 0xffffff, 0xffffff, 0.25);
     hoverContainer.addChild(hoverFull);
 
     const hoverRhombuses: Graphics[] = [];
     for (const rhombusVerts of unitRhombuses) {
       const rhombus = new Graphics();
-      drawScaledPoly(rhombus, rhombusVerts, arena.hex_size, 0xffffff, 0xffffff, 0.35);
+      drawScaledPoly(rhombus, rhombusVerts, hexSize, 0xffffff, 0xffffff, 0.35);
       rhombus.visible = false;
       hoverContainer.addChild(rhombus);
       hoverRhombuses.push(rhombus);
@@ -80,12 +87,22 @@ export function mountStage(app: Application, engine: ClientApp): void {
       hoverRhombuses,
       unitVertices,
       unitRhombuses,
-      arena.hex_size,
+      hexSize,
       engine,
+      () => onOutgoing(),
     );
   } finally {
     arena.free();
   }
+
+  return {
+    applyCamera: () => applyCamera(world, engine),
+    redrawBase: () =>
+      redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine),
+    setOnOutgoing: (callback: () => void) => {
+      onOutgoing = callback;
+    },
+  };
 }
 
 /** Подключает ресайз, зум колесом, единый `PointerEvent` (пан, пинч, клик-действия), hover и клавиши. */
@@ -102,6 +119,7 @@ function bindStageEvents(
   unitRhombuses: Float32Array[],
   hexSize: number,
   engine: ClientApp,
+  notifyOutgoing: () => void,
 ): void {
   // Переводит координаты события браузера в CSS-пиксели относительно левого верхнего угла канваса.
   const toCanvasPoint = (event: MouseEvent): [number, number] => {
@@ -140,6 +158,7 @@ function bindStageEvents(
     app.canvas.setPointerCapture(event.pointerId);
     if (engine.pointer_down(event.pointerId, sx, sy, event.pointerType, event.button)) {
       redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
+      notifyOutgoing();
     }
   });
 
@@ -151,6 +170,7 @@ function bindStageEvents(
     }
     if ((flags & 2) !== 0) {
       redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
+      notifyOutgoing();
     }
   });
 

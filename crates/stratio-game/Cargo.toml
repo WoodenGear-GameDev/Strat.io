@@ -1,0 +1,10 @@
+[package]
+name = "stratio-game"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+stratio-core = { path = "../stratio-core" }
+stratio-protocol = { path = "../stratio-protocol" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }

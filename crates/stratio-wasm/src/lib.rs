@@ -4,6 +4,7 @@
 
 mod camera;
 mod input;
+mod net;
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
@@ -13,6 +14,7 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
 use input::{BrushState, HotkeyState, PointerTracker};
+use net::NetClient;
 
 /// Верхний предел шага времени `dt` одного кадра (`100` мс по docs/client_and_controls.md §1),
 /// чтобы после возврата из фоновой вкладки камера не «улетала» за один гигантский шаг.
@@ -47,12 +49,15 @@ enum ActiveTool {
 pub struct ClientApp {
     balance: BalanceConfig,
     base: BaseGrid,
+    /// Мировая позиция центра Ядра своей базы (`(0, 0)` в локальной песочнице, Кольцо 1 в онлайне).
+    base_origin: (f32, f32),
     economy: EconomyState,
     active_tool: ActiveTool,
     camera: Camera,
     pointer: PointerTracker,
     brush: BrushState,
     hotkeys: HotkeyState,
+    net: NetClient,
     /// Последние экранные координаты курсора внутри канваса (`None`, если курсор ушёл за пределы).
     last_cursor: Option<(f32, f32)>,
 }
@@ -133,61 +138,125 @@ impl ClientApp {
         Self {
             balance,
             base,
+            base_origin: (0.0, 0.0),
             economy,
             active_tool: ActiveTool::Build(BuildingKind::Generator),
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
             brush: BrushState::new(),
             hotkeys: HotkeyState::new(),
+            net: NetClient::new(),
             last_cursor: None,
         }
+    }
+
+    /// Включает онлайн-режим и формирует стартовый пакет `ClientMsg::Join` в очереди `outbox`.
+    pub fn enable_online(&mut self, nickname: &str) {
+        self.net.start_online(nickname);
+    }
+
+    /// Забирает следующий бинарный пакет для отправки в WebSocket (`undefined` в TS, если очередь пуста).
+    pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
+        self.net.take_outgoing()
+    }
+
+    /// Кодирует пакет `ClientMsg::Ping` с клиентской меткой времени `now_ms`.
+    pub fn build_ping_packet(&self, now_ms: u32) -> Vec<u8> {
+        NetClient::build_ping(now_ms)
+    }
+
+    /// Принимает входящий бинарный пакет `ServerMsg` от игровой ноды `stratio-game`.
+    /// Возвращает `true`, если нужно перерисовать базу и обновить камеру.
+    pub fn on_server_packet(&mut self, bytes: &[u8], now_ms: u32) -> bool {
+        self.net.on_server_packet(
+            bytes,
+            now_ms,
+            &mut self.base,
+            &mut self.economy,
+            &mut self.base_origin,
+            &mut self.camera,
+            &self.balance,
+        )
+    }
+
+    /// Возвращает последний измеренный пинг (RTT в мс) или `-1`, если замера ещё не было.
+    pub fn rtt_ms(&self) -> i32 {
+        self.net.rtt_ms()
+    }
+
+    /// Забирает последнюю ошибку от сервера (`ActionError`), если она пришла.
+    pub fn take_last_error(&mut self) -> Option<String> {
+        self.net.take_last_error()
+    }
+
+    /// Сбрасывает сетевое состояние клиента при обрыве WebSocket (`ws.close`).
+    pub fn on_disconnect(&mut self) {
+        self.net.on_disconnect();
     }
 
     /// Возвращает базовую геометрию арены, радиус обзора Ядра Lv1 и окружность Вельцля по `open_hexes`.
     pub fn arena_config(&self) -> ArenaConfig {
         let world = &self.balance.world;
         let welzl = grid::open_hexes_enclosing_circle(self.base.open_hexes(), world.hex_size);
+        let (bx, by) = self.base_origin;
         ArenaConfig {
             hex_size: world.hex_size,
             ring1_radius: world.ring1_radius,
             ring2_radius: world.ring2_radius,
             map_radius: world.map_radius,
             vision_radius: self.vision_radius(),
-            welzl_x: welzl.x,
-            welzl_y: welzl.y,
+            welzl_x: bx + welzl.x,
+            welzl_y: by + welzl.y,
             welzl_radius: welzl.radius,
         }
     }
 
-    /// Возвращает мировые центры всех открытых гексов базы (`open_hexes`)
+    /// Возвращает мировые центры всех открытых гексов своей базы (`open_hexes`)
     /// в плоском массиве `[x0, y0, x1, y1, ...]` для отрисовки строительной сетки.
     pub fn open_hex_centers(&self) -> Vec<f32> {
         let hex_size = self.balance.world.hex_size;
+        let (bx, by) = self.base_origin;
         let open_hexes = self.base.open_hexes();
         let mut centers = Vec::with_capacity(open_hexes.len() * 2);
 
         for &coord in open_hexes {
             let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
-            centers.push(cx);
-            centers.push(cy);
+            centers.push(bx + cx);
+            centers.push(by + cy);
         }
 
         centers
     }
 
-    /// Возвращает список всех живых модулей базы для отрисовки в PixiJS.
+    /// Возвращает список всех видимых модулей на арене (своей базы и чужих баз) для отрисовки в PixiJS.
     pub fn buildings(&self) -> Vec<BuildingView> {
         let hex_size = self.balance.world.hex_size;
+        let (bx, by) = self.base_origin;
         let mut list = Vec::with_capacity(self.base.buildings().len());
 
         for (&slot, building) in self.base.buildings() {
-            let (center_x, center_y) = grid::axial_to_pixel(slot.coord(), hex_size);
+            let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
             list.push(BuildingView {
                 kind: building_kind_code(building.kind),
-                center_x,
-                center_y,
+                center_x: bx + cx,
+                center_y: by + cy,
                 rhombus: slot_rhombus_code(slot),
             });
+        }
+
+        for other in self.net.other_bases() {
+            for b in &other.buildings {
+                let Some(slot) = net::decode_slot(b.slot) else {
+                    continue;
+                };
+                let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+                list.push(BuildingView {
+                    kind: building_kind_code(net::decode_kind(b.kind)),
+                    center_x: other.x + cx,
+                    center_y: other.y + cy,
+                    rhombus: slot_rhombus_code(slot),
+                });
+            }
         }
 
         list
@@ -380,13 +449,15 @@ impl ClientApp {
     }
 
     /// Покадровый шаг клиента (вызывается из `app.ticker` на 60–144 FPS).
-    /// Ограничивает `dt_sec <= 0.1` с и двигает камеру по зажатым клавишам `WASD` / Стрелкам.
+    /// Ограничивает `dt_sec <= 0.1` с, тикает локальную симуляцию (в оффлайне) и двигает камеру по `WASD`.
     /// Возвращает `true`, если камера сдвинулась в этом кадре.
     pub fn tick_frame(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
-        self.economy.step_income(&self.base, &self.balance, dt);
-        building::step_repairs(&mut self.base, dt);
-        building::step_ruins(&mut self.base, dt);
+        if !self.net.is_online() {
+            self.economy.step_income(&self.base, &self.balance, dt);
+            building::step_repairs(&mut self.base, dt);
+            building::step_ruins(&mut self.base, dt);
+        }
 
         let Some((dir_x, dir_y)) = self.hotkeys.move_direction() else {
             return false;
@@ -415,20 +486,21 @@ impl ClientApp {
         let slot = self.slot_at_world(world_x, world_y, true);
         let coord = slot.coord();
         let hex_size = self.balance.world.hex_size;
-        let (center_x, center_y) = grid::axial_to_pixel(coord, hex_size);
+        let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
+        let (bx, by) = self.base_origin;
 
         Some(HexSnap {
             q: coord.q,
             r: coord.r,
             rhombus: slot_rhombus_code(slot),
             can_place: self.can_apply_tool(slot),
-            center_x,
-            center_y,
+            center_x: bx + cx,
+            center_y: by + cy,
         })
     }
 
     /// Применяет текущий инструмент к мировой точке `(world_x, world_y)` с учётом `processed_in_stroke`.
-    /// Флаг `smart_rhombus` включает автовыбор ближайшего свободного валидного ромба (для первого клика).
+    /// В онлайн-режиме делает локальный предикт и сразу ставит сетевой пакет в очередь `outbox`.
     fn apply_tool_at_world(&mut self, world_x: f32, world_y: f32, smart_rhombus: bool) -> bool {
         if self.active_tool == ActiveTool::None {
             return false;
@@ -443,28 +515,48 @@ impl ClientApp {
         match self.active_tool {
             ActiveTool::None => false,
             ActiveTool::Build(kind) => {
-                building::build(&mut self.base, &mut self.economy, slot, kind, &self.balance)
+                let ok =
+                    building::build(&mut self.base, &mut self.economy, slot, kind, &self.balance);
+                if ok {
+                    self.net.queue_build(slot, kind);
+                }
+                ok
             }
             ActiveTool::Upgrade => {
-                building::upgrade(&mut self.base, &mut self.economy, slot, &self.balance)
+                let ok = building::upgrade(&mut self.base, &mut self.economy, slot, &self.balance);
+                if ok {
+                    self.net.queue_upgrade(slot);
+                }
+                ok
             }
             ActiveTool::Repair => {
-                building::start_repair(&mut self.base, &mut self.economy, slot, &self.balance)
+                let ok =
+                    building::start_repair(&mut self.base, &mut self.economy, slot, &self.balance);
+                if ok {
+                    self.net.queue_repair(slot);
+                }
+                ok
             }
             ActiveTool::Sell => {
-                building::sell(&mut self.base, &mut self.economy, slot, &self.balance)
+                let ok = building::sell(&mut self.base, &mut self.economy, slot, &self.balance);
+                if ok {
+                    self.net.queue_sell(slot);
+                }
+                ok
             }
         }
     }
 
-    /// Проверяет, лежит ли мировая точка `(world_x, world_y)` внутри зоны базы + внешний буфер `+1.5` гекса.
+    /// Проверяет, лежит ли мировая точка `(world_x, world_y)` внутри зоны своей базы + внешний буфер `+1.5` гекса.
     fn is_inside_base_buffer(&self, world_x: f32, world_y: f32) -> bool {
         let hex_size = self.balance.world.hex_size;
         let max_dist = hex_size * BASE_BUFFER_HEX_MULT;
+        let local_x = world_x - self.base_origin.0;
+        let local_y = world_y - self.base_origin.1;
 
         for &coord in self.base.open_hexes() {
             let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
-            if (world_x - cx).hypot(world_y - cy) <= max_dist {
+            if (local_x - cx).hypot(local_y - cy) <= max_dist {
                 return true;
             }
         }
@@ -498,15 +590,17 @@ impl ClientApp {
         }
     }
 
-    /// Переводит мировую точку в целевой слот (`Full` или `Rhombus`) для текущего `active_tool`.
+    /// Переводит мировую точку в целевой слот (`Full` или `Rhombus`) своей базы для `active_tool`.
     /// Если `smart_rhombus == true`, для Генератора подбирает ближайший свободный валидный ромб в гексе.
     fn slot_at_world(&self, world_x: f32, world_y: f32, smart_rhombus: bool) -> SlotId {
         let hex_size = self.balance.world.hex_size;
-        let coord = grid::pixel_to_axial(world_x, world_y, hex_size);
+        let local_x = world_x - self.base_origin.0;
+        let local_y = world_y - self.base_origin.1;
+        let coord = grid::pixel_to_axial(local_x, local_y, hex_size);
 
         match self.active_tool {
             ActiveTool::Build(kind) if kind.is_rhombus() => {
-                let nearest = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+                let nearest = grid::nearest_rhombus(local_x, local_y, coord, hex_size);
                 let primary = SlotId::Rhombus(coord, nearest);
                 if !smart_rhombus || building::can_place(&self.base, primary, kind) {
                     return primary;
@@ -521,7 +615,7 @@ impl ClientApp {
                 if self.base.has_building(full_slot) {
                     return full_slot;
                 }
-                let rhombus = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+                let rhombus = grid::nearest_rhombus(local_x, local_y, coord, hex_size);
                 let rhombus_slot = SlotId::Rhombus(coord, rhombus);
                 if self.base.has_building(rhombus_slot) {
                     rhombus_slot
