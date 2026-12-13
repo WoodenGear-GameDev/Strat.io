@@ -46,7 +46,6 @@ pub struct ArenaConfig {
     pub ring1_radius: f32,
     pub ring2_radius: f32,
     pub map_radius: f32,
-    pub vision_radius: f32,
     pub welzl_x: f32,
     pub welzl_y: f32,
     pub welzl_radius: f32,
@@ -72,6 +71,11 @@ pub struct HexSnap {
 #[wasm_bindgen]
 pub struct BuildingView {
     pub kind: u8,
+    pub level: u8,
+    pub color_id: u8,
+    pub is_mine: bool,
+    pub is_selected: bool,
+    pub is_ruin: bool,
     pub center_x: f32,
     pub center_y: f32,
     pub rhombus: i8,
@@ -81,7 +85,6 @@ pub struct BuildingView {
 pub fn build_arena_config(
     base_origin: (f32, f32),
     base: &BaseGrid,
-    vision_radius: f32,
     balance: &BalanceConfig,
 ) -> ArenaConfig {
     let world = &balance.world;
@@ -91,7 +94,6 @@ pub fn build_arena_config(
         ring1_radius: world.ring1_radius,
         ring2_radius: world.ring2_radius,
         map_radius: world.map_radius,
-        vision_radius,
         welzl_x: base_origin.0 + welzl.x,
         welzl_y: base_origin.1 + welzl.y,
         welzl_radius: welzl.radius,
@@ -117,11 +119,13 @@ pub fn build_open_hex_centers(
 pub fn build_buildings(
     base_origin: (f32, f32),
     base: &BaseGrid,
+    selected: Option<SlotId>,
     net: &NetClient,
     balance: &BalanceConfig,
 ) -> Vec<BuildingView> {
     let hex_size = balance.world.hex_size;
-    let mut list = Vec::with_capacity(base.buildings().len());
+    let my_color = net.my_color_id();
+    let mut list = Vec::with_capacity(base.buildings().len() + base.ruins().len());
 
     for (&slot, b) in base.buildings() {
         let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
@@ -132,10 +136,30 @@ pub fn build_buildings(
         };
         list.push(BuildingView {
             kind: building_kind_code(b.kind),
+            level: b.level,
+            color_id: my_color,
+            is_mine: true,
+            is_selected: selected == Some(slot),
+            is_ruin: false,
             center_x: base_origin.0 + cx,
             center_y: base_origin.1 + cy,
             rhombus: slot_rhombus_code(slot),
             hp_ratio,
+        });
+    }
+    for &slot in base.ruins().keys() {
+        let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+        list.push(BuildingView {
+            kind: 0,
+            level: 1,
+            color_id: my_color,
+            is_mine: true,
+            is_selected: false,
+            is_ruin: true,
+            center_x: base_origin.0 + cx,
+            center_y: base_origin.1 + cy,
+            rhombus: slot_rhombus_code(slot),
+            hp_ratio: 1.0,
         });
     }
 
@@ -152,10 +176,33 @@ pub fn build_buildings(
             };
             list.push(BuildingView {
                 kind: building_kind_code(net::decode_kind(b.kind)),
+                level: b.level,
+                color_id: other.color_id,
+                is_mine: false,
+                is_selected: false,
+                is_ruin: false,
                 center_x: other.x + cx,
                 center_y: other.y + cy,
                 rhombus: slot_rhombus_code(slot),
                 hp_ratio,
+            });
+        }
+        for r in &other.ruins {
+            let Some(slot) = net::decode_slot(r.slot) else {
+                continue;
+            };
+            let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+            list.push(BuildingView {
+                kind: 0,
+                level: 1,
+                color_id: other.color_id,
+                is_mine: false,
+                is_selected: false,
+                is_ruin: true,
+                center_x: other.x + cx,
+                center_y: other.y + cy,
+                rhombus: slot_rhombus_code(slot),
+                hp_ratio: 1.0,
             });
         }
     }

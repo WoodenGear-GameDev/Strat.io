@@ -28,6 +28,8 @@ pub struct PlayerBase {
     pub last_ack_seq: u32,
     pub auto_reinforce: bool,
     pub squad_target: SquadTarget,
+    /// Был ли в текущем приказе хотя бы один живой дрон в отряде (чтобы пустой гарнизон не стирал цель).
+    pub squad_had_drones: bool,
     /// Таймер спавн-щита (`40` с при старте).
     pub spawn_shield_sec: f32,
     /// Таймер щита апа Ядра (`15` с).
@@ -172,6 +174,7 @@ impl WorldState {
                 last_ack_seq: 0,
                 auto_reinforce: false,
                 squad_target: SquadTarget::None,
+                squad_had_drones: false,
                 spawn_shield_sec: balance.world.spawn_protection_sec,
                 upgrade_shield_sec: 0.0,
                 hq_upgrade_shield: false,
@@ -216,12 +219,15 @@ impl WorldState {
         }
 
         base.squad_target = SquadTarget::Point { x, y };
+        let mut moved = false;
         for d in &mut self.drones {
             if d.owner_id == player_id {
                 d.role = DroneRole::Squad;
                 d.en_route_manual = true;
+                moved = true;
             }
         }
+        base.squad_had_drones = moved;
     }
 
     /// Задаёт целью отряда конкретный вражеский модуль `(target_player_id, slot)`.
@@ -251,12 +257,15 @@ impl WorldState {
             last_x: tx,
             last_y: ty,
         };
+        let mut moved = false;
         for d in &mut self.drones {
             if d.owner_id == player_id {
                 d.role = DroneRole::Squad;
                 d.en_route_manual = true;
+                moved = true;
             }
         }
+        base.squad_had_drones = moved;
     }
 
     pub fn set_auto_reinforce(&mut self, player_id: u32, enabled: bool) {
@@ -268,6 +277,7 @@ impl WorldState {
     pub fn recall_squad_home(&mut self, player_id: u32) {
         if let Some(base) = self.bases.get_mut(&player_id) {
             base.squad_target = SquadTarget::None;
+            base.squad_had_drones = false;
         }
         for d in &mut self.drones {
             if d.owner_id == player_id {
@@ -431,14 +441,18 @@ impl WorldState {
         self.last_game_overs.extend(game_overs);
 
         for base in self.bases.values_mut() {
-            if !base.auto_reinforce && !matches!(base.squad_target, SquadTarget::None) {
-                let has_squad = self
-                    .drones
-                    .iter()
-                    .any(|d| d.owner_id == base.id && d.role == DroneRole::Squad);
-                if !has_squad {
-                    base.squad_target = SquadTarget::None;
-                }
+            let has_squad = self
+                .drones
+                .iter()
+                .any(|d| d.owner_id == base.id && d.role == DroneRole::Squad);
+            if has_squad {
+                base.squad_had_drones = true;
+            } else if !base.auto_reinforce
+                && base.squad_had_drones
+                && !matches!(base.squad_target, SquadTarget::None)
+            {
+                base.squad_target = SquadTarget::None;
+                base.squad_had_drones = false;
             }
         }
     }

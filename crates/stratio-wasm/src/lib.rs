@@ -13,7 +13,6 @@ use stratio_core::BalanceConfig;
 use stratio_core::building::{BaseGrid, BuildingKind};
 use stratio_core::drone::SquadTarget;
 use stratio_core::economy::EconomyState;
-use stratio_core::movement;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::{Camera, CameraContext};
@@ -125,12 +124,7 @@ impl ClientApp {
     // --- Данные для рендера PixiJS (`views.rs`) ---
 
     pub fn arena_config(&self) -> ArenaConfig {
-        views::build_arena_config(
-            self.base_origin,
-            &self.base,
-            self.base_vision_radius(),
-            &self.balance,
-        )
+        views::build_arena_config(self.base_origin, &self.base, &self.balance)
     }
 
     pub fn open_hex_centers(&self) -> Vec<f32> {
@@ -138,7 +132,13 @@ impl ClientApp {
     }
 
     pub fn buildings(&self) -> Vec<BuildingView> {
-        views::build_buildings(self.base_origin, &self.base, &self.net, &self.balance)
+        views::build_buildings(
+            self.base_origin,
+            &self.base,
+            self.squad.selected_building,
+            &self.net,
+            &self.balance,
+        )
     }
 
     pub fn unit_hex_vertices(&self) -> Vec<f32> {
@@ -284,8 +284,11 @@ impl ClientApp {
     pub fn btn_drones(&mut self) {
         if let SquadTarget::Point { x, y } = self.squad.target {
             self.active_tool = ActiveTool::None;
+            let circles = self
+                .squad
+                .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
             self.camera.set_context(CameraContext::Drones);
-            self.camera.focus_point(x, y);
+            self.camera.focus_point(x, y, &circles);
         }
     }
 
@@ -487,7 +490,7 @@ impl ClientApp {
 
         if self.active_tool != ActiveTool::None {
             self.active_tool = ActiveTool::None;
-            return false;
+            return true;
         }
 
         // Короткий ПКМ на ПК: по врагу — ручной фокус `SetFocus`, по пустоте — движение базы `BaseMove`.
@@ -512,8 +515,15 @@ impl ClientApp {
             if inside_dock {
                 self.btn_recall_home();
             } else {
-                self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
+                self.squad.issue_order(
+                    wx,
+                    wy,
+                    self.base_origin,
+                    &self.base,
+                    &mut self.net,
+                    &mut self.camera,
+                    &self.balance,
+                );
             }
             return true;
         }
@@ -521,23 +531,40 @@ impl ClientApp {
         if self.last_down_is_touch {
             if !inside_dock && self.double_tap.record_touch_tap(now_ms, sx, sy) {
                 self.squad.selected_building = None;
-                self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
+                self.squad.issue_order(
+                    wx,
+                    wy,
+                    self.base_origin,
+                    &self.base,
+                    &mut self.net,
+                    &mut self.camera,
+                    &self.balance,
+                );
                 return true;
             }
-            self.squad
-                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
-            return false;
+            return self.squad.try_select_module_at(
+                wx,
+                wy,
+                self.base_origin,
+                &self.base,
+                &self.balance,
+            );
         }
 
         if inside_dock {
             self.squad
-                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
-            false
+                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance)
         } else {
             self.squad.selected_building = None;
-            self.squad
-                .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
+            self.squad.issue_order(
+                wx,
+                wy,
+                self.base_origin,
+                &self.base,
+                &mut self.net,
+                &mut self.camera,
+                &self.balance,
+            );
             true
         }
     }
@@ -606,7 +633,10 @@ impl ClientApp {
             && self.pointer.active_count() == 0
             && let SquadTarget::Point { x, y } = self.squad.target
         {
-            return self.camera.follow_target(x, y);
+            let circles = self
+                .squad
+                .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
+            return self.camera.follow_target(x, y, &circles);
         }
         false
     }
@@ -659,15 +689,5 @@ impl ClientApp {
                 true
             }
         }
-    }
-
-    fn base_vision_radius(&self) -> f32 {
-        let w = &self.balance.world;
-        let turret_bonus =
-            (self.base.count_kind(BuildingKind::Turret) as f32 * w.turret_vision_per_turret)
-                .min(w.turret_vision_cap);
-        movement::zone_radius(self.base.hq_level(), &self.balance)
-            + w.base_vision_extra
-            + turret_bonus
     }
 }

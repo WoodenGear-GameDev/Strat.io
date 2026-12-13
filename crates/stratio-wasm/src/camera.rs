@@ -102,27 +102,35 @@ impl Camera {
         true
     }
 
-    /// Центрирует камеру точно на мировой точке `(x, y)` (отменяет `follow_transfer`).
-    pub fn focus_point(&mut self, x: f32, y: f32) {
+    /// Центрирует камеру на мировой точке `(x, y)` в пределах открытых кругов обзора (`allowVisionClamp`).
+    pub fn focus_point(&mut self, x: f32, y: f32, vision_circles: &[VisionCircle]) {
         self.follow_transfer = false;
         self.x = x;
         self.y = y;
+        self.clamp_to_vision(vision_circles);
     }
 
-    /// Мягко подтягивает камеру к `SquadTarget` с зоной нечувствительности `deadzone = 22` CSS-px.
-    /// Возвращает `true`, если камера реально сдвинулась.
-    pub fn follow_target(&mut self, target_x: f32, target_y: f32) -> bool {
+    /// Мягко подтягивает камеру к `SquadTarget` с зоной нечувствительности `deadzone = 22` CSS-px,
+    /// удерживая центр экрана внутри открытых кругов обзора. Возвращает `true`, если камера сдвинулась.
+    pub fn follow_target(
+        &mut self,
+        target_x: f32,
+        target_y: f32,
+        vision_circles: &[VisionCircle],
+    ) -> bool {
+        let prev_x = self.x;
+        let prev_y = self.y;
         let deadzone_world = SQUAD_DEADZONE_PX / self.zoom;
         let dx = target_x - self.x;
         let dy = target_y - self.y;
         let dist = dx.hypot(dy);
-        if dist <= deadzone_world {
-            return false;
+        if dist > deadzone_world {
+            let move_dist = dist - deadzone_world;
+            self.x += dx / dist * move_dist;
+            self.y += dy / dist * move_dist;
         }
-        let move_dist = dist - deadzone_world;
-        self.x += dx / dist * move_dist;
-        self.y += dy / dist * move_dist;
-        true
+        self.clamp_to_vision(vision_circles);
+        (self.x - prev_x).hypot(self.y - prev_y) > 0.25
     }
 
     /// Обновляет мировую позицию своей базы; при `recenter == true` сразу переносит туда камеру.

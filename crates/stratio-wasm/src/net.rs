@@ -57,6 +57,7 @@ pub struct NetClient {
     score: u32,
     under_attack: bool,
     my_has_shield: bool,
+    my_color_id: u8,
     my_zone_radius: f32,
     /// Подтверждённая сервером зарядка телепорта: `(target_x, target_y, remaining_sec)`.
     my_teleport: Option<(f32, f32, f32)>,
@@ -87,6 +88,7 @@ impl NetClient {
             score: 0,
             under_attack: false,
             my_has_shield: false,
+            my_color_id: 0,
             my_zone_radius: balance.world.zone_base_radius,
             my_teleport: None,
             pending_tp: None,
@@ -165,6 +167,10 @@ impl NetClient {
 
     pub fn my_has_shield(&self) -> bool {
         self.my_has_shield
+    }
+
+    pub fn my_color_id(&self) -> u8 {
+        self.my_color_id
     }
 
     pub fn my_zone_radius(&self) -> f32 {
@@ -438,6 +444,7 @@ impl NetClient {
                         let prev_origin = *base_origin;
                         *base_origin = (entry.x, entry.y);
                         self.my_has_shield = entry.has_shield;
+                        self.my_color_id = entry.color_id;
                         self.my_zone_radius = entry.zone_radius;
                         self.my_teleport = entry
                             .teleport_target

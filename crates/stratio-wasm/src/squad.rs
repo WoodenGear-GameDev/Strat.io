@@ -29,10 +29,13 @@ impl SquadState {
     }
 
     /// Отправляет приказ отряду лететь в точку `(x, y)` (или атаковать вражеский модуль).
+    #[allow(clippy::too_many_arguments)]
     pub fn issue_order(
         &mut self,
         x: f32,
         y: f32,
+        base_origin: (f32, f32),
+        base: &BaseGrid,
         net: &mut NetClient,
         camera: &mut Camera,
         balance: &BalanceConfig,
@@ -44,8 +47,9 @@ impl SquadState {
             self.target = SquadTarget::Point { x, y };
             net.send_squad_order_point(x, y);
         }
+        let circles = self.vision_circles(base_origin, base, net, balance);
         camera.set_context(CameraContext::Drones);
-        camera.focus_point(x, y);
+        camera.focus_point(x, y, &circles);
     }
 
     pub fn toggle_auto_reinforce(&mut self, net: &mut NetClient) {
@@ -59,7 +63,8 @@ impl SquadState {
         camera.reset_to_base();
     }
 
-    /// Выделяет свою Казарму или Турель в точке `(world_x, world_y)` либо снимает выделение.
+    /// Выделяет любой свой живой модуль в точке `(world_x, world_y)` (целый гекс или ромб-Генератор)
+    /// либо снимает выделение. Возвращает `true`, если выделение изменилось.
     pub fn try_select_module_at(
         &mut self,
         world_x: f32,
@@ -67,20 +72,25 @@ impl SquadState {
         base_origin: (f32, f32),
         base: &BaseGrid,
         balance: &BalanceConfig,
-    ) {
+    ) -> bool {
         let local_x = world_x - base_origin.0;
         let local_y = world_y - base_origin.1;
         let coord = grid::pixel_to_axial(local_x, local_y, balance.world.hex_size);
-        let slot = SlotId::Full(coord);
-        if base
-            .buildings()
-            .get(&slot)
-            .is_some_and(|b| b.kind == BuildingKind::Barracks || b.kind == BuildingKind::Turret)
-        {
-            self.selected_building = Some(slot);
+        let full_slot = SlotId::Full(coord);
+        let next_selected = if base.buildings().contains_key(&full_slot) {
+            Some(full_slot)
         } else {
-            self.selected_building = None;
-        }
+            let rhombus = grid::nearest_rhombus(local_x, local_y, coord, balance.world.hex_size);
+            let rh_slot = SlotId::Rhombus(coord, rhombus);
+            if base.buildings().contains_key(&rh_slot) {
+                Some(rh_slot)
+            } else {
+                None
+            }
+        };
+        let changed = self.selected_building != next_selected;
+        self.selected_building = next_selected;
+        changed
     }
 
     pub fn toggle_selected_barracks_pause(

@@ -6,8 +6,13 @@
 import { type Application, Container, Graphics } from "pixi.js";
 import type { ArenaConfig, ClientApp } from "../wasm-pkg/stratio_wasm";
 import { drawDrones, drawSquadArcAndReticle } from "./drones";
-import { drawFogOfWar } from "./fog";
+import { FogOverlay } from "./fog";
 import { FxState } from "./fx";
+
+/** Палитра 8 цветов игроков для обводки чужих баз (совпадает с `drones.ts`). */
+const PLAYER_COLORS: ReadonlyArray<number> = [
+  0x38bdf8, 0xf87171, 0x4ade80, 0xfbbf24, 0xc084fc, 0xfb923c, 0x2dd4bf, 0xf472b6,
+];
 
 /** Цвета заливки и обводки для 6 видов модулей базы (индексы совпадают с `BuildingView.kind`). */
 const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
@@ -36,6 +41,7 @@ export interface StageHandle {
  */
 export function mountStage(app: Application, engine: ClientApp): StageHandle {
   const world = new Container();
+  const topWorld = new Container();
   const unitVertices = engine.unit_hex_vertices();
   const unitRhombuses = [0, 1, 2].map((sector) => engine.unit_rhombus_vertices(sector));
   let onOutgoing: () => void = () => {};
@@ -43,32 +49,30 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
   // Читаем статические параметры арены 1 раз при старте и сразу освобождаем временный WASM-объект.
   const arena = engine.arena_config();
   const hexSize = arena.hex_size;
-  const mapRadius = arena.map_radius;
   const openGrid = new Graphics();
   const welzlRing = new Graphics();
   const buildingsLayer = new Graphics();
   const routeLayer = new Graphics();
   const dronesLayer = new Graphics();
   const fxLayer = new Graphics();
-  const fogLayer = new Graphics();
+  const fogOverlay = new FogOverlay(app.screen.width, app.screen.height);
   const fxState = new FxState();
   try {
     const rings = new Graphics();
     drawRings(rings, arena);
     world.addChild(rings);
 
-    // Динамические слои арены: сетка, Вельцль, модули, дуга, дроны, эффекты, туман войны.
+    // Слои под туманом войны: сетка, Вельцль, модули, дроны, эффекты.
     world.addChild(openGrid);
     world.addChild(welzlRing);
     world.addChild(buildingsLayer);
-    world.addChild(routeLayer);
     world.addChild(dronesLayer);
     world.addChild(fxLayer);
-    world.addChild(fogLayer);
 
     redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
 
-    // Контейнер подсветки: внутри белый целый гекс и 3 белых ромба, цвет задаётся через `tint`.
+    // Контейнер подсветки и дуга маршрута лежат в `topWorld` поверх тумана войны.
+    topWorld.addChild(routeLayer);
     const hoverContainer = new Container();
     hoverContainer.visible = false;
 
@@ -84,23 +88,25 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
       hoverContainer.addChild(rhombus);
       hoverRhombuses.push(rhombus);
     }
-    world.addChild(hoverContainer);
+    topWorld.addChild(hoverContainer);
 
     app.stage.addChild(world);
-    applyCamera(world, engine);
+    app.stage.addChild(fogOverlay.sprite);
+    app.stage.addChild(topWorld);
+    applyCamera(world, topWorld, engine);
 
     bindStageEvents(
       app,
       world,
+      topWorld,
       openGrid,
       welzlRing,
       buildingsLayer,
       routeLayer,
       dronesLayer,
       fxLayer,
-      fogLayer,
+      fogOverlay,
       fxState,
-      mapRadius,
       hoverContainer,
       hoverFull,
       hoverRhombuses,
@@ -115,7 +121,7 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
   }
 
   return {
-    applyCamera: () => applyCamera(world, engine),
+    applyCamera: () => applyCamera(world, topWorld, engine),
     redrawBase: () =>
       redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine),
     setOnOutgoing: (callback: () => void) => {
@@ -128,15 +134,15 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
 function bindStageEvents(
   app: Application,
   world: Container,
+  topWorld: Container,
   openGrid: Graphics,
   welzlRing: Graphics,
   buildingsLayer: Graphics,
   routeLayer: Graphics,
   dronesLayer: Graphics,
   fxLayer: Graphics,
-  fogLayer: Graphics,
+  fogOverlay: FogOverlay,
   fxState: FxState,
-  mapRadius: number,
   hoverContainer: Container,
   hoverFull: Graphics,
   hoverRhombuses: Graphics[],
@@ -155,7 +161,7 @@ function bindStageEvents(
   // При изменении размера окна сообщаем новые размеры в камеру Rust и обновляем `world`.
   app.renderer.on("resize", () => {
     engine.resize(app.screen.width, app.screen.height);
-    applyCamera(world, engine);
+    applyCamera(world, topWorld, engine);
   });
 
   // Зум колесом мыши строго к точке под курсором (`passive: false` нужен для `preventDefault()`).
@@ -167,7 +173,7 @@ function bindStageEvents(
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
 
       engine.zoom_at(sx, sy, factor);
-      applyCamera(world, engine);
+      applyCamera(world, topWorld, engine);
     },
     { passive: false },
   );
@@ -191,7 +197,7 @@ function bindStageEvents(
     const [sx, sy] = toCanvasPoint(event);
     const flags = engine.pointer_move(event.pointerId, sx, sy);
     if ((flags & 1) !== 0) {
-      applyCamera(world, engine);
+      applyCamera(world, topWorld, engine);
     }
     if ((flags & 2) !== 0) {
       redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
@@ -201,7 +207,8 @@ function bindStageEvents(
 
   app.canvas.addEventListener("pointerup", (event) => {
     if (engine.pointer_up(event.pointerId, event.timeStamp)) {
-      applyCamera(world, engine);
+      applyCamera(world, topWorld, engine);
+      redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
       notifyOutgoing();
     }
   });
@@ -219,7 +226,7 @@ function bindStageEvents(
   window.addEventListener("keydown", (event) => {
     if (engine.key_down(event.code)) {
       event.preventDefault();
-      applyCamera(world, engine);
+      applyCamera(world, topWorld, engine);
     }
     notifyOutgoing();
   });
@@ -237,7 +244,7 @@ function bindStageEvents(
   app.ticker.add((ticker) => {
     const dtSec = ticker.deltaMS / 1000;
     if (engine.tick_frame(dtSec)) {
-      applyCamera(world, engine);
+      applyCamera(world, topWorld, engine);
     }
     fxState.pushHitscanShots(engine.take_hitscan_shots_flat());
     fxState.pushMeleeHits(engine.take_melee_hits_flat());
@@ -247,16 +254,25 @@ function bindStageEvents(
     drawSquadArcAndReticle(routeLayer, engine.squad_target_arc());
     drawDrones(dronesLayer, engine.drones(), meleeOffsets);
     fxState.draw(fxLayer, engine.shields_flat(), engine.teleport_preview_flat());
-    drawFogOfWar(fogLayer, mapRadius, engine.vision_circles_flat());
+    fogOverlay.draw(
+      app.screen.width,
+      app.screen.height,
+      world.position.x,
+      world.position.y,
+      world.scale.x,
+      engine.vision_circles_flat(),
+    );
   });
 }
 
-/** Применяет рассчитанные в Rust сдвиг и масштаб камеры к контейнеру `world`. */
-function applyCamera(world: Container, engine: ClientApp): void {
+/** Применяет рассчитанные в Rust сдвиг и масштаб камеры к мировым контейнерам. */
+function applyCamera(world: Container, topWorld: Container, engine: ClientApp): void {
   const view = engine.camera_view();
   try {
     world.position.set(view.offset_x, view.offset_y);
     world.scale.set(view.zoom);
+    topWorld.position.set(view.offset_x, view.offset_y);
+    topWorld.scale.set(view.zoom);
   } finally {
     view.free();
   }
@@ -303,25 +319,62 @@ function redrawBuildings(
 
   for (const b of engine.buildings()) {
     try {
-      const style = BUILDING_COLORS[b.kind] ?? BUILDING_COLORS[0];
       const verts = b.rhombus >= 0 ? unitRhombuses[b.rhombus] : unitHex;
       const poly: number[] = [];
+      let sumX = 0;
+      let sumY = 0;
       for (let i = 0; i < verts.length; i += 2) {
-        poly.push(b.center_x + verts[i] * hexSize, b.center_y + verts[i + 1] * hexSize);
+        const px = b.center_x + verts[i] * hexSize;
+        const py = b.center_y + verts[i + 1] * hexSize;
+        poly.push(px, py);
+        sumX += px;
+        sumY += py;
       }
+      const vCount = verts.length / 2;
+      const midX = sumX / vCount;
+      const midY = sumY / vCount;
+
+      if (b.is_ruin) {
+        graphics
+          .poly(poly)
+          .fill({ color: 0x1e293b, alpha: 0.62 })
+          .stroke({ width: 1.5, color: 0x64748b, alpha: 0.8 });
+        continue;
+      }
+
+      const style = BUILDING_COLORS[b.kind] ?? BUILDING_COLORS[0];
+      const strokeColor = b.is_mine
+        ? style.stroke
+        : (PLAYER_COLORS[b.color_id % PLAYER_COLORS.length] ?? 0xf87171);
+
       graphics
         .poly(poly)
         .fill({ color: style.fill, alpha: 0.92 })
-        .stroke({ width: 2, color: style.stroke });
+        .stroke({ width: b.is_mine ? 2 : 2.5, color: strokeColor });
+
+      // Яркая белая рамка вокруг выделенного своего модуля.
+      if (b.is_selected) {
+        graphics.poly(poly).stroke({ width: 3.5, color: 0xffffff, alpha: 0.95 });
+      }
+
+      // Индикатор уровня здания (золотые точки для Lv2 и Lv3).
+      if (b.level >= 2) {
+        const dots = Math.min(b.level, 3);
+        const spacing = 7;
+        const startX = midX - ((dots - 1) * spacing) * 0.5;
+        for (let d = 0; d < dots; d += 1) {
+          graphics.circle(startX + d * spacing, midY, 2.6).fill({ color: 0xfacc15, alpha: 0.95 });
+        }
+      }
 
       // Мини-полоска HP, если модуль повреждён.
       if (b.hp_ratio < 0.995) {
         const barW = b.rhombus >= 0 ? 22 : 34;
-        const barY = b.center_y - hexSize * 0.55;
+        const barY = midY - (b.rhombus >= 0 ? 12 : hexSize * 0.58);
         graphics
-          .rect(b.center_x - barW * 0.5, barY, barW, 4)
+          .rect(midX - barW * 0.5, barY, barW, 4)
           .fill({ color: 0x0f172a, alpha: 0.85 })
-          .rect(b.center_x - barW * 0.5, barY, barW * Math.max(0, b.hp_ratio), 4)
+          .rect(midX - barW * 0.5, barY, barW * Math.max(0, b.hp_ratio), 4)
           .fill({ color: b.hp_ratio > 0.4 ? 0x22c55e : 0xef4444, alpha: 0.95 });
       }
     } finally {
@@ -362,12 +415,8 @@ function updateHover(
   }
 }
 
-/** Рисует 3 статических кольца арены и круг обзора базы (`vision_radius`). */
+/** Рисует 3 статических кольца арены (`ring1`, `ring2`, граница карты). */
 function drawRings(graphics: Graphics, arena: ArenaConfig): void {
-  graphics
-    .circle(0, 0, arena.vision_radius)
-    .stroke({ width: 2, color: 0x38bdf8, alpha: 0.25 });
-
   graphics
     .circle(0, 0, arena.ring1_radius)
     .stroke({ width: 14, color: 0x38bdf8, alpha: 0.45 });
