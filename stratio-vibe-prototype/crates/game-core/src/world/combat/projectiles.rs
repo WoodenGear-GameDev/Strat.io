@@ -59,6 +59,137 @@ impl World {
                 let next_y = if p.ttl > 0.0 { prev_y + p.vy * step_dt } else { p.target_y };
 
                 let shooter_is_hive = players.get(&p.owner_id).is_some_and(|pl| pl.is_hive);
+
+                // Plasma ball lightning (T2): pierces units and buildings, dealing periodic radiation aura ticks
+                if p.src_tag == crate::telemetry::SRC_TURRET_2 {
+                    p.x = next_x;
+                    p.y = next_y;
+                    p.aura_tick_acc += step_dt;
+                    const AURA_TICK_SEC: f32 = 0.20;
+                    while p.aura_tick_acc >= AURA_TICK_SEC && p.splash_radius > 0.0 {
+                        p.aura_tick_acc -= AURA_TICK_SEC;
+                        let unit_tick_dmg =
+                            (f32::from(p.damage) * AURA_TICK_SEC).round().max(1.0) as u16;
+                        unit_grid.for_each_in_radius(
+                            p.x,
+                            p.y,
+                            p.splash_radius,
+                            |ui, ux, uy, _d2| {
+                                let u = &mut units[ui];
+                                if u.owner_id == p.owner_id || u.hp == 0 {
+                                    return;
+                                }
+                                if !shooter_is_hive
+                                    && u.owner_id != 0
+                                    && players
+                                        .get(&u.owner_id)
+                                        .is_some_and(|pl| pl.spawn_protection_left > 0.0)
+                                {
+                                    return;
+                                }
+                                let dealt = u.hp.min(unit_tick_dmg);
+                                u.hp = u.hp.saturating_sub(unit_tick_dmg);
+                                unit_snap[ui].4 = u.hp;
+                                u.last_hit_by = Some(p.owner_id);
+                                u.last_hit_src = p.src_tag;
+                                if record_metrics && dealt > 0 {
+                                    metric_dmg.push((p.owner_id, p.src_tag, dealt));
+                                }
+                                if u.owner_id != 0 {
+                                    damaged_owners.insert(u.owner_id, p.owner_id);
+                                }
+                                if let Some(tl) = tlog.as_mut() {
+                                    let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
+                                    let dr = Self::ring_for_radius_with(
+                                        (ux * ux + uy * uy).sqrt(),
+                                        ring1_r,
+                                        ring2_r,
+                                    );
+                                    tl.log_damage(p.src_tag, u.kind, sr, dr, dealt);
+                                }
+                            },
+                        );
+
+                        let b_tick_dmg = (f32::from(p.damage)
+                            * AURA_TICK_SEC
+                            * p.building_dmg_mult.max(0.05))
+                        .round()
+                        .max(1.0) as u16;
+                        let b_search_r = p.splash_radius + 32.0;
+                        building_grid.for_each_in_radius(
+                            p.x,
+                            p.y,
+                            b_search_r,
+                            |bi, bx, by, d2| {
+                                let Some((_, b_owner, _, _, br, bhp, _)) = building_snap[bi] else {
+                                    return;
+                                };
+                                if b_owner == p.owner_id || bhp == 0 {
+                                    return;
+                                }
+                                let reach = p.splash_radius + br;
+                                if d2 > reach * reach {
+                                    return;
+                                }
+                                if !shooter_is_hive
+                                    && b_owner != 0
+                                    && players
+                                        .get(&b_owner)
+                                        .is_some_and(|pl| pl.spawn_protection_left > 0.0)
+                                {
+                                    return;
+                                }
+                                let b = &mut buildings[bi];
+                                if b.hp == 0 {
+                                    return;
+                                }
+                                let dealt = b.hp.min(u32::from(b_tick_dmg)) as u16;
+                                b.hp = b.hp.saturating_sub(u32::from(b_tick_dmg));
+                                if let Some(ref mut bs) = building_snap[bi] {
+                                    bs.5 = b.hp;
+                                }
+                                b.last_hit_by = Some(p.owner_id);
+                                b.last_hit_src = p.src_tag;
+                                if record_metrics && dealt > 0 {
+                                    metric_dmg.push((p.owner_id, p.src_tag, dealt));
+                                }
+                                if b.owner_id == 0 && b.kind == 6 && dealt > 0 {
+                                    *attractor_damage
+                                        .entry(b.id)
+                                        .or_default()
+                                        .entry(p.owner_id)
+                                        .or_insert(0) += u32::from(dealt);
+                                } else if b.owner_id != 0 {
+                                    damaged_owners.insert(b.owner_id, p.owner_id);
+                                    if b.kind == 0 && dealt > 0 {
+                                        hq_dmg_by_owner.push((
+                                            b.owner_id,
+                                            u32::from(dealt),
+                                            true,
+                                        ));
+                                    }
+                                }
+                                if let Some(tl) = tlog.as_mut() {
+                                    let sr = owner_rings.get(&p.owner_id).copied().unwrap_or(0);
+                                    let dr = Self::ring_for_radius_with(
+                                        (bx * bx + by * by).sqrt(),
+                                        ring1_r,
+                                        ring2_r,
+                                    );
+                                    tl.log_damage(
+                                        p.src_tag,
+                                        DST_BUILDING_OFFSET + b.kind,
+                                        sr,
+                                        dr,
+                                        dealt,
+                                    );
+                                }
+                            },
+                        );
+                    }
+                    return p.ttl > 0.0;
+                }
+
                 // Strict in-flight physical LoS: projectile always hits the first enemy building on its path
                 if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
                     prev_x,

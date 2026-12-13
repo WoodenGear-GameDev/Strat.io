@@ -47,7 +47,6 @@ pub struct EssenceOrb {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SquadMission {
     Rally,
-    VacuumOrbs,
     ContestBeacon,
     SiegeBase,
     RaidHive,
@@ -62,7 +61,6 @@ pub struct SquadMissionState {
     pub target_attractor_id: EntityId,
     pub target_pos: Option<(f32, f32)>,
     pub commit_until_tick: u64,
-    pub orb_sweep_until_tick: u64,
     pub defend_hold_until_tick: u64,
     pub last_cmd_tick: u64,
     pub last_cmd_target_pos: Option<(f32, f32)>,
@@ -71,7 +69,6 @@ pub struct SquadMissionState {
     pub prev_total_hp: u32,
     pub prev_hp_tick: u64,
     pub recent_dps_pct_per_sec: f32,
-    pub watched_kill_target: Option<(u8, EntityId, f32, f32)>, // (0=beacon, 1=player_hq, id, x, y)
     /// Human-like teleport preparation phase (0=none, 1=offensive, 2=escape)
     pub pending_tp_kind: u8,
     pub pending_tp_target_id: PlayerId,
@@ -83,6 +80,9 @@ pub struct SquadMissionState {
     pub next_barrack_adapt_tick: u64,
     pub focus_is_base: bool,
     pub focus_streak: u8,
+    pub camera_ready_tick: u64,
+    pub last_build_tick: u64,
+    pub last_build_tool: u8,
 }
 
 impl Default for SquadMissionState {
@@ -93,7 +93,6 @@ impl Default for SquadMissionState {
             target_attractor_id: 0,
             target_pos: None,
             commit_until_tick: 0,
-            orb_sweep_until_tick: 0,
             defend_hold_until_tick: 0,
             last_cmd_tick: 0,
             last_cmd_target_pos: None,
@@ -102,7 +101,6 @@ impl Default for SquadMissionState {
             prev_total_hp: 0,
             prev_hp_tick: 0,
             recent_dps_pct_per_sec: 0.0,
-            watched_kill_target: None,
             pending_tp_kind: 0,
             pending_tp_target_id: 0,
             pending_tp_pos: (0.0, 0.0),
@@ -113,6 +111,9 @@ impl Default for SquadMissionState {
             next_barrack_adapt_tick: 0,
             focus_is_base: true,
             focus_streak: 0,
+            camera_ready_tick: 0,
+            last_build_tick: 0,
+            last_build_tool: 0,
         }
     }
 }
@@ -289,6 +290,7 @@ pub struct Projectile {
     pub splash_radius: f32,
     pub splash_dmg_ratio: f32,
     pub building_dmg_mult: f32,
+    pub aura_tick_acc: f32,
 }
 
 #[derive(Debug, Clone, Copy)]

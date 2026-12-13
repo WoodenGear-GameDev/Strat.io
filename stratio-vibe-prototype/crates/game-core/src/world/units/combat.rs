@@ -48,7 +48,7 @@ impl World {
                         new_projectiles.push(Projectile {
                             id: 0,
                             owner_id: u.owner_id,
-                            kind: 2,
+                            kind: 1,
                             src_tag: u.kind,
                             x: u.x,
                             y: u.y,
@@ -64,6 +64,7 @@ impl World {
                             splash_radius: 0.0,
                             splash_dmg_ratio: 0.0,
                             building_dmg_mult: 1.0,
+                            aura_tick_acc: 0.0,
                         });
                     } else {
                         unit_damage_events.push((ti, damage, u.owner_id, u.kind));
@@ -127,7 +128,7 @@ impl World {
                         new_projectiles.push(Projectile {
                             id: 0,
                             owner_id: u.owner_id,
-                            kind: 2,
+                            kind: 1,
                             src_tag: u.kind,
                             x: u.x,
                             y: u.y,
@@ -143,6 +144,7 @@ impl World {
                             splash_radius: 0.0,
                             splash_dmg_ratio: 0.0,
                             building_dmg_mult: 1.0,
+                            aura_tick_acc: 0.0,
                         });
                     } else {
                         building_damage_events.push((bi, b_dmg, u.owner_id, u.kind));

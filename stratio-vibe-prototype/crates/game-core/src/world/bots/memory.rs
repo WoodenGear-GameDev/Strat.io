@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::types::{BotKnownTarget, EntityId, PlayerId, SquadOrder, Zone};
+use crate::types::{BotKnownTarget, EntityId, PlayerId, Zone};
 
 use super::super::World;
 
@@ -61,7 +61,6 @@ pub(super) struct BotView {
     pub in_combat: bool,
     pub pending_teleport: bool,
     pub reinforce_squad: Option<u8>,
-    pub squad_orders: HashMap<u8, SquadOrder>,
 
     pub own_buildings: Vec<OwnBuildingInfo>,
     pub own_ruins: Vec<(f32, f32)>,
@@ -86,6 +85,8 @@ pub(super) struct BotView {
     pub own_archers: usize,
     pub own_titans: usize,
     pub own_combat_power: f32,
+    pub active_squad_power: f32,
+    pub active_squad_slots: usize,
     pub defending_unit_power: f32,
     pub garrison_count: usize,
     pub live_squads: Vec<(u8, usize, f32, f32)>,
@@ -103,7 +104,6 @@ pub(super) struct BotView {
     pub visible_enemy_engines_count: usize,
     pub visible_enemy_units: Vec<VisibleEnemyUnit>,
     pub attractors: Vec<VisibleAttractor>,
-    pub visible_essence: Vec<(f32, f32, f32)>, // (x, y, amount)
     pub red_fog: Vec<(f32, f32, f32)>, // (x, y, power)
     pub top3_positions: Vec<(PlayerId, f32, f32)>,
 }
@@ -265,6 +265,8 @@ impl World {
         let mut own_archers = 0_usize;
         let mut own_titans = 0_usize;
         let mut own_combat_power = 0.0_f32;
+        let mut active_squad_power = 0.0_f32;
+        let mut active_squad_slots = 0_usize;
         let mut defending_unit_power = 0.0_f32;
         let mut garrison_count = 0_usize;
         let mut live_squads: Vec<(u8, usize, f32, f32)> = Vec::new();
@@ -308,6 +310,8 @@ impl World {
             if u.squad == 0 {
                 garrison_count += 1;
             } else {
+                active_squad_power += power;
+                active_squad_slots += slots;
                 squad_unit_positions.push((u.x, u.y));
                 if let Some(sq) = live_squads.iter_mut().find(|s| s.0 == u.squad) {
                     sq.1 += 1;
@@ -423,8 +427,8 @@ impl World {
         let mut visible_enemy_buildings = Vec::new();
         let mut visible_enemy_turrets_count = 0_usize;
         let mut visible_enemy_engines_count = 0_usize;
-        // (hq_lvl, hq_hp, hq_max, gens, turrets, turret_pwr)
-        let mut vis_b_stats: HashMap<PlayerId, (u8, u32, u32, u16, u16, f32)> = HashMap::new();
+        // (hq_lvl, hq_hp, hq_max, gens, turrets, turret_pwr, saw_hq)
+        let mut vis_b_stats: HashMap<PlayerId, (u8, u32, u32, u16, u16, f32, bool)> = HashMap::new();
         for b in &self.buildings {
             if b.hp == 0 {
                 continue;
@@ -465,12 +469,13 @@ impl World {
             }
             let e = vis_b_stats
                 .entry(b.owner_id)
-                .or_insert((1, 1400, 1400, 0, 0, 0.0));
+                .or_insert((1, 1400, 1400, 0, 0, 0.0, false));
             match b.kind {
                 0 => {
                     e.0 = b.level;
                     e.1 = b.hp;
                     e.2 = b.max_hp.max(1);
+                    e.6 = true;
                 }
                 1 => e.3 += 1,
                 2 => {
@@ -537,19 +542,32 @@ impl World {
                     let dy = ez.y - cy;
                     dx * dx + dy * dy <= cr * cr
                 });
-                let (ehq_lvl, ehq_hp, ehq_max, egens, mut eturs, mut etur) = vis_b_stats
-                    .get(&zid)
-                    .copied()
-                    .unwrap_or_else(|| {
-                        let lvl = if ez.radius >= 180.0 {
-                            3
-                        } else if ez.radius >= 125.0 {
-                            2
+                let est_lvl = if ez.radius >= 180.0 {
+                    3
+                } else if ez.radius >= 125.0 {
+                    2
+                } else {
+                    1
+                };
+                let (mut ehq_lvl, mut ehq_hp, mut ehq_max, egens, mut eturs, mut etur, saw_hq) =
+                    vis_b_stats
+                        .get(&zid)
+                        .copied()
+                        .unwrap_or((est_lvl, 1400, 1400, 0, 0, 0.0, false));
+                // V10: On partial edge glimpse without seeing HQ, preserve known HQ level/HP instead of overwriting with Lv1 1400/1400
+                if !saw_hq {
+                    if let Some(prev) = memory.get(&zid) {
+                        if prev.is_full_intel && (now_sec - prev.observed_at_sec) <= 18.0 {
+                            ehq_lvl = prev.hq_lvl;
+                            ehq_hp = prev.hq_hp;
+                            ehq_max = prev.hq_max_hp;
                         } else {
-                            1
-                        };
-                        (lvl, 1400, 1400, 0, 0, 0.0)
-                    });
+                            ehq_lvl = est_lvl;
+                        }
+                    } else {
+                        ehq_lvl = est_lvl;
+                    }
+                }
                 // Avoid downgrading known turret count on a partial edge glimpse without seeing base center
                 if !center_in_vis {
                     if let Some(prev) = memory.get(&zid) {
@@ -615,8 +633,24 @@ impl World {
             }
         }
 
-        // Decay stale spatial memory
-        memory.retain(|_, kt| (now_sec - kt.observed_at_sec) <= MEMORY_TTL_SEC);
+        // V6: Invalidate vanished/dead targets immediately when their last known position is under direct vision,
+        // and decay stale spatial memory by TTL.
+        memory.retain(|&tid, kt| {
+            if (now_sec - kt.observed_at_sec) > MEMORY_TTL_SEC {
+                return false;
+            }
+            if !visible_zone_geom.contains_key(&tid) {
+                let spot_in_vis = vision_circles.iter().any(|&(cx, cy, cr)| {
+                    let dx = kt.x - cx;
+                    let dy = kt.y - cy;
+                    dx * dx + dy * dy <= cr * cr
+                });
+                if spot_in_vis {
+                    return false;
+                }
+            }
+            true
+        });
 
         // Global red fog (same visibility rule as snapshot.rs)
         let world_now = self.elapsed_sec;
@@ -626,8 +660,6 @@ impl World {
             .filter(|h| world_now >= h.show_at_sec && world_now < h.until_sec && h.power >= 2.2)
             .map(|h| (h.x, h.y, h.power))
             .collect();
-
-        let visible_essence: Vec<(f32, f32, f32)> = Vec::new();
 
         Some(BotView {
             tick: u64::from(self.tick),
@@ -647,7 +679,6 @@ impl World {
             in_combat: player.is_in_combat(),
             pending_teleport: player.pending_teleport.is_some(),
             reinforce_squad: player.reinforce_squad,
-            squad_orders: player.squads.clone(),
             own_buildings,
             own_ruins,
             gens,
@@ -670,6 +701,8 @@ impl World {
             own_archers,
             own_titans,
             own_combat_power,
+            active_squad_power,
+            active_squad_slots,
             defending_unit_power,
             garrison_count,
             live_squads,
@@ -683,7 +716,6 @@ impl World {
             visible_enemy_engines_count,
             visible_enemy_units,
             attractors,
-            visible_essence,
             red_fog,
             top3_positions,
         })

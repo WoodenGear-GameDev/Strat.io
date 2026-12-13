@@ -197,10 +197,15 @@ impl World {
         let mut total_assigned = 0_usize;
         let mut mismatch: Option<(u32, u8)> = None;
 
-        for b in &view.own_buildings {
-            if b.kind != 3 {
-                continue;
-            }
+        // V11: Sort barracks by level ascending so constrained Lv1 barracks fill Raider quota first
+        let mut own_barracks: Vec<&super::memory::OwnBuildingInfo> = view
+            .own_buildings
+            .iter()
+            .filter(|b| b.kind == 3)
+            .collect();
+        own_barracks.sort_unstable_by_key(|b| (b.level, b.id));
+
+        for b in own_barracks {
             let max_type: usize = match b.level {
                 3.. => 2,
                 2 => 1,
