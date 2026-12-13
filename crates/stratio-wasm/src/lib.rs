@@ -13,6 +13,54 @@ use wasm_bindgen::prelude::wasm_bindgen;
 use camera::Camera;
 use input::PointerTracker;
 
+/// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
+/// Хранит распарсенный один раз при старте `BalanceConfig`, камеру и трекер указателей.
+#[wasm_bindgen]
+pub struct ClientApp {
+    balance: BalanceConfig,
+    camera: Camera,
+    pointer: PointerTracker,
+}
+
+/// Типизированная структура параметров арены для первичной отрисовки в PixiJS.
+#[wasm_bindgen]
+pub struct ArenaConfig {
+    /// Радиус описанной окружности одного гекса в мировых пикселях.
+    pub hex_size: f32,
+    /// Радиус Кольца 1 от центра арены `(0, 0)`.
+    pub ring1_radius: f32,
+    /// Радиус Кольца 2 от центра арены `(0, 0)`.
+    pub ring2_radius: f32,
+    /// Внешний радиус Кольца 3 и всей арены.
+    pub map_radius: f32,
+    /// Радиус обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`), граница `allowVisionClamp`.
+    pub vision_radius: f32,
+}
+
+/// Готовые параметры трансформации контейнера `world` в PixiJS (`world.position` и `world.scale`).
+#[wasm_bindgen]
+pub struct CameraView {
+    /// Экранный сдвиг контейнера `world` по X (`view_w / 2 - cam.x * zoom`).
+    pub offset_x: f32,
+    /// Экранный сдвиг контейнера `world` по Y (`view_h / 2 - cam.y * zoom`).
+    pub offset_y: f32,
+    /// Текущий масштаб камеры (`0.55..=1.85`).
+    pub zoom: f32,
+}
+
+/// Результат привязки курсора к ближайшему гексу сетки для отрисовки подсветки (hover).
+#[wasm_bindgen]
+pub struct HexSnap {
+    /// Аксиальная координата `q` гекса под курсором.
+    pub q: i32,
+    /// Аксиальная координата `r` гекса под курсором.
+    pub r: i32,
+    /// Мировая координата X центра этого гекса.
+    pub center_x: f32,
+    /// Мировая координата Y центра этого гекса.
+    pub center_y: f32,
+}
+
 #[wasm_bindgen]
 impl ClientApp {
     /// Создаёт главный контроллер клиента: один раз при старте парсит `balance/world.toml`
@@ -109,7 +157,7 @@ impl ClientApp {
         self.pointer.on_up(pointer_id);
     }
 
-    /// Отменяет касание, прерванное системой или браузером (`PointerEvent.pointercancel`).
+    /// Отменяет касание, прерванное системой или браузером (`pointercancel`).
     pub fn pointer_cancel(&mut self, pointer_id: i32) {
         self.pointer.on_cancel(pointer_id);
     }
@@ -139,52 +187,4 @@ impl ClientApp {
     fn vision_radius(&self) -> f32 {
         self.balance.world.zone_base_radius + self.balance.world.base_vision_extra
     }
-}
-
-/// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
-/// Хранит распарсенный один раз при старте `BalanceConfig`, камеру и трекер указателей.
-#[wasm_bindgen]
-pub struct ClientApp {
-    balance: BalanceConfig,
-    camera: Camera,
-    pointer: PointerTracker,
-}
-
-/// Типизированная структура параметров арены для первичной отрисовки в PixiJS.
-#[wasm_bindgen]
-pub struct ArenaConfig {
-    /// Радиус описанной окружности одного гекса в мировых пикселях.
-    pub hex_size: f32,
-    /// Радиус Кольца 1 от центра арены `(0, 0)`.
-    pub ring1_radius: f32,
-    /// Радиус Кольца 2 от центра арены `(0, 0)`.
-    pub ring2_radius: f32,
-    /// Внешний радиус Кольца 3 и всей арены.
-    pub map_radius: f32,
-    /// Радиус обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`), граница `allowVisionClamp`.
-    pub vision_radius: f32,
-}
-
-/// Готовые параметры трансформации контейнера `world` в PixiJS (`world.position` и `world.scale`).
-#[wasm_bindgen]
-pub struct CameraView {
-    /// Экранный сдвиг контейнера `world` по X (`view_w / 2 - cam.x * zoom`).
-    pub offset_x: f32,
-    /// Экранный сдвиг контейнера `world` по Y (`view_h / 2 - cam.y * zoom`).
-    pub offset_y: f32,
-    /// Текущий масштаб камеры (`0.55..=1.85`).
-    pub zoom: f32,
-}
-
-/// Результат привязки курсора к ближайшему гексу сетки для отрисовки подсветки (hover).
-#[wasm_bindgen]
-pub struct HexSnap {
-    /// Аксиальная координата `q` гекса под курсором.
-    pub q: i32,
-    /// Аксиальная координата `r` гекса под курсором.
-    pub r: i32,
-    /// Мировая координата X центра этого гекса.
-    pub center_x: f32,
-    /// Мировая координата Y центра этого гекса.
-    pub center_y: f32,
 }

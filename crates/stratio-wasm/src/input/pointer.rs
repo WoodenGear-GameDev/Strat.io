@@ -3,6 +3,44 @@
 
 use crate::camera::Camera;
 
+/// Максимум одновременно отслеживаемых указателей (2 пальца для pinch-zoom).
+const MAX_ACTIVE_POINTERS: usize = 2;
+/// Порог начала перетаскивания для мыши и пера (CSS-пиксели).
+const MOUSE_DRAG_THRESHOLD_PX: f32 = 6.0;
+/// Порог начала перетаскивания для сенсорного экрана (CSS-пиксели).
+const TOUCH_DRAG_THRESHOLD_PX: f32 = 12.0;
+/// Минимальное расстояние между пальцами (CSS-пиксели), ниже которого зум не делит на почти ноль.
+const MIN_PINCH_DIST_PX: f32 = 1.0;
+
+/// Состояние ввода указателями (мышь, перо, 1–2 пальца тача).
+pub struct PointerTracker {
+    /// Список нажатых сейчас указателей (не больше `MAX_ACTIVE_POINTERS`).
+    active: Vec<ActivePointer>,
+    /// Стал ли текущий 1-пальцевый жест перетаскиванием (пройден порог `threshold_px`).
+    dragging: bool,
+    /// Предыдущий замер 2-пальцевого пинча (`Some(...)`, пока на экране ровно 2 пальца, иначе `None`).
+    prev_pinch: Option<PinchState>,
+}
+
+/// Один активный указатель (кнопка мыши или палец, прижатый к экрану).
+struct ActivePointer {
+    id: i32,
+    start_x: f32,
+    start_y: f32,
+    x: f32,
+    y: f32,
+    threshold_px: f32,
+}
+
+/// Геометрия пары пальцев в момент `pinch-zoom`: экранная середина и расстояние между ними.
+/// `#[derive(Clone, Copy)]` разрешает дёшево копировать эти 3 числа (12 байт) при чтении из `Option`.
+#[derive(Clone, Copy)]
+struct PinchState {
+    mid_x: f32,
+    mid_y: f32,
+    dist: f32,
+}
+
 impl PointerTracker {
     /// Создаёт пустой трекер без активных касаний.
     pub fn new() -> Self {
@@ -187,42 +225,4 @@ impl PointerTracker {
         }
         None
     }
-}
-
-/// Максимум одновременно отслеживаемых указателей (2 пальца для pinch-zoom).
-const MAX_ACTIVE_POINTERS: usize = 2;
-/// Порог начала перетаскивания для мыши и пера (CSS-пиксели).
-const MOUSE_DRAG_THRESHOLD_PX: f32 = 6.0;
-/// Порог начала перетаскивания для сенсорного экрана (CSS-пиксели).
-const TOUCH_DRAG_THRESHOLD_PX: f32 = 12.0;
-/// Минимальное расстояние между пальцами (CSS-пиксели), ниже которого зум не делит на почти ноль.
-const MIN_PINCH_DIST_PX: f32 = 1.0;
-
-/// Состояние ввода указателями (мышь, перо, 1–2 пальца тача).
-pub struct PointerTracker {
-    /// Список нажатых сейчас указателей (не больше `MAX_ACTIVE_POINTERS`).
-    active: Vec<ActivePointer>,
-    /// Стал ли текущий 1-пальцевый жест перетаскиванием (пройден порог `threshold_px`).
-    dragging: bool,
-    /// Предыдущий замер 2-пальцевого пинча (`Some(...)`, пока на экране ровно 2 пальца, иначе `None`).
-    prev_pinch: Option<PinchState>,
-}
-
-/// Один активный указатель (кнопка мыши или палец, прижатый к экрану).
-struct ActivePointer {
-    id: i32,
-    start_x: f32,
-    start_y: f32,
-    x: f32,
-    y: f32,
-    threshold_px: f32,
-}
-
-/// Геометрия пары пальцев в момент `pinch-zoom`: экранная середина и расстояние между ними.
-/// `#[derive(Clone, Copy)]` разрешает дёшево копировать эти 3 числа (12 байт) при чтении из `Option`.
-#[derive(Clone, Copy)]
-struct PinchState {
-    mid_x: f32,
-    mid_y: f32,
-    dist: f32,
 }
