@@ -62,6 +62,10 @@ pub struct PacketOutcome {
 #[derive(Default)]
 pub struct MatchData {
     pub server_tick: u32,
+    /// Фактическая частота тиков сервера (TPS), пересчитывается раз в 1 с по `snap.tick`.
+    pub server_tps: f32,
+    /// Опорная точка 1-секундного окна замера TPS `(anchor_tick, anchor_ms)`.
+    tps_anchor: Option<(u32, u32)>,
     pub score: u32,
     pub under_attack: bool,
     pub my_shield: Option<ShieldSnapshot>,
@@ -243,6 +247,17 @@ impl NetClient {
                 economy.energy = snap.energy;
                 economy.essence = snap.essence;
                 self.data.server_tick = snap.tick;
+                match self.data.tps_anchor {
+                    Some((prev_tick, prev_ms)) => {
+                        let dt_ms = now_ms.saturating_sub(prev_ms);
+                        if dt_ms >= 1000 {
+                            let d_ticks = snap.tick.saturating_sub(prev_tick) as f32;
+                            self.data.server_tps = d_ticks * 1000.0 / dt_ms as f32;
+                            self.data.tps_anchor = Some((snap.tick, now_ms));
+                        }
+                    }
+                    None => self.data.tps_anchor = Some((snap.tick, now_ms)),
+                }
                 self.data.score = snap.score;
                 self.data.under_attack = snap.under_attack;
                 self.data.drones = snap.drones;

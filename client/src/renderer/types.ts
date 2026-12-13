@@ -190,6 +190,7 @@ export interface UiState {
   toast_text?: string | null;
   rtt_ms: number;
   fps: number;
+  server_tps: number;
   server_tick: number;
   entities_count: number;
   leaderboard_text: string;

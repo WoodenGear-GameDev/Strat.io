@@ -160,7 +160,11 @@ export function mountHudPanel(actions: HudActions): HudBridge {
 
       if (dbgOpen) {
         const ping = s.rtt_ms >= 0 ? `${s.rtt_ms} мс` : "—";
-        setText(dbgPanel, `Ping: ${ping} | FPS: ${s.fps} | Тик: ${s.server_tick} | Сущн: ${s.entities_count}`);
+        const tps = s.server_tps > 0 ? s.server_tps.toFixed(1) : "—";
+        setText(
+          dbgPanel,
+          `Ping: ${ping} | FPS: ${s.fps} | TPS: ${tps} | Тик: ${s.server_tick} | Сущн: ${s.entities_count}`,
+        );
       }
 
       const hasLb = s.leaderboard_text.length > 0;
