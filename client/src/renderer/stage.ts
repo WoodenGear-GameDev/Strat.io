@@ -21,6 +21,11 @@ export function mountStage(app: Application, engine: ClientApp): void {
     drawRings(rings, arena);
     world.addChild(rings);
 
+    // Открытая строительная сетка базы (7 гексов вокруг Ядра Lv1) под Ядром и подсветкой.
+    const openGrid = new Graphics();
+    drawOpenHexes(openGrid, unitVertices, engine.open_hex_centers(), arena.hex_size);
+    world.addChild(openGrid);
+
     const hqHex = new Graphics();
     drawScaledPoly(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
     world.addChild(hqHex);
@@ -183,10 +188,14 @@ function updateHover(
 }
 
 /**
- * Рисует 3 концентрических контура арены и тонкий круг обзора базы (`vision_radius`),
- * чтобы на экране была видна граница ограничения камеры `allowVisionClamp`.
+ * Рисует 3 концентрических контура арены, круг обзора базы (`vision_radius`)
+ * и минимальную окружность Вельцля (`welzl_*`) вокруг открытых гексов `open_hexes`.
  */
 function drawRings(graphics: Graphics, arena: ArenaConfig): void {
+  graphics
+    .circle(arena.welzl_x, arena.welzl_y, arena.welzl_radius)
+    .stroke({ width: 2, color: 0x22c55e, alpha: 0.45 });
+
   graphics
     .circle(0, 0, arena.vision_radius)
     .stroke({ width: 2, color: 0x38bdf8, alpha: 0.25 });
@@ -202,6 +211,30 @@ function drawRings(graphics: Graphics, arena: ArenaConfig): void {
   graphics
     .circle(0, 0, arena.map_radius)
     .stroke({ width: 22, color: 0xef4444, alpha: 0.75 });
+}
+
+/**
+ * Рисует полупрозрачные контуры всех открытых гексов базы (`open_hexes`).
+ * `centers` приходит из Rust плоским массивом `[x0, y0, x1, y1, ...]`.
+ */
+function drawOpenHexes(
+  graphics: Graphics,
+  unitVertices: Float32Array,
+  centers: Float32Array,
+  hexSize: number,
+): void {
+  for (let c = 0; c < centers.length; c += 2) {
+    const cx = centers[c];
+    const cy = centers[c + 1];
+    const poly: number[] = [];
+    for (let i = 0; i < unitVertices.length; i += 2) {
+      poly.push(cx + unitVertices[i] * hexSize, cy + unitVertices[i + 1] * hexSize);
+    }
+    graphics
+      .poly(poly)
+      .fill({ color: 0x38bdf8, alpha: 0.05 })
+      .stroke({ width: 1.5, color: 0x38bdf8, alpha: 0.28 });
+  }
 }
 
 /**
