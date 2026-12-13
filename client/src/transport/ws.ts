@@ -1,29 +1,27 @@
 /**
- * Бинарный WebSocket-транспорт клиента для подключения к `stratio-game` (`?dev=1`).
- * Опирается на docs/network_and_meta.md §1 и docs/roadmap.md (Этап A.4):
- * - без `?dev=1` клиент работает в локальной оффлайн-песочнице;
- * - с `?dev=1` (опционально `&name=Player1&ws=ws://127.0.0.1:8081/ws`) открывает бинарный WS,
- *   шлёт `Join`, выгружает исходящие пакеты из WASM и каждые 2 с меряет RTT.
+ * Бинарный WebSocket-транспорт клиента: всегда подключается к игровой ноде `stratio-game`.
+ * Опциональные URL-параметры для локального теста: `?name=Player1&ws=ws://127.0.0.1:8081/ws`.
  */
 import type { StageHandle } from "../renderer/stage";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
-const DEFAULT_DEV_WS_URL = "ws://127.0.0.1:8081/ws";
+const DEFAULT_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
 /**
- * Если в URL задан `?dev=1`, подключает клиента к локальной игровой ноде `stratio-game`.
- * Возвращает колбэк `flushOutgoing()`, который сцена вызывает после действий игрока.
+ * Подключает клиента к `stratio-game` по бинарному WebSocket.
+ * Возвращает колбэк `flushOutgoing()`, который сцена и кнопки вызывают после команд игрока.
  */
-export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => void {
+export function connectGameSocket(
+  engine: ClientApp,
+  stage: StageHandle,
+  onStatus: (text: string | null) => void,
+): () => void {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("dev") !== "1") {
-    return () => {};
-  }
+  const wsUrl = params.get("ws") || DEFAULT_WS_URL;
+  const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
 
-  const wsUrl = params.get("ws") || DEFAULT_DEV_WS_URL;
-  const nickname = params.get("name") || `Dev_${Math.floor(Math.random() * 900 + 100)}`;
-
+  onStatus(`Подключение к ${wsUrl}...`);
   const ws = new WebSocket(wsUrl);
   ws.binaryType = "arraybuffer";
 
@@ -45,6 +43,7 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
   ws.addEventListener("open", () => {
     engine.enable_online(nickname);
     flushOutgoing();
+    onStatus(null);
     document.title = `Stratio | ${nickname}`;
 
     pingTimer = window.setInterval(() => {
@@ -82,7 +81,8 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
     }
     engine.on_disconnect();
     stage.redrawBase();
-    document.title = "Stratio (disconnected)";
+    onStatus(`Нет связи с сервером (${wsUrl})`);
+    document.title = "Stratio (нет связи с stratio-game)";
   });
 
   return flushOutgoing;

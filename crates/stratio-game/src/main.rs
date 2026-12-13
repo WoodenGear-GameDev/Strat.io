@@ -5,6 +5,7 @@
 
 mod loop_20hz;
 mod outbound;
+mod visibility;
 mod ws;
 
 use axum::Router;

@@ -22,3 +22,32 @@ max_players = 40
 spawn_points_count = 96
 spawn_min_radius = 450.0
 spawn_max_radius = 1800.0
+
+# Щиты базы (40 с спавн / 15 с ап Ядра), физическое выталкивание и гравитация колец (docs/architecture.md §4, §7, §8).
+spawn_protection_sec = 40.0
+hq_upgrade_shield_sec = 15.0
+shield_push_extra_radius = 18.0
+shield_push_impulse = 165.0
+shield_reflect_mult = 1.4
+zone_lv2_radius = 145.0
+ring_margin = 60.0
+gravity_pull_strength = 900.0
+max_base_speed = 155.0
+zone_repulsion_strength = 120.0
+teleport_zone_clearance = 40.0
+teleport_node_clearance = 50.0
+
+# Гиперпрыжок (docs/architecture.md §8).
+teleport_base_cost = 27.0
+teleport_module_cost = 8.0
+teleport_dist_factor = 0.05
+teleport_ring_penalty = 0.08
+teleport_charge_sec = 1.05
+teleport_patrol_pull_speed = 320.0
+
+# Обзор, серверный туман войны и лидерборд (docs/network_and_meta.md §3).
+node_vision_extra = 220.0
+turret_vision_per_turret = 20.0
+turret_vision_cap = 240.0
+server_fog_pad = 36.0
+minimap_leader_min_score = 1400.0

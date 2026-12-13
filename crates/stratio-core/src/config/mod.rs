@@ -6,6 +6,7 @@
 use serde::Deserialize;
 
 use crate::building::BuildingKind;
+use crate::drone::DroneKind;
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {
@@ -15,6 +16,10 @@ pub struct BalanceConfig {
     pub buildings: BuildingsConfig,
     /// Параметры экономики (старт, продажа, ремонт) из `balance/economy.toml`.
     pub economy: EconomyConfig,
+    /// Параметры 3 типов дронов и правила руления/колец из `balance/drones.toml`.
+    pub drones: DronesConfig,
+    /// Боевые параметры (3 режима Турели, ближний бой, награды, красный туман) из `balance/combat.toml`.
+    pub combat: CombatConfig,
 }
 
 /// Поля из `balance/world.toml`, реально используемые в текущем коде (Just-In-Time).
@@ -43,6 +48,29 @@ pub struct WorldConfig {
     pub spawn_min_radius: f32,
     /// Максимальный радиус спавна баз внутри Кольца 1.
     pub spawn_max_radius: f32,
+    pub spawn_protection_sec: f32,
+    pub hq_upgrade_shield_sec: f32,
+    pub shield_push_extra_radius: f32,
+    pub shield_push_impulse: f32,
+    pub shield_reflect_mult: f32,
+    pub zone_lv2_radius: f32,
+    pub ring_margin: f32,
+    pub gravity_pull_strength: f32,
+    pub max_base_speed: f32,
+    pub zone_repulsion_strength: f32,
+    pub teleport_zone_clearance: f32,
+    pub teleport_node_clearance: f32,
+    pub teleport_base_cost: f32,
+    pub teleport_module_cost: f32,
+    pub teleport_dist_factor: f32,
+    pub teleport_ring_penalty: f32,
+    pub teleport_charge_sec: f32,
+    pub teleport_patrol_pull_speed: f32,
+    pub node_vision_extra: f32,
+    pub turret_vision_per_turret: f32,
+    pub turret_vision_cap: f32,
+    pub server_fog_pad: f32,
+    pub minimap_leader_min_score: f32,
 }
 
 /// Все параметры зданий из `balance/buildings.toml`.
@@ -69,6 +97,7 @@ pub struct BuildingsConfig {
 /// что в TOML заданы ровно 3 уровня.
 #[derive(Deserialize)]
 pub struct BuildingSpec {
+    pub radius: f32,
     pub levels: [BuildingLevelConfig; 3],
 }
 
@@ -83,12 +112,24 @@ pub struct BuildingLevelConfig {
     pub essence_cost: f32,
     /// Максимальный запас здоровья (HP) на этом уровне.
     pub hp: f32,
+    /// Масса модуля (участвует в скорости базы на Движках).
+    #[serde(default)]
+    pub mass: f32,
+    /// Тяга Движка (суммируется по всем Движкам базы).
+    #[serde(default)]
+    pub thrust: f32,
     /// Вклад модуля в базовый лимит Энергии `energy_cap`.
     #[serde(default)]
     pub energy_cap: f32,
     /// Пассивная генерация Энергии в секунду.
     #[serde(default)]
     pub income_per_sec: f32,
+    /// Базовый интервал спавна дрона в секундах (используется у Казармы).
+    #[serde(default)]
+    pub spawn_interval_sec: f32,
+    /// Локальный лимит снабжения одной Казармы (`3 / 4 / 6` по уровням).
+    #[serde(default)]
+    pub supply_cap: u8,
 }
 
 /// Параметры экономики из `balance/economy.toml`.
@@ -102,17 +143,136 @@ pub struct EconomyConfig {
     pub repair_min_duration_sec: f32,
 }
 
+/// Параметры дронов и полярного руления из `balance/drones.toml`.
+#[derive(Deserialize)]
+pub struct DronesConfig {
+    pub cross_ring_speed_step: f32,
+    pub cross_ring_speed_floor: f32,
+    pub cross_ring_dps_per_tier: f32,
+    pub unit_vision_radius: f32,
+    pub manual_arrive_radius: f32,
+    pub dock_extra_hexes: f32,
+    pub garrison_alarm_sec: f32,
+    pub garrison_alarm_extra_radius: f32,
+    pub raider: DroneSpec,
+    pub shooter: DroneSpec,
+    pub titan: DroneSpec,
+}
+
+/// Характеристики одного типа дрона (Рейдер / Стрелок / Титан).
+#[derive(Deserialize)]
+pub struct DroneSpec {
+    pub cost: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub damage: f32,
+    pub attack_cooldown_sec: f32,
+    pub speed: f32,
+    pub range: f32,
+    pub aggro_range: f32,
+    pub supply_cost: u8,
+    pub spawn_interval_mult: f32,
+    pub min_barracks_level: u8,
+    pub recoil_unit: f32,
+    pub bounce_building: f32,
+    pub coll_bounce_building: f32,
+}
+
+/// Боевые параметры из `balance/combat.toml`.
+#[derive(Deserialize)]
+pub struct CombatConfig {
+    pub raider_fortified_dmg_mult: f32,
+    pub raider_generator_dmg_mult: f32,
+    pub titan_self_recoil_mult: f32,
+    pub titan_vs_enemy_recoil_mult: f32,
+    pub urgent_defense_range: f32,
+    pub unit_kill_energy_refund_ratio: f32,
+    pub building_kill_energy_refund_ratio: f32,
+    pub hq_kill_energy_min: f32,
+    pub drone_kill_score_mult: f32,
+    pub module_kill_score_mult: f32,
+    pub module_kill_essence_energy_ratio: f32,
+    pub special_module_kill_essence_ratio: f32,
+    pub node_kill_score: f32,
+    pub cascade_kill_reward_mult: f32,
+    pub ring3_kill_bonus: f32,
+    pub hq_kill_score_by_level: [f32; 3],
+    pub hq_kill_essence_base_by_level: [f32; 3],
+    pub hq_kill_essence_vault_share: f32,
+    pub combat_heat_cluster_radius: f32,
+    pub combat_heat_max_spots: usize,
+    pub combat_heat_ttl_sec: f32,
+    pub turret_autocannon: TurretModeSpec,
+    pub turret_plasma: TurretModeSpec,
+    pub turret_siege: TurretModeSpec,
+}
+
+/// Характеристики одного из 3 режимов Турели.
+#[derive(Deserialize)]
+pub struct TurretModeSpec {
+    pub min_level: u8,
+    pub levels: Vec<TurretModeLevelConfig>,
+}
+
+/// Параметры выстрела Турели на конкретном уровне режима.
+#[derive(Deserialize)]
+pub struct TurretModeLevelConfig {
+    pub damage: f32,
+    pub fire_rate: f32,
+    pub range: f32,
+    pub shot_cost: f32,
+    pub splash_radius: f32,
+    pub splash_dmg_ratio: f32,
+    pub building_dmg_mult: f32,
+}
+
+impl CombatConfig {
+    /// Возвращает спецификацию режима Турели (`0` Автопушка, `1` Плазма, `2` Осадная).
+    pub fn turret_mode(&self, mode: u8) -> &TurretModeSpec {
+        match mode {
+            1 => &self.turret_plasma,
+            2 => &self.turret_siege,
+            _ => &self.turret_autocannon,
+        }
+    }
+
+    /// Возвращает параметры выстрела Турели в режиме `mode` на уровне `level` (`1..=3`).
+    pub fn turret_level_stats(&self, mode: u8, level: u8) -> &TurretModeLevelConfig {
+        let spec = self.turret_mode(mode);
+        let idx = level
+            .saturating_sub(spec.min_level)
+            .min((spec.levels.len().saturating_sub(1)) as u8) as usize;
+        &spec.levels[idx]
+    }
+}
+
+impl DronesConfig {
+    /// Возвращает характеристики дрона вида `kind`.
+    pub fn spec(&self, kind: DroneKind) -> &DroneSpec {
+        match kind {
+            DroneKind::Raider => &self.raider,
+            DroneKind::Shooter => &self.shooter,
+            DroneKind::Titan => &self.titan,
+        }
+    }
+}
+
 impl BuildingsConfig {
-    /// Возвращает характеристики модуля `kind` на уровне `level` (`1..=3`).
-    pub fn level(&self, kind: BuildingKind, level: u8) -> &BuildingLevelConfig {
-        let spec = match kind {
+    /// Возвращает спецификацию модуля `kind` (радиус и массив уровней).
+    pub fn spec(&self, kind: BuildingKind) -> &BuildingSpec {
+        match kind {
             BuildingKind::Hq => &self.hq,
             BuildingKind::Generator => &self.generator,
             BuildingKind::Turret => &self.turret,
             BuildingKind::Barracks => &self.barracks,
             BuildingKind::Node => &self.node,
             BuildingKind::Engine => &self.engine,
-        };
+        }
+    }
+
+    /// Возвращает характеристики модуля `kind` на уровне `level` (`1..=3`).
+    pub fn level(&self, kind: BuildingKind, level: u8) -> &BuildingLevelConfig {
+        let spec = self.spec(kind);
         let index = (level.clamp(1, 3) - 1) as usize;
         &spec.levels[index]
     }
@@ -124,6 +284,8 @@ impl BalanceConfig {
         let world_toml = include_str!("../../../../balance/world.toml");
         let buildings_toml = include_str!("../../../../balance/buildings.toml");
         let economy_toml = include_str!("../../../../balance/economy.toml");
+        let drones_toml = include_str!("../../../../balance/drones.toml");
+        let combat_toml = include_str!("../../../../balance/combat.toml");
 
         let world: WorldConfig =
             toml::from_str(world_toml).expect("balance/world.toml должен быть валидным TOML");
@@ -131,11 +293,17 @@ impl BalanceConfig {
             .expect("balance/buildings.toml должен быть валидным TOML");
         let economy: EconomyConfig =
             toml::from_str(economy_toml).expect("balance/economy.toml должен быть валидным TOML");
+        let drones: DronesConfig =
+            toml::from_str(drones_toml).expect("balance/drones.toml должен быть валидным TOML");
+        let combat: CombatConfig =
+            toml::from_str(combat_toml).expect("balance/combat.toml должен быть валидным TOML");
 
         Self {
             world,
             buildings,
             economy,
+            drones,
+            combat,
         }
     }
 }
