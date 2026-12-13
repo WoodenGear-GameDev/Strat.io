@@ -5,12 +5,18 @@
  */
 import { Application } from "pixi.js";
 import { mountStage } from "./renderer/stage";
+import { startMockTransport } from "./transport/mock";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
-/** Инициализирует WASM-мост, создаёт `ClientApp` и монтирует сцену PixiJS v8. */
+/** Инициализирует WASM-мост (или `?mock=1` без WASM/сервера) и запускает клиент. */
 async function bootstrap(): Promise<void> {
+  if (isMockMode()) {
+    startMockTransport();
+    return;
+  }
+
   // Сначала загружаем бинарник .wasm — до этого вызывать конструкторы/функции Rust нельзя.
   await initWasm();
 
@@ -30,4 +36,9 @@ async function bootstrap(): Promise<void> {
   // и хранит состояние камеры `База` в памяти WASM.
   const engine = new ClientApp(app.screen.width, app.screen.height);
   mountStage(app, engine);
+}
+
+/** Проверяет наличие `?mock=1` в query-параметрах URL. */
+function isMockMode(): boolean {
+  return new URLSearchParams(window.location.search).get("mock") === "1";
 }

@@ -34,9 +34,11 @@
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
-| `client/src/main.ts` | Загружает WASM, создаёт `new ClientApp(w, h)` и передаёт в `mountStage`. |
+| `client/src/main.ts` | При `?mock=1` запускает `startMockTransport()`, иначе грузит WASM и монтирует `stage.ts`. |
+| `client/src/hud/bridge.ts` | Контракт `HudBridge` (`HudState`, `HudAction`, `createHudBridge`) между движком и DOM-HUD. |
+| `client/src/transport/mock.ts` | Автономный `?mock=1` транспорт: тестовые данные в `HudBridge` и реакция на действия HUD. |
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.3.1 завершён:** добавлены 3 фиксированных ромба `Rhombus(0..=2)` в `stratio-core` (`grid/rhombus.rs`) и подсветка ближайшего сектора-ромба под курсором.
-- Следующий микрошаг — **A.3.2** (`open_hexes` диска Ядра + минимальная окружность Вельцля `grid/welzl.rs` и отрисовка открытой сетки базы).
+- **Микрошаг B.1.1 завершён:** оформлен контракт `HudBridge` (`client/src/hud/bridge.ts`) и автономный режим `?mock=1` (`client/src/transport/mock.ts` + ветка в `client/src/main.ts`).
+- Следующие шаги — **A.3.2** (`open_hexes` + Вельцль) и **B.1.2** (адаптация DOM-HUD поверх `HudBridge`).
