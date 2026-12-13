@@ -1,7 +1,7 @@
 //! Трекер указателей (`PointerEvent`): единая обработка мыши, пера и 1–2 пальцев тача.
 //! Опирается на docs/client_and_controls.md §3 (пороги клик/драг 6/12 CSS-px и 2-пальцевый `pinch-zoom + пан`).
 
-use crate::camera::Camera;
+use crate::camera::{Camera, VisionCircle};
 
 /// Максимум одновременно отслеживаемых указателей (2 пальца для pinch-zoom).
 const MAX_ACTIVE_POINTERS: usize = 2;
@@ -116,7 +116,7 @@ impl PointerTracker {
         screen_x: f32,
         screen_y: f32,
         camera: &mut Camera,
-        vision_radius: f32,
+        vision_circles: &[VisionCircle],
     ) -> bool {
         // Если этого `pointer_id` нет среди нажатых (например, мышь просто наведена на канвас) —
         // камеру не трогаем.
@@ -144,10 +144,10 @@ impl PointerTracker {
                     self.dragging = true;
                 }
 
-                camera.pan_by_screen(dx, dy, vision_radius);
+                camera.pan_by_screen(dx, dy, vision_circles);
                 true
             }
-            2 => self.apply_pinch(camera, vision_radius),
+            2 => self.apply_pinch(camera, vision_circles),
             _ => false,
         }
     }
@@ -174,7 +174,7 @@ impl PointerTracker {
 
     /// Применяет одновременный пан (по сдвигу центра) и зум (по изменению расстояния)
     /// между двумя активными пальцами.
-    fn apply_pinch(&mut self, camera: &mut Camera, vision_radius: f32) -> bool {
+    fn apply_pinch(&mut self, camera: &mut Camera, vision_circles: &[VisionCircle]) -> bool {
         let Some(curr) = self.current_pinch() else {
             return false;
         };
@@ -188,13 +188,13 @@ impl PointerTracker {
         // 1. Пан камеры на сдвиг средней точки между пальцами.
         let mid_dx = curr.mid_x - prev.mid_x;
         let mid_dy = curr.mid_y - prev.mid_y;
-        camera.pan_by_screen(mid_dx, mid_dy, vision_radius);
+        camera.pan_by_screen(mid_dx, mid_dy, vision_circles);
 
         // 2. Зум строго к текущему центру пинча `(curr.mid_x, curr.mid_y)`.
         // Защита `MIN_PINCH_DIST_PX` не даёт поделить на ноль, если пальцы почти соприкоснулись.
         if prev.dist >= MIN_PINCH_DIST_PX && curr.dist >= MIN_PINCH_DIST_PX {
             let factor = curr.dist / prev.dist;
-            camera.zoom_at(curr.mid_x, curr.mid_y, factor, vision_radius);
+            camera.zoom_at(curr.mid_x, curr.mid_y, factor, vision_circles);
         }
 
         self.prev_pinch = Some(curr);

@@ -5,8 +5,10 @@
 
 pub mod building;
 pub mod config;
+pub mod drone;
 pub mod economy;
 pub mod grid;
+pub mod world;
 
 // Реэкспорт, чтобы внешние крейты писали `stratio_core::BalanceConfig`
 // вместо более длинного `stratio_core::config::BalanceConfig`.

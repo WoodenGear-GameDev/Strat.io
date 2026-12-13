@@ -1,57 +1,43 @@
 # Живая карта текущего кода
 
-> Обновляется на Шаге 4 каждого микрошага (см. `AGENTS.md` §3). Жёсткий лимит файла — **60 строк**.
+> Обновляется на Шаге 4 каждого шага (`AGENTS.md` §3). Жёсткий лимит файла — **60 строк**.
 
 ## Точка входа
-- Клиент: `client/index.html` → `client/src/main.ts` (`cd client && npm run dev` → `http://127.0.0.1:5173`).
-- Проверка и сборка WASM + клиента: `node scripts/verify.mjs`.
+- Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (онлайн-тест: `?dev=1&name=P1`, мок HUD: `?mock=1`).
+- Сервер: `DEV_BYPASS_AUTH=1 cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`).
+- Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
 ## Сквозная цепочка исполнения
-- `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (`BalanceConfig::embedded()`, `BaseGrid`, `EconomyState`, `Camera`, `PointerTracker`, `BrushState`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, динамические `openGrid`, `welzlRing`, `buildingsLayer`, `hoverContainer`).
-- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, единый клик/свайп `BrushState` + буфер `+1.5` гекса, ПКМ) / `key*` (`1–5`, `U`/`R`/`X`/`Esc`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` (`step_income`, `step_repairs`, `step_ruins`, `WASD`) + `hover_hex()` → `applyCamera` + цветное превью.
+- Старт: `index.html` → `main.ts` (4 кнопки + мини-панель Казармы; или `?mock=1` `startMockTransport()` + `mountHud()`) → `initWasm()` → `ClientApp` → `mountStage` (`stage.ts`) → `connectDevSocket` (`ws.ts`).
+- Кадр/сеть: `pointer*`/`double_tap`/`key*` → `ClientApp` (`tools`/`squad`/`camera`/`net`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `outbound.rs`) → `Snapshot` + replay → `redrawBase` + `drones.ts` (дроны, полярная дуга, ретикл).
 
 ## Живые файлы в репозитории
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
-| `rust-toolchain.toml` | Фиксирует канал Rust (`stable`) и таргет `wasm32-unknown-unknown`. |
-| `Cargo.toml` | Корневой Rust-воркспейс (`crates/stratio-core`, `crates/stratio-wasm`). |
-| `scripts/verify.mjs` | Адаптивный гейт сборки (`cargo check`, `wasm-pack`, `tsc`, `vite build`). |
-| `balance/world.toml` | Параметры мира: `hex_size`, 3 кольца, `zone_base_radius`, `base_vision_extra`, `camera_wasd_speed`. |
-| `balance/buildings.toml` | Характеристики 6 видов модулей × 3 уровня (`cost`, `essence_cost`, `hp`, `energy_cap`, `income_per_sec`, `1.45`, `ruin_sec`). |
-| `balance/economy.toml` | Параметры экономики: `starting_energy`, возвраты продажи (`75%/50%`) и параметры ремонта. |
-| `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
-| `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `building`, `config`, `economy`, `grid` и реэкспорт `BalanceConfig`. |
-| `crates/stratio-core/src/building/mod.rs` | Подключает и реэкспортирует `cascade`, `model`, `placement` и `upgrade`. |
-| `crates/stratio-core/src/building/cascade.rs` | BFS-каскад от Ядра (`collapse_disconnected`), вражеское разрушение (`destroy_building`) и таймер руин (`step_ruins`). |
-| `crates/stratio-core/src/building/model.rs` | `BuildingKind`, `SlotId`, `Building` (уровень, HP, вложения, ремонт) и `BaseGrid` (`ruins`, `rebuild_open_hexes`). |
-| `crates/stratio-core/src/building/placement.rs` | Таблица `HEX_EDGES`, `adjacent_live_slots`, запрет Узла до Ядра Lv3, блокировка руинами и `can_place`. |
-| `crates/stratio-core/src/building/upgrade.rs` | Операции базы: `build`, `can_upgrade`, `upgrade`, `sell` (с каскадом без руин), `start_repair`, `step_repairs`. |
-| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `world.toml`, `buildings.toml` и `economy.toml`. |
-| `crates/stratio-core/src/economy/mod.rs` | `EconomyState` (Энергия до `energy_cap`, Эссенция), пассивный доход и цены (`1.45^N`). |
-| `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial`, `rhombus` и `welzl`. |
-| `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка `(q, r)`, `cube_round`, `core_hex_radius`, `insert_hex_disk` (`hex_distance`). |
-| `crates/stratio-core/src/grid/rhombus.rs` | 3 фиксированных ромба `Rhombus(0..=2)`, `unit_hex_vertex`, `unit_rhombus_vertices`, `nearest_rhombus`. |
-| `crates/stratio-core/src/grid/welzl.rs` | Минимальная окружность Вельцля по центрам `open_hexes` + `hex_size`. |
-| `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`ActiveTool`, свайп-инструменты, буфер `+1.5` гекса, камера, `buildings()`, `hover_hex()`). |
-| `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
-| `crates/stratio-wasm/src/input/mod.rs` | Подключает и реэкспортирует модуль ввода (`BrushState`, `PointerTracker`, `HotkeyState`). |
-| `crates/stratio-wasm/src/input/brush.rs` | Свайп-кисть `BrushState`: интерполяция `< R_hex / 2` (`sample_segment`) и защита `processed_in_stroke`. |
-| `crates/stratio-wasm/src/input/pointer.rs` | Единый `PointerEvent` (пороги `6/12` px, 1-пальцевый пан, 2-пальцевый пинч, клик в `on_up`). |
-| `crates/stratio-wasm/src/input/hotkeys.rs` | Клавиатура ПК (`WASD`/Стрелки с нормализацией диагонали, `Space`/`Q`/`~`, сброс по `blur`). |
-| `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
-| `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
-| `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
-| `client/src/main.ts` | При `?mock=1` запускает `startMockTransport()` + `mountHud()`, иначе грузит WASM и `stage.ts`. |
-| `client/src/styles/hud.css` | Стили DOM-HUD 1 в 1 из прототипа (`--md-*`, `.hud-strip`, `DBG`, `.lb-panel`, `.building-card`, `.squad-bar`, `.hud-bottom`, `pointer: coarse`). |
-| `client/src/hud/bridge.ts`, `index.ts` | Контракт `HudBridge` (`HudState`, `HudAction`) и корневой `mountHud(root, bridge)` с блокировкой протекания событий. |
-| `client/src/hud/{stats,toolbar,tactical_bar,selection,leaderboard}.ts` | Виджеты HUD: статы + `Ядро` + `DBG`, тулбар, 4 тактические кнопки, карточка здания, топ-5 матча. |
-| `client/src/transport/mock.ts` | Автономный `?mock=1` транспорт: тестовые данные в `HudBridge` и реакция на действия HUD. |
-| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, `redrawBase` для сетки/Вельцля/зданий, превью) и события к `ClientApp`. |
+| `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 4 крейта воркспейса, адаптивный гейт сборки. |
+| `balance/world.toml` | `hex_size`, 3 кольца, обзор `455`, `camera_wasd_speed`, `max_players`, спираль спавна. |
+| `balance/{buildings,economy,drones}.toml` | 6 модулей × 3 ур. (Казарма `supply` `3/4/6`), экономика, 3 типа дронов и давление колец. |
+| `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (стройка, Казарма, отряд), `WorldSnapshot`, `DroneSnapshot`, `postcard`. |
+| `crates/stratio-core/{Cargo.toml,src/lib.rs}` | Чистое ядро (`building`, `config`, `drone`, `economy`, `grid`, `world`) и `BalanceConfig`. |
+| `crates/stratio-core/src/{config/mod.rs,economy/mod.rs}` | `BalanceConfig::embedded()` (`balance/*.toml`) и `EconomyState` (Энергия, Эссенция, `1.45^N`). |
+| `crates/stratio-core/src/building/{mod,model,placement}.rs` | `BuildingKind`, `SlotId`, `BaseGrid`, `HEX_EDGES`, запрет Узла до Lv3, `can_place`. |
+| `crates/stratio-core/src/building/{upgrade,cascade}.rs` | `build`/`upgrade`/`sell`/`repair`, `set_barracks_mode`, BFS-каскад и `step_ruins`. |
+| `crates/stratio-core/src/drone/{mod,model,spawner,steering}.rs` | 3 типа дронов, гарнизон/отряд, спавн по `supply` Казармы, полярное руление и давление колец. |
+| `crates/stratio-core/src/grid/{mod,axial,rhombus,welzl}.rs` | Аксиальная сетка `(q, r)`, 3 ромба `Rhombus(0..=2)` и окружность Вельцля по `open_hexes`. |
+| `crates/stratio-core/src/world/{mod,spawn,state}.rs` | Спираль подсолнуха Фогеля в Кольце 1, `WorldState`, `PlayerBase`, дроны и `step_tick`. |
+| `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (лимит `4` КБ), `DEV_BYPASS_AUTH`. |
+| `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | `mpsc` + `watch` Drop-oldest, таймаут `Join`, цикл `20` Гц и рассылка `WorldSnapshot`. |
+| `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | Тонкий фасад `ClientApp` для JS/TS (связывает `views`, `tools`, `squad`, `camera`, `net`). |
+| `crates/stratio-wasm/src/{views,tools,squad,net,camera}.rs` | `#[wasm_bindgen]` DTO, `ActiveTool`, `SquadState`, `NetClient`, камеры `База`/`Дроны`. |
+| `crates/stratio-wasm/src/input/{mod,brush,double_tap,pointer,hotkeys}.rs` | Свайп-кисть, тач-дабл-тап, `PointerEvent` (1/2 пальца) и хоткеи ПК. |
+| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), канвас и 4 тактические кнопки внизу. |
+| `client/src/{main.ts,styles/hud.css}` | Старт (`?mock=1` или WASM + `stage.ts` + `ws.ts`) и стили DOM-HUD из прототипа. |
+| `client/src/hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard}.ts` | Контракт `HudBridge` и виджеты HUD поверх него (`stats`, `DBG`, тулбар, 4 кнопки, карточка, топ-5). |
+| `client/src/renderer/{stage,drones}.ts` | Сцена PixiJS (`redrawBase`, hover), дроны 3 форм + полоски HP, полярная дуга и ретикл. |
+| `client/src/transport/{ws,mock}.ts` | Бинарный WebSocket (`?dev=1`, `outbox`, `ping`) и автономный `?mock=1` транспорт для HUD. |
 
 ## Текущий статус
-- **Микрошаг A.3.6 завершён:** добавлены режимы `ActiveTool` (`1–5`/`U`/`R`/`X`/`Esc`), свайп-кисть `input/brush.rs` (`< R_hex / 2`, `processed_in_stroke`), буфер `+1.5` гекса, ПКМ-отмена/пан и `redrawBase` (`openGrid` + `welzlRing` + `buildingsLayer`).
+- **Этап A.5 завершён:** дроны 3 типов (`balance/drones.toml`), Казарма, полярное руление, давление колец, 4 тактические кнопки, камера `Дроны`, тач-дабл-тап и рендер дронов.
 - **Этап B.1 (B.1.1–B.1.6) завершён:** готовы `HudBridge`, `?mock=1`, `stats`, `toolbar`, `tactical_bar`, `selection`, `leaderboard` и `hud.css`.
-- Следующие шаги — завершение **A.3** / **A.4** (`stratio-protocol` + `stratio-game`) и **B.2.1** (`crates/stratio-meta/` — SQLite WAL, `accounts`/`sessions`, `/health`).
+- Следующие шаги — **Этап A.6** (Турель, `hitscan`, Движки, Гиперпрыжок, смерть Ядра) и **Этап B.2** (`stratio-meta`: SQLite без миграций, таблицы + функции записи/чтения).

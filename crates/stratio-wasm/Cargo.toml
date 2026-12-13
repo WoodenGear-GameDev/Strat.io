@@ -8,4 +8,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 stratio-core = { path = "../stratio-core" }
+stratio-protocol = { path = "../stratio-protocol" }
 wasm-bindgen = "0.2"

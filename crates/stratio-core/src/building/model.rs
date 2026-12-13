@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::config::BalanceConfig;
+use crate::drone::DroneKind;
 use crate::grid::{self, AxialCoord, Rhombus};
 
 /// Вид модуля базы (6 типов из docs/architecture.md §6).
@@ -59,6 +60,12 @@ pub struct Building {
     pub essence_invested: f32,
     /// Активный плавный ремонт (`Some(...)`) либо отсутствие ремонта (`None`).
     pub repair: Option<RepairProgress>,
+    /// Пауза производства дронов (используется у Казармы).
+    pub barracks_paused: bool,
+    /// Выбранный тип дрона для спавна (используется у Казармы; по умолчанию Рейдер).
+    pub barracks_drone: DroneKind,
+    /// Накопленный таймер спавна следующего дрона в секундах (используется у Казармы).
+    pub spawn_timer_sec: f32,
 }
 
 /// Сетка одной базы: открытые для стройки гексы, живые модули и временные руины.
@@ -106,6 +113,9 @@ impl BaseGrid {
                 energy_invested: 0.0,
                 essence_invested: 0.0,
                 repair: None,
+                barracks_paused: false,
+                barracks_drone: DroneKind::Raider,
+                spawn_timer_sec: 0.0,
             },
         );
 
@@ -131,6 +141,11 @@ impl BaseGrid {
     /// Возвращает изменяемую ссылку на таблицу модулей (для операций в `building/`).
     pub(super) fn buildings_mut(&mut self) -> &mut HashMap<SlotId, Building> {
         &mut self.buildings
+    }
+
+    /// Возвращает изменяемую ссылку на конкретный модуль (нужно спавнеру Казарм).
+    pub fn building_mut(&mut self, slot: SlotId) -> Option<&mut Building> {
+        self.buildings.get_mut(&slot)
     }
 
     /// Возвращает ссылку на таблицу активных руин (`SlotId -> remaining_sec`).
@@ -180,5 +195,26 @@ impl BaseGrid {
                 grid::insert_hex_disk(slot.coord(), node_radius, &mut self.open_hexes);
             }
         }
+    }
+
+    /// Полностью заменяет здания и руины базы данными из авторитетного серверного снапшота
+    /// и пересчитывает открытые гексы `open_hexes`.
+    pub fn apply_snapshot(
+        &mut self,
+        buildings: Vec<(SlotId, Building)>,
+        ruins: Vec<(SlotId, f32)>,
+        balance: &BalanceConfig,
+    ) {
+        self.buildings.clear();
+        for (slot, building) in buildings {
+            self.buildings.insert(slot, building);
+        }
+
+        self.ruins.clear();
+        for (slot, remaining_sec) in ruins {
+            self.ruins.insert(slot, remaining_sec);
+        }
+
+        self.rebuild_open_hexes(balance);
     }
 }

@@ -1,8 +1,18 @@
 //! Обработка клавиатуры и горячих клавиш ПК (`stratio-wasm`).
-//! Опирается на docs/client_and_controls.md §3 (`WASD` / Стрелки для пана камеры,
-//! `Space` / `Q` / `~` для возврата камеры на Ядро).
+//! Опирается на docs/client_and_controls.md §3 (`WASD` / Стрелки, `Q`/`~`/`E`/`Tab`/`Space`/`F`/`H`).
 
-use crate::camera::Camera;
+/// Тактическая команда, вызванная однократным нажатием горячей клавиши.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    None,
+    PreventDefault,
+    FocusBase,
+    FocusDrones,
+    ToggleContext,
+    CenterCurrent,
+    ToggleAutoReinforce,
+    RecallHome,
+}
 
 /// Состояние зажатых клавиш движения камеры (`WASD` и Стрелки).
 ///
@@ -35,49 +45,47 @@ impl HotkeyState {
     }
 
     /// Обрабатывает нажатие клавиши по физическому коду браузера (`KeyboardEvent.code`).
-    ///
-    /// Возвращает `true`, если браузеру нужно вызвать `preventDefault()` (чтобы `Space` и Стрелки
-    /// не прокручивали страницу) и/или немедленно обновить трансформ камеры (`Space`/`Q`/`~`).
-    pub fn on_key_down(&mut self, code: &str, camera: &mut Camera) -> bool {
+    pub fn on_key_down(&mut self, code: &str) -> HotkeyAction {
         match code {
             "KeyW" => {
                 self.w = true;
-                false
+                HotkeyAction::None
             }
             "KeyS" => {
                 self.s = true;
-                false
+                HotkeyAction::None
             }
             "KeyA" => {
                 self.a = true;
-                false
+                HotkeyAction::None
             }
             "KeyD" => {
                 self.d = true;
-                false
+                HotkeyAction::None
             }
             "ArrowUp" => {
                 self.up = true;
-                true
+                HotkeyAction::PreventDefault
             }
             "ArrowDown" => {
                 self.down = true;
-                true
+                HotkeyAction::PreventDefault
             }
             "ArrowLeft" => {
                 self.left = true;
-                true
+                HotkeyAction::PreventDefault
             }
             "ArrowRight" => {
                 self.right = true;
-                true
+                HotkeyAction::PreventDefault
             }
-            // `Space` (центрирование) и `Q` / `~` (`Backquote` — контекст `База`) возвращают камеру на Ядро.
-            "Space" | "KeyQ" | "Backquote" => {
-                camera.reset_to_base();
-                true
-            }
-            _ => false,
+            "KeyQ" | "Backquote" => HotkeyAction::FocusBase,
+            "KeyE" => HotkeyAction::FocusDrones,
+            "Tab" => HotkeyAction::ToggleContext,
+            "Space" => HotkeyAction::CenterCurrent,
+            "KeyF" => HotkeyAction::ToggleAutoReinforce,
+            "KeyH" => HotkeyAction::RecallHome,
+            _ => HotkeyAction::None,
         }
     }
 
