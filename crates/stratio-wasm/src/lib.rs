@@ -5,9 +5,11 @@
 mod camera;
 mod input;
 
-use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 use stratio_core::BalanceConfig;
-use stratio_core::grid::{axial_to_pixel, pixel_to_axial};
+use stratio_core::grid::{
+    Rhombus, axial_to_pixel, nearest_rhombus, pixel_to_axial, unit_hex_vertex,
+    unit_rhombus_vertices,
+};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
@@ -55,13 +57,15 @@ pub struct CameraView {
     pub zoom: f32,
 }
 
-/// Результат привязки курсора к ближайшему гексу сетки для отрисовки подсветки (hover).
+/// Результат привязки курсора к ближайшему гексу и его сектору-ромбу для подсветки (hover).
 #[wasm_bindgen]
 pub struct HexSnap {
     /// Аксиальная координата `q` гекса под курсором.
     pub q: i32,
     /// Аксиальная координата `r` гекса под курсором.
     pub r: i32,
+    /// Номер ближайшего фиксированного ромба внутри этого гекса (`0`, `1` или `2`).
+    pub rhombus: u8,
     /// Мировая координата X центра этого гекса.
     pub center_x: f32,
     /// Мировая координата Y центра этого гекса.
@@ -102,16 +106,19 @@ impl ClientApp {
     /// На границе WASM `Vec<f32>` автоматически превращается в `Float32Array`.
     pub fn unit_hex_vertices(&self) -> Vec<f32> {
         let mut vertices = Vec::with_capacity(12);
-
-        // 6 вершин на окружности радиуса 1 с шагом 60° (FRAC_PI_3) и сдвигом -30° (-FRAC_PI_6),
-        // чтобы острые вершины смотрели строго вверх (-Y) и вниз (+Y).
         for i in 0..6 {
-            let angle = FRAC_PI_3 * (i as f32) - FRAC_PI_6;
-            vertices.push(angle.cos());
-            vertices.push(angle.sin());
+            let (vx, vy) = unit_hex_vertex(i);
+            vertices.push(vx);
+            vertices.push(vy);
         }
-
         vertices
+    }
+
+    /// Возвращает 4 вершины одного из 3 фиксированных ромбов (`sector = 0, 1, 2`) в радиусе `1.0`
+    /// в плоском массиве из 8 чисел `[x0, y0, x1, y1, x2, y2, x3, y3]`.
+    pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> {
+        let rhombus = Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0);
+        unit_rhombus_vertices(rhombus).to_vec()
     }
 
     /// Возвращает текущее экранное положение и масштаб мирового контейнера `world` для PixiJS.
@@ -224,11 +231,13 @@ impl ClientApp {
         let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
         let hex_size = self.balance.world.hex_size;
         let coord = pixel_to_axial(world_x, world_y, hex_size);
+        let rhombus = nearest_rhombus(world_x, world_y, coord, hex_size);
         let (center_x, center_y) = axial_to_pixel(coord, hex_size);
 
         Some(HexSnap {
             q: coord.q,
             r: coord.r,
+            rhombus: rhombus as u8,
             center_x,
             center_y,
         })

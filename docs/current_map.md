@@ -9,7 +9,7 @@
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
 - Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, Ядро, `hoverHex`).
-- Ввод и кадр: `wheel` / `pointer*` / `key*` / `blur` → `ClientApp` (`PointerTracker`, `HotkeyState`); `app.ticker` (60–144 FPS) → `tick_frame(dt <= 0.1)` (`WASD`/Стрелки) + `hover_hex()` (`last_cursor` → `pixel_to_axial`/`axial_to_pixel`) → `applyCamera` + `hoverHex`.
+- Ввод и кадр: `wheel` / `pointer*` / `key*` / `blur` → `ClientApp` (`PointerTracker`, `HotkeyState`); `app.ticker` (60–144 FPS) → `tick_frame(dt <= 0.1)` (`WASD`/Стрелки) + `hover_hex()` (`pixel_to_axial`, `nearest_rhombus`) → `applyCamera` + `hoverHex` (с 3 дочерними ромбами).
 
 ## Живые файлы в репозитории
 
@@ -22,8 +22,9 @@
 | `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
 | `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `config`, `grid` и реэкспорт `BalanceConfig`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `balance/world.toml`. |
-| `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial` (`AxialCoord`, `pixel_to_axial`, `axial_to_pixel`). |
+| `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial` и `rhombus`. |
 | `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка pointy-top `(q, r)` и кубическое округление `cube_round`. |
+| `crates/stratio-core/src/grid/rhombus.rs` | 3 фиксированных ромба `Rhombus(0..=2)`, `unit_hex_vertex`, `unit_rhombus_vertices`, `nearest_rhombus`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
 | `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig`, `Camera`, `PointerTracker`, `HotkeyState`, `tick_frame`), экспорт в TS. |
 | `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
@@ -37,5 +38,5 @@
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
-- **Этап A.2 полностью завершён (A.2.6):** `BalanceConfig`, 3 кольца, аксиальная сетка, камера `База` (`allowVisionClamp`), единый `PointerEvent` + 2-пальцевый пинч, `WASD`/хоткеи и цикл `tick_frame(dt)` с пересчётом `hover`.
-- Следующий этап — **Этап A.3** (модули прототипа, `3` фиксированных ромба `Rhombus(0..=2)`, Вельцль по `open_hexes`, экономика, свайп-инструменты и BFS-каскад — пойдём микрошагами с **A.3.1**).
+- **Микрошаг A.3.1 завершён:** добавлены 3 фиксированных ромба `Rhombus(0..=2)` в `stratio-core` (`grid/rhombus.rs`) и подсветка ближайшего сектора-ромба под курсором.
+- Следующий микрошаг — **A.3.2** (`open_hexes` диска Ядра + минимальная окружность Вельцля `grid/welzl.rs` и отрисовка открытой сетки базы).

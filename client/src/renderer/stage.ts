@@ -22,18 +22,30 @@ export function mountStage(app: Application, engine: ClientApp): void {
     world.addChild(rings);
 
     const hqHex = new Graphics();
-    drawHex(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
+    drawScaledPoly(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
     world.addChild(hqHex);
 
     const hoverHex = new Graphics();
-    drawHex(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.22);
+    drawScaledPoly(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.14);
     hoverHex.visible = false;
+
+    // Вкладываем 3 фиксированных ромба внутрь `hoverHex`: они двигаются вместе с ним,
+    // а в `updateHover` мы просто включаем видимость того сектора (0, 1 или 2), который выбрал Rust.
+    const hoverRhombuses: Graphics[] = [];
+    for (let sector = 0; sector < 3; sector += 1) {
+      const rhombus = new Graphics();
+      const rhombusVerts = engine.unit_rhombus_vertices(sector);
+      drawScaledPoly(rhombus, rhombusVerts, arena.hex_size, 0x38bdf8, 0xe0f2fe, 0.35);
+      rhombus.visible = false;
+      hoverHex.addChild(rhombus);
+      hoverRhombuses.push(rhombus);
+    }
     world.addChild(hoverHex);
 
     app.stage.addChild(world);
     applyCamera(world, engine);
 
-    bindStageEvents(app, world, hoverHex, engine);
+    bindStageEvents(app, world, hoverHex, hoverRhombuses, engine);
   } finally {
     arena.free();
   }
@@ -44,6 +56,7 @@ function bindStageEvents(
   app: Application,
   world: Container,
   hoverHex: Graphics,
+  hoverRhombuses: Graphics[],
   engine: ClientApp,
 ): void {
   // Переводит координаты события браузера в CSS-пиксели относительно левого верхнего угла канваса.
@@ -128,7 +141,7 @@ function bindStageEvents(
     if (engine.tick_frame(dtSec)) {
       applyCamera(world, engine);
     }
-    updateHover(hoverHex, engine);
+    updateHover(hoverHex, hoverRhombuses, engine);
   });
 }
 
@@ -144,10 +157,14 @@ function applyCamera(world: Container, engine: ClientApp): void {
 }
 
 /**
- * Спрашивает у Rust ближайший гекс под последней позицией курсора и двигает `hoverHex`.
+ * Спрашивает у Rust ближайший гекс и ромб под последней позицией курсора и двигает `hoverHex`.
  * Если курсор за пределами канваса, `engine.hover_hex()` возвращает `undefined` (из `Option::None`).
  */
-function updateHover(hoverHex: Graphics, engine: ClientApp): void {
+function updateHover(
+  hoverHex: Graphics,
+  hoverRhombuses: Graphics[],
+  engine: ClientApp,
+): void {
   const snap = engine.hover_hex();
   if (snap === undefined) {
     hoverHex.visible = false;
@@ -157,6 +174,9 @@ function updateHover(hoverHex: Graphics, engine: ClientApp): void {
   try {
     hoverHex.position.set(snap.center_x, snap.center_y);
     hoverHex.visible = true;
+    for (let i = 0; i < hoverRhombuses.length; i += 1) {
+      hoverRhombuses[i].visible = i === snap.rhombus;
+    }
   } finally {
     snap.free();
   }
@@ -185,10 +205,10 @@ function drawRings(graphics: Graphics, arena: ArenaConfig): void {
 }
 
 /**
- * Масштабирует единичные вершины из WASM и рисует заливку с контуром гекса
- * вокруг его локального центра `(0, 0)`.
+ * Масштабирует единичные вершины многоугольника (гекса — 12 чисел, ромба — 8 чисел)
+ * и рисует заливку с контуром вокруг локального центра `(0, 0)`.
  */
-function drawHex(
+function drawScaledPoly(
   graphics: Graphics,
   unitVertices: Float32Array,
   radius: number,
@@ -196,7 +216,7 @@ function drawHex(
   strokeColor: number,
   fillAlpha: number,
 ): void {
-  // Умножаем все 12 чисел `[x0, y0, ...]` на `radius` одним циклом (равномерный масштаб от (0, 0)).
+  // Умножаем все координаты `[x0, y0, ...]` на `radius` одним циклом (равномерный масштаб от (0, 0)).
   const scaledPoints: number[] = [];
   for (let i = 0; i < unitVertices.length; i += 1) {
     scaledPoints.push(unitVertices[i] * radius);
