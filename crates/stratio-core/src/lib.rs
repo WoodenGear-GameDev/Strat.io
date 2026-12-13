@@ -5,6 +5,7 @@
 
 pub mod building;
 pub mod config;
+pub mod economy;
 pub mod grid;
 
 // Реэкспорт, чтобы внешние крейты писали `stratio_core::BalanceConfig`

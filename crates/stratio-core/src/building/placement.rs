@@ -43,8 +43,11 @@ const HEX_EDGES: [HexEdge; 6] = [
 
 /// Проверяет, можно ли построить модуль `kind` в слот `slot` на базе `grid`.
 pub fn can_place(grid: &BaseGrid, slot: SlotId, kind: BuildingKind) -> bool {
-    // 1. Ядро нельзя построить вручную.
+    // 1. Ядро нельзя построить вручную; Узел открывается только с Ядра Lv3.
     if kind == BuildingKind::Hq {
+        return false;
+    }
+    if kind == BuildingKind::Node && grid.hq_level() < 3 {
         return false;
     }
 

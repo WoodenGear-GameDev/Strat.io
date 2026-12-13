@@ -5,10 +5,16 @@
 
 use serde::Deserialize;
 
+use crate::building::BuildingKind;
+
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {
     /// Параметры мира и геометрии арены из `balance/world.toml`.
     pub world: WorldConfig,
+    /// Характеристики 6 видов модулей × 3 уровня из `balance/buildings.toml`.
+    pub buildings: BuildingsConfig,
+    /// Параметры экономики (старт, продажа, ремонт) из `balance/economy.toml`.
+    pub economy: EconomyConfig,
 }
 
 /// Поля из `balance/world.toml`, реально используемые в текущем коде (Just-In-Time).
@@ -31,24 +37,95 @@ pub struct WorldConfig {
     pub camera_wasd_speed: f32,
 }
 
+/// Все параметры зданий из `balance/buildings.toml`.
+#[derive(Deserialize)]
+pub struct BuildingsConfig {
+    /// Радиус открываемых гексов вокруг живого Узла (`balance.json: node_hex_radius`).
+    pub node_hex_radius: i32,
+    /// Множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Узла.
+    pub node_cost_mult: f32,
+    /// Множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Движка.
+    pub engine_cost_mult: f32,
+    pub hq: BuildingSpec,
+    pub generator: BuildingSpec,
+    pub turret: BuildingSpec,
+    pub barracks: BuildingSpec,
+    pub node: BuildingSpec,
+    pub engine: BuildingSpec,
+}
+
+/// Характеристики одного вида здания на 3 уровнях (Lv1, Lv2, Lv3).
+/// Фиксированный массив `[BuildingLevelConfig; 3]` заставляет `serde` проверить при старте,
+/// что в TOML заданы ровно 3 уровня.
+#[derive(Deserialize)]
+pub struct BuildingSpec {
+    pub levels: [BuildingLevelConfig; 3],
+}
+
+/// Характеристики одного уровня здания.
+/// `#[serde(default)]` подставляет `0.0`, если поле опущено в TOML (например `energy_cap` у Турели).
+#[derive(Deserialize)]
+pub struct BuildingLevelConfig {
+    /// Стоимость постройки Lv1 или апгрейда на этот уровень в Энергии.
+    pub cost: f32,
+    /// Стоимость постройки Lv1 или апгрейда на этот уровень в Эссенции.
+    #[serde(default)]
+    pub essence_cost: f32,
+    /// Максимальный запас здоровья (HP) на этом уровне.
+    pub hp: f32,
+    /// Вклад модуля в базовый лимит Энергии `energy_cap`.
+    #[serde(default)]
+    pub energy_cap: f32,
+    /// Пассивная генерация Энергии в секунду.
+    #[serde(default)]
+    pub income_per_sec: f32,
+}
+
+/// Параметры экономики из `balance/economy.toml`.
+#[derive(Deserialize)]
+pub struct EconomyConfig {
+    pub starting_energy: f32,
+    pub sell_refund_ratio: f32,
+    pub essence_sell_refund_ratio: f32,
+    pub repair_energy_per_hp: f32,
+    pub repair_full_duration_sec: f32,
+    pub repair_min_duration_sec: f32,
+}
+
+impl BuildingsConfig {
+    /// Возвращает характеристики модуля `kind` на уровне `level` (`1..=3`).
+    pub fn level(&self, kind: BuildingKind, level: u8) -> &BuildingLevelConfig {
+        let spec = match kind {
+            BuildingKind::Hq => &self.hq,
+            BuildingKind::Generator => &self.generator,
+            BuildingKind::Turret => &self.turret,
+            BuildingKind::Barracks => &self.barracks,
+            BuildingKind::Node => &self.node,
+            BuildingKind::Engine => &self.engine,
+        };
+        let index = (level.clamp(1, 3) - 1) as usize;
+        &spec.levels[index]
+    }
+}
+
 impl BalanceConfig {
     /// Собирает конфиг баланса из вшитых на этапе компиляции файлов `balance/*.toml`.
-    ///
-    /// Если в `balance/world.toml` допущена синтаксическая ошибка или неверный тип поля,
-    /// парсинг завершится паникой с понятным сообщением (`.expect(...)`), чтобы сломанный
-    /// баланс обнаруживался немедленно при запуске.
     pub fn embedded() -> Self {
-        // `include_str!` читает файл с диска во время компиляции и встраивает его текст
-        // прямо в бинарник как строку `&'static str`. Это работает даже в браузерном WASM.
         let world_toml = include_str!("../../../../balance/world.toml");
+        let buildings_toml = include_str!("../../../../balance/buildings.toml");
+        let economy_toml = include_str!("../../../../balance/economy.toml");
 
-        // `toml::from_str` через `serde` разбирает текст TOML и заполняет `WorldConfig`.
-        // Возвращается `Result<WorldConfig, Error>`: `.expect(...)` достаёт готовое значение
-        // из `Ok(...)` или останавливает программу с текстом ошибки при `Err(...)`.
         let world: WorldConfig =
             toml::from_str(world_toml).expect("balance/world.toml должен быть валидным TOML");
+        let buildings: BuildingsConfig = toml::from_str(buildings_toml)
+            .expect("balance/buildings.toml должен быть валидным TOML");
+        let economy: EconomyConfig =
+            toml::from_str(economy_toml).expect("balance/economy.toml должен быть валидным TOML");
 
-        // Возвращаем собранный `BalanceConfig` (в Rust последняя строка без `;` — это return).
-        Self { world }
+        Self {
+            world,
+            buildings,
+            economy,
+        }
     }
 }

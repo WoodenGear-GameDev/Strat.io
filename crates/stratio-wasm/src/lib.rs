@@ -7,6 +7,7 @@ mod input;
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
+use stratio_core::economy::{self, EconomyState};
 use stratio_core::grid::{self, Rhombus};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -23,6 +24,7 @@ const MAX_FRAME_DT_SEC: f32 = 0.1;
 pub struct ClientApp {
     balance: BalanceConfig,
     base: BaseGrid,
+    economy: EconomyState,
     selected_build: BuildingKind,
     camera: Camera,
     pointer: PointerTracker,
@@ -101,9 +103,13 @@ impl ClientApp {
     /// Атрибут `#[wasm_bindgen(constructor)]` позволяет вызывать его в TS как `new ClientApp(w, h)`.
     #[wasm_bindgen(constructor)]
     pub fn new(view_w: f32, view_h: f32) -> Self {
+        let balance = BalanceConfig::embedded();
+        let base = BaseGrid::new(&balance);
+        let economy = EconomyState::new(&balance);
         Self {
-            balance: BalanceConfig::embedded(),
-            base: BaseGrid::new(),
+            balance,
+            base,
+            economy,
             selected_build: BuildingKind::Generator,
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
@@ -149,10 +155,10 @@ impl ClientApp {
         let hex_size = self.balance.world.hex_size;
         let mut list = Vec::with_capacity(self.base.buildings().len());
 
-        for (&slot, &kind) in self.base.buildings() {
+        for (&slot, building) in self.base.buildings() {
             let (center_x, center_y) = grid::axial_to_pixel(slot.coord(), hex_size);
             list.push(BuildingView {
-                kind: building_kind_code(kind),
+                kind: building_kind_code(building.kind),
                 center_x,
                 center_y,
                 rhombus: slot_rhombus_code(slot),
@@ -241,7 +247,13 @@ impl ClientApp {
         };
 
         let slot = self.slot_at_screen(screen_x, screen_y);
-        self.base.place(slot, self.selected_build)
+        building::build(
+            &mut self.base,
+            &mut self.economy,
+            slot,
+            self.selected_build,
+            &self.balance,
+        )
     }
 
     /// Отменяет касание, прерванное системой или браузером (`pointercancel`).
@@ -298,6 +310,9 @@ impl ClientApp {
     /// Возвращает `true`, если камера сдвинулась в этом кадре.
     pub fn tick_frame(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
+        self.economy.step_income(&self.base, &self.balance, dt);
+        building::step_repairs(&mut self.base, dt);
+
         let Some((dir_x, dir_y)) = self.hotkeys.move_direction() else {
             return false;
         };
@@ -323,7 +338,9 @@ impl ClientApp {
         let coord = slot.coord();
         let hex_size = self.balance.world.hex_size;
         let (center_x, center_y) = grid::axial_to_pixel(coord, hex_size);
-        let can_place = building::can_place(&self.base, slot, self.selected_build);
+        let cost = economy::build_cost(&self.base, self.selected_build, &self.balance);
+        let can_place = building::can_place(&self.base, slot, self.selected_build)
+            && self.economy.can_afford(cost);
 
         Some(HexSnap {
             q: coord.q,
