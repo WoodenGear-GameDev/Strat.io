@@ -8,7 +8,7 @@
 
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, Ядро, `hoverHex`).
+- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455` + круг Вельцля + 7 открытых гексов, Ядро, `hoverHex`).
 - Ввод и кадр: `wheel` / `pointer*` / `key*` / `blur` → `ClientApp` (`PointerTracker`, `HotkeyState`); `app.ticker` (60–144 FPS) → `tick_frame(dt <= 0.1)` (`WASD`/Стрелки) + `hover_hex()` (`pixel_to_axial`, `nearest_rhombus`) → `applyCamera` + `hoverHex` (с 3 дочерними ромбами).
 
 ## Живые файлы в репозитории
@@ -22,9 +22,10 @@
 | `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
 | `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `config`, `grid` и реэкспорт `BalanceConfig`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `balance/world.toml`. |
-| `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial` и `rhombus`. |
-| `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка pointy-top `(q, r)` и кубическое округление `cube_round`. |
+| `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial`, `rhombus` и `welzl`. |
+| `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка `(q, r)`, `cube_round`, `core_hex_radius`, `insert_hex_disk` (`hex_distance`). |
 | `crates/stratio-core/src/grid/rhombus.rs` | 3 фиксированных ромба `Rhombus(0..=2)`, `unit_hex_vertex`, `unit_rhombus_vertices`, `nearest_rhombus`. |
+| `crates/stratio-core/src/grid/welzl.rs` | Минимальная окружность Вельцля по центрам `open_hexes` + `hex_size`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
 | `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig`, `Camera`, `PointerTracker`, `HotkeyState`, `tick_frame`), экспорт в TS. |
 | `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
@@ -40,5 +41,6 @@
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
+- **Микрошаг A.3.2 завершён:** добавлены `open_hexes` диска Ядра (`insert_hex_disk`), минимальная окружность Вельцля по центрам `open_hexes` + `hex_size` (`grid/welzl.rs`) и отрисовка открытой строительной сетки + зелёного круга Вельцля.
 - **Микрошаг B.1.1 завершён:** оформлен контракт `HudBridge` (`client/src/hud/bridge.ts`) и автономный режим `?mock=1` (`client/src/transport/mock.ts` + ветка в `client/src/main.ts`).
-- Следующие шаги — **A.3.2** (`open_hexes` + Вельцль) и **B.1.2** (адаптация DOM-HUD поверх `HudBridge`).
+- Следующие шаги — **A.3.3** (`balance/buildings.toml`, модель модулей, правило общего ребра `placement.rs`) и **B.1.2** (адаптация DOM-HUD поверх `HudBridge`).

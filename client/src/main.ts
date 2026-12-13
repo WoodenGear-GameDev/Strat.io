@@ -22,11 +22,15 @@ async function bootstrap(): Promise<void> {
 
   const app = new Application();
 
-  // В PixiJS v8 рендерер (WebGL/WebGPU) выбирается асинхронно через init(),
-  // а resizeTo: window автоматически подстраивает размер канваса под окно.
+  // В PixiJS v8 рендерер (WebGL/WebGPU) выбирается асинхронно через init():
+  // - `resolution` поднимает внутренний буфер до HiDPI-экрана (кап 2x бережёт мобильный GPU);
+  // - `autoDensity: true` оставляет логические координаты `app.screen` и `PointerEvent` в CSS-пикселях;
+  // - `resizeTo: window` автоматически подстраивает размер канваса под окно.
   await app.init({
     background: "#0b0f17",
     antialias: true,
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    autoDensity: true,
     resizeTo: window,
   });
 

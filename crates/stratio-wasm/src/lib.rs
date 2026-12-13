@@ -5,10 +5,12 @@
 mod camera;
 mod input;
 
+use std::collections::HashSet;
+
 use stratio_core::BalanceConfig;
 use stratio_core::grid::{
-    Rhombus, axial_to_pixel, nearest_rhombus, pixel_to_axial, unit_hex_vertex,
-    unit_rhombus_vertices,
+    AxialCoord, Rhombus, axial_to_pixel, core_hex_radius, insert_hex_disk, nearest_rhombus,
+    open_hexes_enclosing_circle, pixel_to_axial, unit_hex_vertex, unit_rhombus_vertices,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -44,6 +46,12 @@ pub struct ArenaConfig {
     pub map_radius: f32,
     /// Радиус обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`), граница `allowVisionClamp`.
     pub vision_radius: f32,
+    /// Центр X минимальной окружности Вельцля по `open_hexes`.
+    pub welzl_x: f32,
+    /// Центр Y минимальной окружности Вельцля по `open_hexes`.
+    pub welzl_y: f32,
+    /// Радиус минимальной окружности Вельцля по `open_hexes` (база для `R_dock` и патруля).
+    pub welzl_radius: f32,
 }
 
 /// Готовые параметры трансформации контейнера `world` в PixiJS (`world.position` и `world.scale`).
@@ -89,16 +97,37 @@ impl ClientApp {
         }
     }
 
-    /// Возвращает базовую геометрию арены и радиус обзора Ядра Lv1 из уже загруженного `self.balance`.
+    /// Возвращает базовую геометрию арены, радиус обзора Ядра Lv1 и окружность Вельцля по `open_hexes`.
     pub fn arena_config(&self) -> ArenaConfig {
         let world = &self.balance.world;
+        let open_hexes = self.open_hexes();
+        let welzl = open_hexes_enclosing_circle(&open_hexes, world.hex_size);
         ArenaConfig {
             hex_size: world.hex_size,
             ring1_radius: world.ring1_radius,
             ring2_radius: world.ring2_radius,
             map_radius: world.map_radius,
             vision_radius: self.vision_radius(),
+            welzl_x: welzl.x,
+            welzl_y: welzl.y,
+            welzl_radius: welzl.radius,
         }
+    }
+
+    /// Возвращает мировые центры всех открытых гексов базы (`open_hexes`)
+    /// в плоском массиве `[x0, y0, x1, y1, ...]` для отрисовки строительной сетки.
+    pub fn open_hex_centers(&self) -> Vec<f32> {
+        let hex_size = self.balance.world.hex_size;
+        let open_hexes = self.open_hexes();
+        let mut centers = Vec::with_capacity(open_hexes.len() * 2);
+
+        for coord in open_hexes {
+            let (cx, cy) = axial_to_pixel(coord, hex_size);
+            centers.push(cx);
+            centers.push(cy);
+        }
+
+        centers
     }
 
     /// Возвращает координаты 6 вершин правильного pointy-top гекса (радиус `1.0`)
@@ -241,6 +270,13 @@ impl ClientApp {
             center_x,
             center_y,
         })
+    }
+
+    /// Собирает множество открытых гексов Ядра Lv1 (диск радиуса `1` = 7 гексов).
+    fn open_hexes(&self) -> HashSet<AxialCoord> {
+        let mut open = HashSet::new();
+        insert_hex_disk(AxialCoord { q: 0, r: 0 }, core_hex_radius(1), &mut open);
+        open
     }
 
     /// Внутренний расчёт радиуса обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`).
