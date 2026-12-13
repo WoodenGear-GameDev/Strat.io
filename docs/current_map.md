@@ -3,7 +3,7 @@
 > Обновляется на Шаге 4 каждого шага (`AGENTS.md` §3). Жёсткий лимит файла — **60 строк**.
 
 ## Точка входа
-- Сервер: `DEV_BYPASS_AUTH=1 cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`).
+- Сервер: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` временно `true`).
 - Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (подключается к `stratio-game` сразу; опционально `?name=P1&ws=...`).
 - Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
@@ -16,6 +16,7 @@
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
 | `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 4 крейта воркспейса, адаптивный гейт сборки. |
+| `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat}.toml` | 3 типа дронов, давление колец, 3 режима Турели, контактный бой, награды, красный туман. |
 | `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (всё PvP, `MatchLeaderboard`, `GameOver`), `WorldSnapshot`, `postcard`. |

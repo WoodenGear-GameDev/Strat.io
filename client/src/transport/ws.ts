@@ -4,7 +4,7 @@
  */
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
-const DEFAULT_WS_URL = "ws://127.0.0.1:8081/ws";
+const DEV_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
 export function connectGameSocket(
@@ -12,7 +12,7 @@ export function connectGameSocket(
   onStatus: (text: string | null) => void,
 ): () => void {
   const params = new URLSearchParams(window.location.search);
-  const wsUrl = params.get("ws") || DEFAULT_WS_URL;
+  const wsUrl = params.get("ws") || defaultWsUrl();
   const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
 
   onStatus(`Подключение к ${wsUrl}...`);
@@ -70,4 +70,18 @@ export function connectGameSocket(
   });
 
   return flushOutgoing;
+}
+
+/**
+ * Выбирает дефолтный адрес WebSocket:
+ * - в локальном `vite dev`/`preview` (`localhost:5173` или `127.0.0.1:5173`) — прямо на `stratio-game` (`:8081`);
+ * - на VPS за обратным прокси (Nginx/Caddy) — на тот же хост по `/ws` с `wss:` на HTTPS или `ws:` на HTTP.
+ */
+function defaultWsUrl(): string {
+  const { protocol, hostname, host, port } = window.location;
+  if ((hostname === "127.0.0.1" || hostname === "localhost") && port === "5173") {
+    return DEV_WS_URL;
+  }
+  const wsProto = protocol === "https:" ? "wss:" : "ws:";
+  return `${wsProto}//${host}/ws`;
 }
