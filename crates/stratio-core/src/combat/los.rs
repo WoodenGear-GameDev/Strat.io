@@ -1,5 +1,6 @@
 //! Простая проверка линии огня (`LoS`) для `hitscan`-выстрелов (docs/architecture.md §8).
-//! Сначала проверяем пересечение отрезка с кругом Вельцля вражеской базы, затем — с её живыми зданиями.
+//! Сначала проверяем пересечение отрезка с кэшированным кругом Вельцля вражеской базы,
+//! затем — с её живыми зданиями.
 
 use crate::building::SlotId;
 use crate::config::BalanceConfig;
@@ -32,9 +33,6 @@ pub fn segment_hits_circle(
 
 /// Ищет ближайшее к точке стрельбы `(from_x, from_y)` живое здание базы `target_base`,
 /// которое пересекает луч к `target_slot` (включая само `target_slot`).
-///
-/// Если на пути луча стоит внешний модуль базы (например, Генератор или Турель перед Ядром),
-/// возвращает слот этого преграждающего модуля — так работает `Shared Breach Target` и честный LoS.
 pub fn first_hit_building_on_ray(
     from_x: f32,
     from_y: f32,
@@ -52,8 +50,7 @@ pub fn first_hit_building_on_ray(
     let tx = target_base.x + tcx;
     let ty = target_base.y + tcy;
 
-    // Быстрая проверка: пересекает ли луч хотя бы круг Вельцля вражеской базы.
-    let welzl = grid::open_hexes_enclosing_circle(target_base.grid.open_hexes(), hex_size);
+    let welzl = target_base.grid.welzl();
     if !segment_hits_circle(
         from_x,
         from_y,

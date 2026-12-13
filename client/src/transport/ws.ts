@@ -8,10 +8,6 @@ import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 const DEFAULT_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
-/**
- * Подключает клиента к `stratio-game` по бинарному WebSocket.
- * Возвращает колбэк `flushOutgoing()`, который сцена и кнопки вызывают после команд игрока.
- */
 export function connectGameSocket(
   engine: ClientApp,
   stage: StageHandle,
@@ -29,11 +25,7 @@ export function connectGameSocket(
     if (ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    while (true) {
-      const packet = engine.take_outgoing();
-      if (packet === undefined) {
-        break;
-      }
+    for (let packet = engine.take_outgoing(); packet !== undefined; packet = engine.take_outgoing()) {
       ws.send(packet);
     }
   };
@@ -57,11 +49,8 @@ export function connectGameSocket(
     if (!(event.data instanceof ArrayBuffer)) {
       return;
     }
-    const bytes = new Uint8Array(event.data);
-    const changed = engine.on_server_packet(bytes, performance.now() >>> 0);
-    if (changed) {
-      stage.applyCamera();
-      stage.redrawBase();
+    if (engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0)) {
+      stage.markBaseDirty();
     }
     const err = engine.take_last_error();
     if (err !== undefined) {
@@ -80,7 +69,7 @@ export function connectGameSocket(
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    stage.redrawBase();
+    stage.markBaseDirty();
     onStatus(`Нет связи с сервером (${wsUrl})`);
     document.title = "Stratio (нет связи с stratio-game)";
   });

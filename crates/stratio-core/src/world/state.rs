@@ -1,20 +1,44 @@
-//! Состояние одной игровой комнаты (`WorldState`) и баз всех подключённых игроков.
+//! Состояние одной игровой комнаты (`WorldState`) и конечные автоматы `PlayerBase`.
 //! Опирается на docs/architecture.md §5–§8: 6-фазный цикл тика `20` Гц.
 
 use std::collections::HashMap;
 
-use crate::building::{self, BaseGrid, SlotId};
-use crate::combat::{self, GameOverEvent, HitscanShotEvent, MeleeHitEvent, RedFogSpot};
+use crate::building::{self, ActionError, BaseGrid, BuildingKind, SlotId};
+use crate::combat::{self, GameOverEvent, HitscanShotEvent, MeleeHitEvent, RedFogSpot, TargetSlot};
 use crate::config::BalanceConfig;
-use crate::drone::{self, Drone, DroneRole, SquadTarget};
+use crate::drone::{self, Drone, DroneState, SquadOrder, SquadTarget};
 use crate::economy::EconomyState;
-use crate::grid;
-use crate::movement::{self, BaseDisk, TeleportCharge};
+use crate::movement::{self, BaseDisk};
 
 use super::spawn::{self, SpawnPoint};
 
 /// Количество цветов палитры игроков (циклически назначаются по `player_id`).
 const PLAYER_COLOR_COUNT: u8 = 8;
+
+/// Конечный автомат щита базы (исключает «вечный» иммунитет к давлению колец после истечения щита).
+#[derive(Clone, Copy, PartialEq)]
+pub enum BaseShield {
+    None,
+    /// Спавн-щит (`40` с при входе в комнату).
+    Spawn { remaining_sec: f32 },
+    /// Щит апа Ядра (`15` с) — на время действия также отключает давление колец для своих дронов.
+    HqUpgrade { remaining_sec: f32 },
+}
+
+/// Конечный автомат движения базы (исключает конфликт `BaseMove` во время зарядки телепорта).
+#[derive(Clone, Copy, PartialEq)]
+pub enum BaseMotion {
+    Idle,
+    MoveTo {
+        x: f32,
+        y: f32,
+    },
+    Teleporting {
+        target_x: f32,
+        target_y: f32,
+        remaining_sec: f32,
+    },
+}
 
 /// Полное состояние одной базы игрока в комнате.
 pub struct PlayerBase {
@@ -27,49 +51,17 @@ pub struct PlayerBase {
     pub economy: EconomyState,
     pub last_ack_seq: u32,
     pub auto_reinforce: bool,
-    pub squad_target: SquadTarget,
-    /// Был ли в текущем приказе хотя бы один живой дрон в отряде (чтобы пустой гарнизон не стирал цель).
-    pub squad_had_drones: bool,
-    /// Таймер спавн-щита (`40` с при старте).
-    pub spawn_shield_sec: f32,
-    /// Таймер щита апа Ядра (`15` с).
-    pub upgrade_shield_sec: f32,
-    /// Пока `true`, поле давления колец отключено для дронов владельца (снимается при выходе в кольцо).
-    pub hq_upgrade_shield: bool,
-    /// Точка назначения для движения базы на Движках (`BaseMove`).
-    pub move_target: Option<(f32, f32)>,
-    /// Активная зарядка Гиперпрыжка (`1.05` с).
-    pub teleport: Option<TeleportCharge>,
+    pub squad_order: SquadOrder,
+    pub shield: BaseShield,
+    pub motion: BaseMotion,
     /// Ручной фокус турелей и гарнизона на вражеском модуле (`SetFocus`).
-    pub manual_focus: Option<(u32, SlotId)>,
-    /// Общая точка пролома (`Shared Breach Target`) для турелей.
-    pub shared_breach_target: Option<(u32, SlotId)>,
+    pub manual_focus: Option<TargetSlot>,
     /// Сколько секунд прошло с последней атаки врага по зданию этой базы.
     pub last_attacked_sec: f32,
     pub score: f32,
     pub kills: u32,
     pub buildings_destroyed: u32,
     pub survival_sec: f32,
-}
-
-impl PlayerBase {
-    /// Возвращает `true`, если на базе активен спавн-щит или щит апа Ядра.
-    pub fn has_shield(&self) -> bool {
-        self.spawn_shield_sec > 0.0 || self.upgrade_shield_sec > 0.0
-    }
-
-    /// Немедленно сбрасывает оба щита (вызывается при старте зарядки Гиперпрыжка).
-    pub fn clear_shields(&mut self) {
-        self.spawn_shield_sec = 0.0;
-        self.upgrade_shield_sec = 0.0;
-        self.hq_upgrade_shield = false;
-    }
-
-    /// Включает `15`-секундный щит апа Ядра и временно отключает давление колец для своих дронов.
-    pub fn on_hq_upgraded(&mut self, balance: &BalanceConfig) {
-        self.upgrade_shield_sec = self.upgrade_shield_sec.max(balance.world.hq_upgrade_shield_sec);
-        self.hq_upgrade_shield = true;
-    }
 }
 
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
@@ -84,6 +76,58 @@ pub struct WorldState {
     last_hitscan_shots: Vec<HitscanShotEvent>,
     last_melee_hits: Vec<MeleeHitEvent>,
     last_game_overs: Vec<GameOverEvent>,
+}
+
+impl BaseShield {
+    /// Возвращает `true`, если на базе активен любой защитный щит.
+    pub fn is_active(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// Возвращает `true`, если для дронов этой базы временно отключено давление внутренних колец.
+    pub fn is_ring_pressure_immune(self) -> bool {
+        matches!(self, Self::HqUpgrade { .. })
+    }
+
+    /// Уменьшает таймер активного щита на `dt_sec` и переводит его в `None` при истечении.
+    pub fn tick(&mut self, dt_sec: f32) {
+        match self {
+            Self::None => {}
+            Self::Spawn { remaining_sec } | Self::HqUpgrade { remaining_sec } => {
+                *remaining_sec -= dt_sec;
+                if *remaining_sec <= 0.0 {
+                    *self = Self::None;
+                }
+            }
+        }
+    }
+
+    /// Возвращает `(remaining_sec, is_upgrade)` для сетевого снимка `BaseSnapshot`.
+    pub fn snapshot_info(self) -> Option<(f32, bool)> {
+        match self {
+            Self::None => None,
+            Self::Spawn { remaining_sec } => Some((remaining_sec, false)),
+            Self::HqUpgrade { remaining_sec } => Some((remaining_sec, true)),
+        }
+    }
+}
+
+impl PlayerBase {
+    /// Улучшает модуль в слоте `slot`; при апе Ядра автоматически включает щит `15` с
+    /// внутри `stratio-core` (единое правило и для людей, и для будущих ботов Трека C).
+    pub fn upgrade_module(
+        &mut self,
+        slot: SlotId,
+        balance: &BalanceConfig,
+    ) -> Result<BuildingKind, ActionError> {
+        let kind = building::upgrade(&mut self.grid, &mut self.economy, slot, balance)?;
+        if kind == BuildingKind::Hq {
+            self.shield = BaseShield::HqUpgrade {
+                remaining_sec: balance.world.hq_upgrade_shield_sec,
+            };
+        }
+        Ok(kind)
+    }
 }
 
 impl WorldState {
@@ -173,15 +217,12 @@ impl WorldState {
                 economy: EconomyState::new(balance),
                 last_ack_seq: 0,
                 auto_reinforce: false,
-                squad_target: SquadTarget::None,
-                squad_had_drones: false,
-                spawn_shield_sec: balance.world.spawn_protection_sec,
-                upgrade_shield_sec: 0.0,
-                hq_upgrade_shield: false,
-                move_target: None,
-                teleport: None,
+                squad_order: SquadOrder::None,
+                shield: BaseShield::Spawn {
+                    remaining_sec: balance.world.spawn_protection_sec,
+                },
+                motion: BaseMotion::Idle,
                 manual_focus: None,
-                shared_breach_target: None,
                 last_attacked_sec: 999.0,
                 score: 0.0,
                 kills: 0,
@@ -192,13 +233,30 @@ impl WorldState {
         Some(player_id)
     }
 
-    /// Удаляет базу и всех дронов игрока с арены (вызывается сразу при закрытии WS в MVP).
+    /// Удаляет базу и всех дронов игрока с арены и очищает чужой фокус/приказы по этой базе.
     pub fn remove_player(&mut self, player_id: u32) {
         self.bases.remove(&player_id);
         self.drones.retain(|d| d.owner_id != player_id);
+        combat::retarget_attackers(&mut self.bases, player_id, None, None, None);
     }
 
-    /// Задаёт точку цели отряда игрока и переводит всех его дронов в активный отряд (`Squad`).
+    /// Добровольно продаёт модуль игрока и очищает чужой фокус/приказы по проданному слоту.
+    pub fn sell_building(
+        &mut self,
+        player_id: u32,
+        slot: SlotId,
+        balance: &BalanceConfig,
+    ) -> Result<(), ActionError> {
+        let Some(base) = self.bases.get_mut(&player_id) else {
+            return Err(ActionError::InvalidSlot);
+        };
+        let pos = combat::building_world_pos(base, slot, balance.world.hex_size);
+        building::sell(&mut base.grid, &mut base.economy, slot, balance)?;
+        combat::retarget_attackers(&mut self.bases, player_id, Some(slot), None, Some(pos));
+        Ok(())
+    }
+
+    /// Задаёт точку цели отряда игрока и переводит всех его дронов в `DroneState::SquadTransit`.
     pub fn order_squad_point(
         &mut self,
         player_id: u32,
@@ -206,28 +264,15 @@ impl WorldState {
         y: f32,
         balance: &BalanceConfig,
     ) {
-        let Some(base) = self.bases.get_mut(&player_id) else {
+        let Some(base) = self.bases.get(&player_id) else {
             return;
         };
-        let welzl_r =
-            grid::open_hexes_enclosing_circle(base.grid.open_hexes(), balance.world.hex_size)
-                .radius;
-        let r_dock = drone::dock_radius(welzl_r, balance);
+        let r_dock = drone::dock_radius(base.grid.welzl().radius, balance);
         if (x - base.x).hypot(y - base.y) <= r_dock {
             self.recall_squad_home(player_id);
             return;
         }
-
-        base.squad_target = SquadTarget::Point { x, y };
-        let mut moved = false;
-        for d in &mut self.drones {
-            if d.owner_id == player_id {
-                d.role = DroneRole::Squad;
-                d.en_route_manual = true;
-                moved = true;
-            }
-        }
-        base.squad_had_drones = moved;
+        self.assign_squad_target(player_id, SquadTarget::Point { x, y });
     }
 
     /// Задаёт целью отряда конкретный вражеский модуль `(target_player_id, slot)`.
@@ -248,24 +293,15 @@ impl WorldState {
             return;
         }
         let (tx, ty) = combat::building_world_pos(tb, slot, balance.world.hex_size);
-        let Some(base) = self.bases.get_mut(&player_id) else {
-            return;
-        };
-        base.squad_target = SquadTarget::Entity {
-            target_player_id,
-            slot,
-            last_x: tx,
-            last_y: ty,
-        };
-        let mut moved = false;
-        for d in &mut self.drones {
-            if d.owner_id == player_id {
-                d.role = DroneRole::Squad;
-                d.en_route_manual = true;
-                moved = true;
-            }
-        }
-        base.squad_had_drones = moved;
+        self.assign_squad_target(
+            player_id,
+            SquadTarget::Entity {
+                target_player_id,
+                slot,
+                last_x: tx,
+                last_y: ty,
+            },
+        );
     }
 
     pub fn set_auto_reinforce(&mut self, player_id: u32, enabled: bool) {
@@ -276,31 +312,30 @@ impl WorldState {
 
     pub fn recall_squad_home(&mut self, player_id: u32) {
         if let Some(base) = self.bases.get_mut(&player_id) {
-            base.squad_target = SquadTarget::None;
-            base.squad_had_drones = false;
+            base.squad_order = SquadOrder::None;
         }
         for d in &mut self.drones {
             if d.owner_id == player_id {
-                d.role = DroneRole::Garrison;
-                d.en_route_manual = false;
+                d.state = DroneState::Garrison;
             }
         }
     }
 
-    /// Задаёт точку движения базы на Движках (`BaseMove`).
-    pub fn set_base_move(&mut self, player_id: u32, x: f32, y: f32) {
-        if let Some(base) = self.bases.get_mut(&player_id) {
-            base.move_target = Some((x, y));
+    /// Задаёт точку движения базы на Движках (`BaseMove`), игнорируется во время зарядки телепорта
+    /// и зажимается в допустимую область кольца/арены.
+    pub fn set_base_move(&mut self, player_id: u32, x: f32, y: f32, balance: &BalanceConfig) {
+        let Some(base) = self.bases.get_mut(&player_id) else {
+            return;
+        };
+        if matches!(base.motion, BaseMotion::Teleporting { .. }) {
+            return;
         }
+        let (cx, cy) = movement::clamp_base_target(x, y, base.grid.hq_level(), balance);
+        base.motion = BaseMotion::MoveTo { x: cx, y: cy };
     }
 
     /// Задаёт ручной фокус огня турелям и гарнизону (`SetFocus`).
-    pub fn set_manual_focus(
-        &mut self,
-        player_id: u32,
-        target_player_id: u32,
-        slot: SlotId,
-    ) {
+    pub fn set_manual_focus(&mut self, player_id: u32, target_player_id: u32, slot: SlotId) {
         if player_id == target_player_id {
             return;
         }
@@ -312,26 +347,27 @@ impl WorldState {
             return;
         }
         if let Some(base) = self.bases.get_mut(&player_id) {
-            base.manual_focus = Some((target_player_id, slot));
-            base.shared_breach_target = Some((target_player_id, slot));
+            base.manual_focus = Some(TargetSlot {
+                owner_id: target_player_id,
+                slot,
+            });
         }
     }
 
     /// Пытается запустить зарядку Гиперпрыжка (`1.05` с): проверяет обзор, клиренсы и Энергию,
-    /// списывает цену и мгновенно сбрасывает оба щита базы.
+    /// списывает цену, немедленно сбрасывает щит и переводит `motion` в `BaseMotion::Teleporting`.
     pub fn start_teleport(
         &mut self,
         player_id: u32,
         to_x: f32,
         to_y: f32,
         balance: &BalanceConfig,
-    ) -> Result<(), bool> {
-        // Возвращает `Err(true)` при нехватке Энергии, `Err(false)` при невалидной точке.
+    ) -> Result<(), ActionError> {
         let Some(base) = self.bases.get(&player_id) else {
-            return Err(false);
+            return Err(ActionError::InvalidSlot);
         };
-        if base.teleport.is_some() {
-            return Err(false);
+        if matches!(base.motion, BaseMotion::Teleporting { .. }) {
+            return Err(ActionError::InvalidSlot);
         }
 
         let vision = movement::collect_player_vision(
@@ -356,25 +392,24 @@ impl WorldState {
         }
         if !movement::can_teleport_to(player_id, &base.grid, to_x, to_y, &vision, &all_disks, balance)
         {
-            return Err(false);
+            return Err(ActionError::InvalidSlot);
         }
 
         let cost = movement::teleport_cost(&base.grid, base.x, base.y, to_x, to_y, balance);
         let Some(base_mut) = self.bases.get_mut(&player_id) else {
-            return Err(false);
+            return Err(ActionError::InvalidSlot);
         };
         if base_mut.economy.energy < cost {
-            return Err(true);
+            return Err(ActionError::NotEnoughResources);
         }
 
         base_mut.economy.energy -= cost;
-        base_mut.clear_shields();
-        base_mut.move_target = None;
-        base_mut.teleport = Some(TeleportCharge {
+        base_mut.shield = BaseShield::None;
+        base_mut.motion = BaseMotion::Teleporting {
             target_x: to_x,
             target_y: to_y,
             remaining_sec: balance.world.teleport_charge_sec,
-        });
+        };
         Ok(())
     }
 
@@ -384,11 +419,10 @@ impl WorldState {
         self.last_hitscan_shots.clear();
         self.last_melee_hits.clear();
 
-        // Фаза 2: таймеры, экономика, ремонты, руины и спавн Казарм.
+        // Фаза 2: таймеры, щиты, экономика, ремонты, руины и спавн Казарм.
         for base in self.bases.values_mut() {
             base.survival_sec += dt_sec;
-            base.spawn_shield_sec = (base.spawn_shield_sec - dt_sec).max(0.0);
-            base.upgrade_shield_sec = (base.upgrade_shield_sec - dt_sec).max(0.0);
+            base.shield.tick(dt_sec);
             base.last_attacked_sec = (base.last_attacked_sec + dt_sec).min(999.0);
 
             base.economy.step_income(&base.grid, balance, dt_sec);
@@ -401,7 +435,7 @@ impl WorldState {
                 &mut base.grid,
                 &mut base.economy,
                 base.auto_reinforce,
-                base.squad_target,
+                base.squad_order,
                 &mut self.drones,
                 &mut self.next_drone_id,
                 dt_sec,
@@ -416,7 +450,7 @@ impl WorldState {
         let shielded: Vec<(u32, f32, f32, f32)> = self
             .bases
             .values()
-            .filter(|b| b.has_shield())
+            .filter(|b| b.shield.is_active())
             .map(|b| (b.id, b.x, b.y, movement::zone_radius(b.grid.hq_level(), balance)))
             .collect();
         movement::push_drones_out_of_shields(&mut self.drones, &shielded, balance);
@@ -444,89 +478,91 @@ impl WorldState {
             let has_squad = self
                 .drones
                 .iter()
-                .any(|d| d.owner_id == base.id && d.role == DroneRole::Squad);
-            if has_squad {
-                base.squad_had_drones = true;
-            } else if !base.auto_reinforce
-                && base.squad_had_drones
-                && !matches!(base.squad_target, SquadTarget::None)
-            {
-                base.squad_target = SquadTarget::None;
-                base.squad_had_drones = false;
+                .any(|d| d.owner_id == base.id && d.state.is_squad());
+            match &mut base.squad_order {
+                SquadOrder::None => {}
+                SquadOrder::Active { had_drones, .. } => {
+                    if has_squad {
+                        *had_drones = true;
+                    } else if !base.auto_reinforce && *had_drones {
+                        base.squad_order = SquadOrder::None;
+                    }
+                }
             }
         }
     }
 
+    fn assign_squad_target(&mut self, player_id: u32, target: SquadTarget) {
+        let mut had_drones = false;
+        for d in &mut self.drones {
+            if d.owner_id == player_id {
+                d.state = DroneState::SquadTransit;
+                had_drones = true;
+            }
+        }
+        if let Some(base) = self.bases.get_mut(&player_id) {
+            base.squad_order = SquadOrder::Active { target, had_drones };
+        }
+    }
+
     fn step_base_movements(&mut self, dt_sec: f32, balance: &BalanceConfig) {
-        let hex_size = balance.world.hex_size;
         let ids: Vec<u32> = self.bases.keys().copied().collect();
 
-        // 1. Зарядка Гиперпрыжка, Движки (включая авто-подлёт при фокусе) и гравитация колец.
+        // 1. Автомат движения базы (`Teleporting` / `MoveTo` / `Idle`) и гравитация колец.
         for id in ids {
-            let focus_pos = self.bases.get(&id).and_then(|b| {
-                let (tid, slot) = b.manual_focus?;
-                let tb = self.bases.get(&tid)?;
-                tb.grid
-                    .has_building(slot)
-                    .then(|| combat::building_world_pos(tb, slot, hex_size))
-            });
-
             let Some(base) = self.bases.get_mut(&id) else {
                 continue;
             };
             let old_x = base.x;
             let old_y = base.y;
-            let zr = movement::zone_radius(base.grid.hq_level(), balance);
-
-            // Если идёт зарядка Гиперпрыжка — стягиваем патруль (`320` px/s) и завершаем прыжок.
-            if let Some(mut tp) = base.teleport {
-                movement::pull_patrol_for_teleport(id, base.x, base.y, &mut self.drones, dt_sec, balance);
-                tp.remaining_sec -= dt_sec;
-                if tp.remaining_sec <= 0.0 {
-                    let dx = tp.target_x - base.x;
-                    let dy = tp.target_y - base.y;
-                    base.x = tp.target_x;
-                    base.y = tp.target_y;
-                    base.teleport = None;
-                    movement::carry_patrol_drones(id, old_x, old_y, dx, dy, zr, &mut self.drones);
-                } else {
-                    base.teleport = Some(tp);
-                }
-                continue;
-            }
-
-            let speed = movement::base_move_speed(&base.grid, balance);
-            if speed > 0.0 {
-                if let Some((tx, ty)) = base.move_target {
-                    let (_, reached) =
-                        movement::step_base_move(&mut base.x, &mut base.y, tx, ty, 0.0, speed, dt_sec);
-                    if reached {
-                        base.move_target = None;
-                    }
-                } else if let Some((fx, fy)) = focus_pos {
-                    let max_t_range = movement::max_turret_range(&base.grid, balance);
-                    let stop_dist = (zr + max_t_range * 0.85 - 28.0).max(zr + 50.0);
-                    movement::step_base_move(
-                        &mut base.x,
-                        &mut base.y,
-                        fx,
-                        fy,
-                        stop_dist,
-                        speed,
-                        dt_sec,
-                    );
-                }
-            }
-
             let hq_level = base.grid.hq_level();
-            movement::step_mass_gravity(
-                &mut base.x,
-                &mut base.y,
-                hq_level,
-                &mut base.hq_upgrade_shield,
-                dt_sec,
-                balance,
-            );
+            let zr = movement::zone_radius(hq_level, balance);
+
+            match base.motion {
+                BaseMotion::Teleporting {
+                    target_x,
+                    target_y,
+                    remaining_sec,
+                } => {
+                    movement::pull_patrol_for_teleport(
+                        id,
+                        base.x,
+                        base.y,
+                        &mut self.drones,
+                        dt_sec,
+                        balance,
+                    );
+                    let next_sec = remaining_sec - dt_sec;
+                    if next_sec <= 0.0 {
+                        let dx = target_x - base.x;
+                        let dy = target_y - base.y;
+                        base.x = target_x;
+                        base.y = target_y;
+                        base.motion = BaseMotion::Idle;
+                        base.manual_focus = None;
+                        movement::carry_patrol_drones(id, old_x, old_y, dx, dy, zr, &mut self.drones);
+                    } else {
+                        base.motion = BaseMotion::Teleporting {
+                            target_x,
+                            target_y,
+                            remaining_sec: next_sec,
+                        };
+                    }
+                    continue;
+                }
+                BaseMotion::MoveTo { x: tx, y: ty } => {
+                    let speed = movement::base_move_speed(&base.grid, balance);
+                    if speed <= 0.0 {
+                        base.motion = BaseMotion::Idle;
+                    } else if movement::step_base_move(&mut base.x, &mut base.y, tx, ty, speed, dt_sec)
+                    {
+                        base.motion = BaseMotion::Idle;
+                    }
+                }
+                BaseMotion::Idle => {}
+            }
+
+            movement::step_mass_gravity(&mut base.x, &mut base.y, hq_level, dt_sec, balance);
 
             let total_dx = base.x - old_x;
             let total_dy = base.y - old_y;

@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::building::BuildingKind;
+use crate::building::{BuildingKind, TurretMode};
 use crate::drone::DroneKind;
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
@@ -190,6 +190,7 @@ pub struct CombatConfig {
     pub building_kill_energy_refund_ratio: f32,
     pub hq_kill_energy_min: f32,
     pub drone_kill_score_mult: f32,
+    pub drone_kill_essence_ratio: f32,
     pub module_kill_score_mult: f32,
     pub module_kill_essence_energy_ratio: f32,
     pub special_module_kill_essence_ratio: f32,
@@ -227,17 +228,17 @@ pub struct TurretModeLevelConfig {
 }
 
 impl CombatConfig {
-    /// Возвращает спецификацию режима Турели (`0` Автопушка, `1` Плазма, `2` Осадная).
-    pub fn turret_mode(&self, mode: u8) -> &TurretModeSpec {
+    /// Возвращает спецификацию режима Турели (`Autocannon`, `Plasma`, `Siege`).
+    pub fn turret_mode(&self, mode: TurretMode) -> &TurretModeSpec {
         match mode {
-            1 => &self.turret_plasma,
-            2 => &self.turret_siege,
-            _ => &self.turret_autocannon,
+            TurretMode::Autocannon => &self.turret_autocannon,
+            TurretMode::Plasma => &self.turret_plasma,
+            TurretMode::Siege => &self.turret_siege,
         }
     }
 
     /// Возвращает параметры выстрела Турели в режиме `mode` на уровне `level` (`1..=3`).
-    pub fn turret_level_stats(&self, mode: u8, level: u8) -> &TurretModeLevelConfig {
+    pub fn turret_level_stats(&self, mode: TurretMode, level: u8) -> &TurretModeLevelConfig {
         let spec = self.turret_mode(mode);
         let idx = level
             .saturating_sub(spec.min_level)

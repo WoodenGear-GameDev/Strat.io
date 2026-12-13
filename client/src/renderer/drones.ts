@@ -1,37 +1,22 @@
 /**
  * Отрисовка дронов 3 типов (Рейдер, Стрелок, Титан), полосок HP, полярной дуги маршрута
  * и ретикла `SquadTarget` в PixiJS v8.
- * Опирается на docs/roadmap.md (Этап A.5) и docs/client_and_controls.md §1, §4.
  */
 import type { Graphics } from "pixi.js";
-
-/** Палитра 8 цветов игроков (индекс совпадает с `color_id` на сервере). */
-const PLAYER_COLORS: ReadonlyArray<number> = [
-  0x38bdf8, // 0: голубой
-  0xf87171, // 1: красный
-  0x4ade80, // 2: зелёный
-  0xfbbf24, // 3: жёлтый
-  0xc084fc, // 4: фиолетовый
-  0xfb923c, // 5: оранжевый
-  0x2dd4bf, // 6: бирюзовый
-  0xf472b6, // 7: розовый
-];
+import { playerColorHex } from "./palette";
+import type { DroneView } from "./types";
 
 const RAIDER_RADIUS = 8.5;
 const SHOOTER_RADIUS = 9.5;
 const TITAN_RADIUS = 14.0;
 
-/**
- * Рисует полярную дугу маршрута от базы к `SquadTarget` и ретикл в конечной точке.
- * `arcPoints` приходит из Rust плоским массивом `[x0, y0, x1, y1, ...]`.
- */
+/** Рисует полярную дугу маршрута от базы к `SquadTarget` и ретикл в конечной точке. */
 export function drawSquadArcAndReticle(graphics: Graphics, arcPoints: Float32Array): void {
   graphics.clear();
   if (arcPoints.length < 4) {
     return;
   }
 
-  // Рисуем полярную дугу пунктирными сегментами (через один отрезок).
   for (let i = 0; i + 3 < arcPoints.length; i += 4) {
     graphics
       .moveTo(arcPoints[i], arcPoints[i + 1])
@@ -39,7 +24,6 @@ export function drawSquadArcAndReticle(graphics: Graphics, arcPoints: Float32Arr
       .stroke({ width: 2, color: 0x38bdf8, alpha: 0.55 });
   }
 
-  // Ретикл в конечной точке `SquadTarget`.
   const tx = arcPoints[arcPoints.length - 2];
   const ty = arcPoints[arcPoints.length - 1];
   graphics
@@ -56,55 +40,41 @@ export function drawSquadArcAndReticle(graphics: Graphics, arcPoints: Float32Arr
     .stroke({ width: 2, color: 0x38bdf8, alpha: 0.85 });
 }
 
-/**
- * Рисует всех живых дронов на арене из плоского массива `engine.drones()`.
- * На каждого дрона ровно 7 чисел: `[x, y, kind (0..2), color_id, hp_ratio, is_mine, drone_id]`.
- */
+/** Рисует всех живых дронов из типизированного массива `DroneView[]`. */
 export function drawDrones(
   graphics: Graphics,
-  drones: Float32Array,
+  drones: ReadonlyArray<DroneView>,
   meleeOffsets: Map<number, [number, number]>,
 ): void {
   graphics.clear();
 
-  for (let i = 0; i + 6 < drones.length; i += 7) {
-    const droneId = Math.round(drones[i + 6]);
-    const pulse = meleeOffsets.get(droneId);
-    const x = drones[i] + (pulse ? pulse[0] : 0);
-    const y = drones[i + 1] + (pulse ? pulse[1] : 0);
-    const kind = Math.round(drones[i + 2]);
-    const colorId = Math.round(drones[i + 3]);
-    const hpRatio = drones[i + 4];
-    const isMine = drones[i + 5] > 0.5;
+  for (const d of drones) {
+    const pulse = meleeOffsets.get(d.id);
+    const x = d.x + (pulse ? pulse[0] : 0);
+    const y = d.y + (pulse ? pulse[1] : 0);
+    const fill = playerColorHex(d.color_id);
+    const stroke = d.is_mine ? 0xffffff : 0x0f172a;
 
-    const fill = PLAYER_COLORS[colorId % PLAYER_COLORS.length] ?? PLAYER_COLORS[0];
-    const stroke = isMine ? 0xffffff : 0x0f172a;
-
-    if (kind === 0) {
-      // Рейдер — треугольник.
+    if (d.kind === 0) {
       drawPolygon(graphics, x, y, RAIDER_RADIUS, 3, -Math.PI / 2, fill, stroke);
-    } else if (kind === 1) {
-      // Стрелок — ромб (4 вершины).
+    } else if (d.kind === 1) {
       drawPolygon(graphics, x, y, SHOOTER_RADIUS, 4, 0, fill, stroke);
     } else {
-      // Титан — крупный шестиугольник.
       drawPolygon(graphics, x, y, TITAN_RADIUS, 6, 0, fill, stroke);
     }
 
-    // Показываем мини-полоску HP, если дрон получил урон (например, во внутреннем кольце).
-    if (hpRatio < 0.995) {
-      const barW = kind === 2 ? 26 : 18;
-      const barY = y - (kind === 2 ? TITAN_RADIUS : SHOOTER_RADIUS) - 7;
+    if (d.hp_ratio < 0.995) {
+      const barW = d.kind === 2 ? 26 : 18;
+      const barY = y - (d.kind === 2 ? TITAN_RADIUS : SHOOTER_RADIUS) - 7;
       graphics
         .rect(x - barW * 0.5, barY, barW, 3)
         .fill({ color: 0x0f172a, alpha: 0.8 })
-        .rect(x - barW * 0.5, barY, barW * Math.max(0, hpRatio), 3)
-        .fill({ color: hpRatio > 0.4 ? 0x22c55e : 0xef4444, alpha: 0.95 });
+        .rect(x - barW * 0.5, barY, barW * Math.max(0, d.hp_ratio), 3)
+        .fill({ color: d.hp_ratio > 0.4 ? 0x22c55e : 0xef4444, alpha: 0.95 });
     }
   }
 }
 
-/** Рисует правильный `sides`-угольник радиуса `r` с центром `(cx, cy)`. */
 function drawPolygon(
   graphics: Graphics,
   cx: number,

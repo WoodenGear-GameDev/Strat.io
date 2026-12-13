@@ -12,7 +12,7 @@
 - **`SquadOrder`:** единая цель отряда (`Point(x, y)` или `Entity(id)`).
 - **`SquadSetAutoReinforce(bool)`:** тумблер автоподкрепления.
 - **`SquadRecallHome`:** сброс внешней цели и возврат всех дронов в патруль базы.
-- **`BaseMove(x, y)` / `BaseTeleport(x, y)` / `SetFocus(EntityId)`:** управление базой и ручным фокусом.
+- **`BaseMove(x, y)` / `BaseTeleport(seq, x, y)` / `SetFocus(EntityId)`:** управление базой и ручным фокусом (`BaseTeleport` несёт `seq` для точного отката клиентского предикта при высоком пинге).
 - **`Ping(client_ts_ms)`:** замер задержки (RTT) для отображения в панели `DBG`.
 
 ### Пакеты сервера (`ServerMsg`)

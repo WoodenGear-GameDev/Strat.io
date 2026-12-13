@@ -1,0 +1,112 @@
+/**
+ * Типы DTO, возвращаемых из `stratio-wasm` через `serde-wasm-bindgen` (обычные JS-объекты без `.free()`).
+ * Контракт 1-в-1 совпадает со структурами в `crates/stratio-wasm/src/views.rs`.
+ */
+
+export interface ArenaConfig {
+  hex_size: number;
+  ring1_radius: number;
+  ring2_radius: number;
+  map_radius: number;
+  welzl_x: number;
+  welzl_y: number;
+  welzl_radius: number;
+}
+
+export interface BuildingView {
+  kind: number;
+  level: number;
+  color_id: number;
+  is_mine: boolean;
+  is_selected: boolean;
+  is_ruin: boolean;
+  center_x: number;
+  center_y: number;
+  rhombus: number;
+  hp_ratio: number;
+}
+
+export interface DroneView {
+  id: number;
+  x: number;
+  y: number;
+  kind: number;
+  color_id: number;
+  hp_ratio: number;
+  is_mine: boolean;
+}
+
+export interface ShieldView {
+  x: number;
+  y: number;
+  radius: number;
+  is_mine: boolean;
+}
+
+export interface TeleportView {
+  from_x: number;
+  from_y: number;
+  to_x: number;
+  to_y: number;
+  progress: number;
+  valid: boolean;
+}
+
+export interface HitscanShotView {
+  from_x: number;
+  from_y: number;
+  to_x: number;
+  to_y: number;
+  weapon_type: number;
+  owner_color: number;
+}
+
+export interface MeleeHitView {
+  drone_id: number;
+  dir_u8: number;
+}
+
+export interface FrameView {
+  bases_moved: boolean;
+  camera: { offset_x: number; offset_y: number; zoom: number };
+  hover?: { rhombus: number; can_place: boolean; center_x: number; center_y: number } | null;
+  drones: DroneView[];
+  shields: ShieldView[];
+  teleport?: TeleportView | null;
+  hitscan_shots: HitscanShotView[];
+  melee_hits: MeleeHitView[];
+}
+
+export interface MinimapView {
+  base_x: number;
+  base_y: number;
+  target?: [number, number] | null;
+  top_leaders: Array<{ x: number; y: number; color_id: number }>;
+  intruder_pings: Array<{ x: number; y: number }>;
+  red_fog: Array<{ x: number; y: number }>;
+}
+
+export interface UiState {
+  context_is_drones: boolean;
+  drones_enabled: boolean;
+  auto_reinforce: boolean;
+  recall_enabled: boolean;
+  has_selected_barracks: boolean;
+  barracks_paused: boolean;
+  barracks_drone_kind: number;
+  barracks_level: number;
+  has_selected_turret: boolean;
+  turret_mode: number;
+  turret_level: number;
+  teleport_aim: boolean;
+  teleport_cost: number;
+  active_tool_code: number;
+  under_attack: boolean;
+  score: number;
+  energy: number;
+  essence: number;
+  squad_count: number;
+  garrison_count: number;
+  leaderboard_text: string;
+  game_over_text?: string | null;
+}

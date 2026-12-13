@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::building::{ModuleState, SlotId, TurretMode};
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind, DroneRole, SquadTarget};
+use crate::drone::{Drone, DroneKind, DroneState, SquadTarget};
 use crate::world::PlayerBase;
 
-use super::targeting::{self, CombatTarget};
+use super::targeting::{self, CombatTarget, TargetSlot};
 
 /// Одноразовое событие `hitscan`-выстрела для отрисовки трассера на клиенте.
 /// `weapon_type`: `0` Автопушка, `1` Плазма, `2` Осадная, `3` Стрелок.
@@ -22,14 +22,32 @@ pub struct HitscanShotEvent {
     pub owner_color: u8,
 }
 
-/// Запись об уроне (для привязки последнего убийцы, тревоги гарнизона и красного тумана).
+/// Что именно было поражено в `HitAttribution` (заменяет пару независимых `Option`).
+#[derive(Clone, Copy)]
+pub enum HitTarget {
+    /// Несмертельное попадание по дрону (фиксирует очаг красного тумана).
+    DamagedDrone,
+    /// Смертельное попадание по дрону (индекс в срезе `drones`).
+    KilledDrone(usize),
+    /// Попадание по модулю базы (для учёта убийцы и красного тумана).
+    DamagedBuilding(TargetSlot),
+}
+
+/// Запись об уроне (для определения убийцы, тревоги гарнизона и красного тумана).
 #[derive(Clone, Copy)]
 pub struct HitAttribution {
     pub attacker_id: u32,
     pub x: f32,
     pub y: f32,
-    pub killed_drone_idx: Option<usize>,
-    pub damaged_building: Option<(u32, SlotId)>,
+    pub target: HitTarget,
+}
+
+/// Готовая к выстрелу Турель, собранная за один проход тика перезарядок.
+struct ReadyTurret {
+    owner_id: u32,
+    slot: SlotId,
+    mode: TurretMode,
+    level: u8,
 }
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
@@ -42,48 +60,48 @@ pub fn step_hitscan(
     let mut shots = Vec::new();
     let mut hits = Vec::new();
 
-    // 1. Тикаем перезарядку всех Турелей и собираем готовые к выстрелу.
-    let mut ready_turrets: Vec<(u32, SlotId, u8, u8)> = Vec::new();
+    // 1. За один проход тикаем перезарядку Турелей и собираем готовые к выстрелу.
+    let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
     for (&owner_id, base) in bases.iter_mut() {
-        for (&slot, b) in base.grid.buildings().iter() {
-            if b.kind == BuildingKind::Turret && b.hp > 0.0 {
-                ready_turrets.push((owner_id, slot, b.turret_mode, b.level));
+        let slots: Vec<SlotId> = base.grid.buildings().keys().copied().collect();
+        for slot in slots {
+            let Some(b) = base.grid.building_mut(slot) else {
+                continue;
+            };
+            if b.hp <= 0.0 {
+                continue;
             }
-        }
-    }
-
-    for &(owner_id, slot, _, _) in &ready_turrets {
-        if let Some(base) = bases.get_mut(&owner_id)
-            && let Some(b) = base.grid.building_mut(slot)
-        {
-            b.attack_cooldown_sec = (b.attack_cooldown_sec - dt_sec).max(0.0);
+            if let ModuleState::Turret {
+                mode,
+                ref mut cooldown_sec,
+            } = b.state
+            {
+                *cooldown_sec = (*cooldown_sec - dt_sec).max(0.0);
+                if *cooldown_sec <= 0.0 {
+                    ready_turrets.push(ReadyTurret {
+                        owner_id,
+                        slot,
+                        mode,
+                        level: b.level,
+                    });
+                }
+            }
         }
     }
 
     // 2. Выстрелы готовых Турелей (3 режима + списание Энергии + сплеш Плазмы).
-    for (owner_id, slot, mode, level) in ready_turrets {
-        let stats = balance.combat.turret_level_stats(mode, level);
-        let (tx, ty, owner_color, can_fire) = match bases.get(&owner_id) {
-            Some(base) => {
-                let b = match base.grid.buildings().get(&slot) {
-                    Some(b) if b.hp > 0.0 && b.attack_cooldown_sec <= 0.0 => b,
-                    _ => continue,
-                };
-                let _ = b;
-                let (wx, wy) = targeting::building_world_pos(base, slot, balance.world.hex_size);
-                (wx, wy, base.color_id, base.economy.energy >= stats.shot_cost)
-            }
-            None => continue,
+    for turret in ready_turrets {
+        let stats = balance.combat.turret_level_stats(turret.mode, turret.level);
+        let Some(owner_base) = bases.get(&turret.owner_id) else {
+            continue;
         };
-        if !can_fire {
+        if owner_base.economy.energy < stats.shot_cost {
             continue;
         }
+        let (tx, ty) = targeting::building_world_pos(owner_base, turret.slot, balance.world.hex_size);
+        let owner_color = owner_base.color_id;
 
-        let Some(owner_base) = bases.get(&owner_id) else {
-            continue;
-        };
-        let (target_opt, new_breach) = targeting::pick_turret_target(
-            owner_id,
+        let Some(target) = targeting::pick_turret_target(
             owner_base,
             tx,
             ty,
@@ -91,23 +109,24 @@ pub fn step_hitscan(
             bases,
             drones,
             balance,
-        );
-        let Some(target) = target_opt else {
+        ) else {
             continue;
         };
 
-        if let Some(base) = bases.get_mut(&owner_id) {
+        if let Some(base) = bases.get_mut(&turret.owner_id) {
             base.economy.energy = (base.economy.energy - stats.shot_cost).max(0.0);
-            if let Some(breach) = new_breach {
-                base.shared_breach_target = Some(breach);
-            }
-            if let Some(b) = base.grid.building_mut(slot) {
-                b.attack_cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
+            if let Some(b) = base.grid.building_mut(turret.slot)
+                && let ModuleState::Turret {
+                    ref mut cooldown_sec,
+                    ..
+                } = b.state
+            {
+                *cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
             }
         }
 
         let (to_x, to_y) = apply_hitscan_damage(
-            owner_id,
+            turret.owner_id,
             target,
             stats.damage,
             stats.building_dmg_mult,
@@ -123,32 +142,35 @@ pub fn step_hitscan(
             from_y: ty,
             to_x,
             to_y,
-            weapon_type: mode,
+            weapon_type: turret.mode.to_u8(),
             owner_color,
         });
     }
 
-    // 3. Выстрелы дронов-Стрелков (`DroneKind::Shooter`).
+    // 3. Выстрелы дронов-Стрелков (`DroneKind::Shooter`, кроме состояния `SquadTransit`).
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for idx in 0..drones.len() {
         if drones[idx].kind != DroneKind::Shooter || drones[idx].hp <= 0.0 {
             continue;
         }
         drones[idx].attack_cooldown_sec = (drones[idx].attack_cooldown_sec - dt_sec).max(0.0);
-        if drones[idx].attack_cooldown_sec > 0.0 || drones[idx].en_route_manual {
+        if drones[idx].attack_cooldown_sec > 0.0 || drones[idx].state == DroneState::SquadTransit {
             continue;
         }
 
         let drone = drones[idx];
         let owner_color = bases.get(&drone.owner_id).map_or(0, |b| b.color_id);
         let focus = bases.get(&drone.owner_id).and_then(|b| {
-            if drone.role == DroneRole::Squad {
-                match b.squad_target {
-                    SquadTarget::Entity {
+            if drone.state.is_squad() {
+                match b.squad_order.target() {
+                    Some(SquadTarget::Entity {
                         target_player_id,
                         slot,
                         ..
-                    } => Some((target_player_id, slot)),
+                    }) => Some(TargetSlot {
+                        owner_id: target_player_id,
+                        slot,
+                    }),
                     _ => None,
                 }
             } else {
@@ -209,15 +231,18 @@ fn apply_hitscan_damage(
                 attacker_id,
                 x: pos.0,
                 y: pos.1,
-                killed_drone_idx: if d.hp <= 0.0 { Some(idx) } else { None },
-                damaged_building: None,
+                target: if d.hp <= 0.0 {
+                    HitTarget::KilledDrone(idx)
+                } else {
+                    HitTarget::DamagedDrone
+                },
             });
             pos
         }
-        CombatTarget::Building { owner_id, slot } => {
-            if let Some(base) = bases.get_mut(&owner_id) {
-                let pos = targeting::building_world_pos(base, slot, balance.world.hex_size);
-                if let Some(b) = base.grid.building_mut(slot) {
+        CombatTarget::Building(ts) => {
+            if let Some(base) = bases.get_mut(&ts.owner_id) {
+                let pos = targeting::building_world_pos(base, ts.slot, balance.world.hex_size);
+                if let Some(b) = base.grid.building_mut(ts.slot) {
                     b.hp = (b.hp - base_damage * building_dmg_mult).max(0.0);
                 }
                 base.last_attacked_sec = 0.0;
@@ -225,8 +250,7 @@ fn apply_hitscan_damage(
                     attacker_id,
                     x: pos.0,
                     y: pos.1,
-                    killed_drone_idx: None,
-                    damaged_building: Some((owner_id, slot)),
+                    target: HitTarget::DamagedBuilding(ts),
                 });
                 pos
             } else {
@@ -252,8 +276,7 @@ fn apply_hitscan_damage(
                         attacker_id,
                         x: d.x,
                         y: d.y,
-                        killed_drone_idx: Some(idx),
-                        damaged_building: None,
+                        target: HitTarget::KilledDrone(idx),
                     });
                 }
             }

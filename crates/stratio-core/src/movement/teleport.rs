@@ -3,21 +3,13 @@
 
 use crate::building::{BaseGrid, BuildingKind};
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneRole};
+use crate::drone::{Drone, DroneState};
 use crate::grid;
 
 use super::push::BaseDisk;
 use super::rings;
 
-/// Состояние активной зарядки Гиперпрыжка базы (`1.05` с).
-#[derive(Clone, Copy)]
-pub struct TeleportCharge {
-    pub target_x: f32,
-    pub target_y: f32,
-    pub remaining_sec: f32,
-}
-
-/// Круг обзора для проверки `has_vision_at` при валидации точки Гиперпрыжка.
+/// Круг обзора для проверки `has_vision_at` при валидации точки Гиперпрыжка и тумана войны.
 #[derive(Clone, Copy)]
 pub struct VisionArea {
     pub x: f32,
@@ -128,7 +120,7 @@ pub fn pull_patrol_for_teleport(
 ) {
     let step = balance.world.teleport_patrol_pull_speed * dt_sec;
     for d in drones {
-        if d.owner_id != owner_id || d.role != DroneRole::Garrison {
+        if d.owner_id != owner_id || d.state != DroneState::Garrison {
             continue;
         }
         let dx = base_x - d.x;

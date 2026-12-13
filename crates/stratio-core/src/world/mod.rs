@@ -5,4 +5,4 @@ mod spawn;
 mod state;
 
 pub use spawn::{SpawnPoint, generate_sunflower_points, pick_spawn_point};
-pub use state::{PlayerBase, WorldState};
+pub use state::{BaseMotion, BaseShield, PlayerBase, WorldState};

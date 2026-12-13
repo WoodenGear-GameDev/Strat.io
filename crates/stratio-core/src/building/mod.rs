@@ -7,7 +7,9 @@ mod placement;
 mod upgrade;
 
 pub use cascade::{destroy_building, step_ruins};
-pub use model::{BaseGrid, Building, BuildingKind, RepairProgress, SlotId};
+pub use model::{
+    ActionError, BaseGrid, Building, BuildingKind, ModuleState, RepairProgress, SlotId, TurretMode,
+};
 pub use placement::can_place;
 pub use upgrade::{
     build, can_upgrade, sell, set_barracks_mode, set_turret_mode, start_repair, step_repairs,

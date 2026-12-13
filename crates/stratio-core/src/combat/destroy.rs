@@ -6,11 +6,11 @@ use std::collections::HashMap;
 
 use crate::building::{self, BuildingKind, SlotId};
 use crate::config::BalanceConfig;
-use crate::drone::{self, Drone, SquadTarget};
+use crate::drone::{self, Drone, SquadOrder, SquadTarget};
 use crate::world::PlayerBase;
 
-use super::hitscan::HitAttribution;
-use super::targeting;
+use super::hitscan::{HitAttribution, HitTarget};
+use super::targeting::{self, TargetSlot};
 
 /// Событие гибели Ядра игрока для немедленной отправки `ServerMsg::GameOver`.
 #[derive(Clone)]
@@ -52,67 +52,67 @@ pub fn resolve_destructions(
 
     // 2. Начисляем награды за убитых дронов и удаляем всех дронов с `hp <= 0`.
     let mut drone_killers: HashMap<usize, u32> = HashMap::new();
+    let mut building_killers: HashMap<TargetSlot, u32> = HashMap::new();
     for hit in hits {
-        if let Some(idx) = hit.killed_drone_idx {
-            drone_killers.entry(idx).or_insert(hit.attacker_id);
+        match hit.target {
+            HitTarget::KilledDrone(idx) => {
+                drone_killers.entry(idx).or_insert(hit.attacker_id);
+            }
+            HitTarget::DamagedBuilding(ts) => {
+                building_killers.insert(ts, hit.attacker_id);
+            }
+            HitTarget::DamagedDrone => {}
         }
     }
+
     for (idx, killer_id) in drone_killers {
-        if let Some(d) = drones.get(idx) {
+        if let Some(d) = drones.get(idx)
+            && let Some(killer) = bases.get_mut(&killer_id)
+        {
             let spec = balance.drones.spec(d.kind);
             let ring_mult = ring_bonus_mult(d.x, d.y, balance);
-            if let Some(killer) = bases.get_mut(&killer_id) {
-                let energy_back = spec.cost * balance.combat.unit_kill_energy_refund_ratio;
-                killer.economy.add_energy(energy_back, &killer.grid, balance);
-                let essence_gain = spec.cost * balance.combat.drone_kill_score_mult * ring_mult;
-                killer.economy.essence += essence_gain;
-                killer.score += (spec.cost * 0.5 * ring_mult).round();
-            }
+            let energy_back = spec.cost * balance.combat.unit_kill_energy_refund_ratio;
+            killer.economy.add_energy(energy_back, &killer.grid, balance);
+            killer.economy.essence +=
+                spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult;
+            killer.score += (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round();
         }
     }
     drones.retain(|d| d.hp > 0.0);
 
-    // 3. Собираем последнего атакующего для каждого повреждённого здания.
-    let mut building_killers: HashMap<(u32, SlotId), u32> = HashMap::new();
-    for hit in hits {
-        if let Some(key) = hit.damaged_building {
-            building_killers.insert(key, hit.attacker_id);
-        }
-    }
-
-    // 4. Находим все здания с `hp <= 0` и обрабатываем разрушения (включая смерть Ядра).
+    // 3. Находим все здания с `hp <= 0` и разделяем на обычные модули и гибель Ядра.
     let mut dead_hq_players: Vec<(u32, Option<u32>)> = Vec::new();
-    let mut destroyed_modules: Vec<(u32, SlotId, Option<u32>)> = Vec::new();
+    let mut destroyed_modules: Vec<(TargetSlot, Option<u32>)> = Vec::new();
 
     for (&owner_id, base) in bases.iter() {
         for (&slot, b) in base.grid.buildings() {
             if b.hp <= 0.0 {
-                let killer_id = building_killers.get(&(owner_id, slot)).copied();
+                let ts = TargetSlot { owner_id, slot };
+                let killer_id = building_killers.get(&ts).copied();
                 if b.kind == BuildingKind::Hq {
                     dead_hq_players.push((owner_id, killer_id));
                 } else {
-                    destroyed_modules.push((owner_id, slot, killer_id));
+                    destroyed_modules.push((ts, killer_id));
                 }
             }
         }
     }
 
-    // Сначала обрабатываем обычные разрушенные модули (руина + BFS-каскад + авто-фокус к Ядру).
-    for (victim_id, slot, killer_id) in destroyed_modules {
-        if dead_hq_players.iter().any(|(id, _)| *id == victim_id) {
+    // 4. Обычные разрушенные модули (руина + BFS-каскад + награды + авто-фокус к Ядру).
+    for (ts, killer_id) in destroyed_modules {
+        if dead_hq_players.iter().any(|(id, _)| *id == ts.owner_id) {
             continue;
         }
-        let Some(victim) = bases.get_mut(&victim_id) else {
+        let Some(victim) = bases.get_mut(&ts.owner_id) else {
             continue;
         };
-        let Some(removed_info) = victim.grid.buildings().get(&slot).copied() else {
+        let Some(removed_info) = victim.grid.buildings().get(&ts.slot).copied() else {
             continue;
         };
-        let (bx, by) = targeting::building_world_pos(victim, slot, balance.world.hex_size);
-        let cascade_lost = building::destroy_building(&mut victim.grid, slot, balance);
-
+        let (bx, by) = targeting::building_world_pos(victim, ts.slot, balance.world.hex_size);
+        let cascade_lost = building::destroy_building(&mut victim.grid, ts.slot, balance);
         let next_focus =
-            targeting::find_next_focus_toward_hq(victim, slot, balance.world.hex_size);
+            targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
         let ring_mult = ring_bonus_mult(bx, by, balance);
 
         if let Some(kid) = killer_id
@@ -140,8 +140,7 @@ pub fn resolve_destructions(
             }
         }
 
-        // Авто-перевод фокуса (`find_next_focus_toward_hq`) для всех, кто бил в этот слот.
-        retarget_after_module_destroyed(bases, victim_id, slot, next_focus, bx, by);
+        retarget_attackers(bases, ts.owner_id, Some(ts.slot), next_focus, Some((bx, by)));
     }
 
     // 5. Смерть Ядра: начисляем награду, снимаем базу и дронов, формируем `GameOverEvent`.
@@ -173,28 +172,7 @@ pub fn resolve_destructions(
             "Арена".to_string()
         };
 
-        // Деградируем `SquadTarget::Entity` всех атакующих погибшей базы в `Point(last_x, last_y)`.
-        for base in bases.values_mut() {
-            if base.manual_focus.is_some_and(|(id, _)| id == victim_id) {
-                base.manual_focus = None;
-            }
-            if base.shared_breach_target.is_some_and(|(id, _)| id == victim_id) {
-                base.shared_breach_target = None;
-            }
-            if let SquadTarget::Entity {
-                target_player_id,
-                last_x,
-                last_y,
-                ..
-            } = base.squad_target
-                && target_player_id == victim_id
-            {
-                base.squad_target = SquadTarget::Point {
-                    x: last_x,
-                    y: last_y,
-                };
-            }
-        }
+        retarget_attackers(bases, victim_id, None, None, None);
 
         game_overs.push(GameOverEvent {
             player_id: victim_id,
@@ -207,6 +185,59 @@ pub fn resolve_destructions(
     }
 
     game_overs
+}
+
+/// Переводит `manual_focus` и `SquadTarget::Entity` всех атакующих после исчезновения
+/// конкретного модуля (`slot_filter = Some(slot)`) или всей базы (`slot_filter = None`).
+pub fn retarget_attackers(
+    bases: &mut HashMap<u32, PlayerBase>,
+    victim_id: u32,
+    slot_filter: Option<SlotId>,
+    next_slot: Option<SlotId>,
+    fallback_xy: Option<(f32, f32)>,
+) {
+    let matches_slot = |slot: SlotId| slot_filter.is_none_or(|target| target == slot);
+
+    for base in bases.values_mut() {
+        if let Some(focus) = base.manual_focus
+            && focus.owner_id == victim_id
+            && matches_slot(focus.slot)
+        {
+            base.manual_focus = next_slot.map(|slot| TargetSlot {
+                owner_id: victim_id,
+                slot,
+            });
+        }
+
+        if let SquadOrder::Active {
+            target:
+                SquadTarget::Entity {
+                    target_player_id,
+                    slot,
+                    last_x,
+                    last_y,
+                },
+            had_drones,
+        } = base.squad_order
+            && target_player_id == victim_id
+            && matches_slot(slot)
+        {
+            let (fx, fy) = fallback_xy.unwrap_or((last_x, last_y));
+            let new_target = match next_slot {
+                Some(ns) => SquadTarget::Entity {
+                    target_player_id: victim_id,
+                    slot: ns,
+                    last_x: fx,
+                    last_y: fy,
+                },
+                None => SquadTarget::Point { x: fx, y: fy },
+            };
+            base.squad_order = SquadOrder::Active {
+                target: new_target,
+                had_drones,
+            };
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -225,7 +256,8 @@ fn award_module_kill(
 
     let essence_from_energy = energy_invested * c.module_kill_essence_energy_ratio;
     let essence_from_special = essence_invested * c.special_module_kill_essence_ratio;
-    killer.economy.essence += (essence_from_energy + essence_from_special) * cascade_mult * ring_mult;
+    killer.economy.essence +=
+        (essence_from_energy + essence_from_special) * cascade_mult * ring_mult;
 
     let base_score = if kind == BuildingKind::Node {
         c.node_kill_score
@@ -234,45 +266,6 @@ fn award_module_kill(
     };
     killer.score += base_score * cascade_mult * ring_mult;
     killer.buildings_destroyed += 1;
-}
-
-fn retarget_after_module_destroyed(
-    bases: &mut HashMap<u32, PlayerBase>,
-    victim_id: u32,
-    destroyed_slot: SlotId,
-    next_slot: Option<SlotId>,
-    last_x: f32,
-    last_y: f32,
-) {
-    for base in bases.values_mut() {
-        if base.manual_focus == Some((victim_id, destroyed_slot)) {
-            base.manual_focus = next_slot.map(|s| (victim_id, s));
-        }
-        if base.shared_breach_target == Some((victim_id, destroyed_slot)) {
-            base.shared_breach_target = next_slot.map(|s| (victim_id, s));
-        }
-        if let SquadTarget::Entity {
-            target_player_id,
-            slot,
-            ..
-        } = base.squad_target
-            && target_player_id == victim_id
-            && slot == destroyed_slot
-        {
-            base.squad_target = match next_slot {
-                Some(ns) => SquadTarget::Entity {
-                    target_player_id: victim_id,
-                    slot: ns,
-                    last_x,
-                    last_y,
-                },
-                None => SquadTarget::Point {
-                    x: last_x,
-                    y: last_y,
-                },
-            };
-        }
-    }
 }
 
 fn ring_bonus_mult(x: f32, y: f32, balance: &BalanceConfig) -> f32 {

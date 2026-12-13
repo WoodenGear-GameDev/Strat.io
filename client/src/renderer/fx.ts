@@ -1,10 +1,11 @@
 /**
  * Боевые и тактические эффекты PixiJS v8 (`fx.ts`):
  * - трассеры `hitscan` (3 режима Турели + Стрелок) и вспышка сплеша Плазмы;
- * - короткий клиентский рывок при `MeleeHit` (на 60–120 FPS);
- * - купола щитов базы и индикатор прицела/зарядки Гиперпрыжка (`pendingTp`).
+ * - короткий клиентский рывок при `MeleeHit`;
+ * - купола щитов базы и индикатор прицела/зарядки Гиперпрыжка.
  */
 import type { Graphics } from "pixi.js";
+import type { HitscanShotView, MeleeHitView, ShieldView, TeleportView } from "./types";
 
 interface Tracer {
   fromX: number;
@@ -30,34 +31,29 @@ const WEAPON_COLORS: ReadonlyArray<{ color: number; width: number }> = [
   { color: 0xe2e8f0, width: 1.5 }, // 3: Стрелок
 ];
 
-/** Хранит кратковременные клиентские эффекты между кадрами 60–144 FPS. */
 export class FxState {
   private readonly tracers: Tracer[] = [];
   private readonly meleePulses = new Map<number, MeleePulse>();
 
-  /** Добавляет новые `HitscanShot` из WASM (`[from_x, from_y, to_x, to_y, weapon, color, ...]`). */
-  pushHitscanShots(flat: Float32Array): void {
-    for (let i = 0; i + 5 < flat.length; i += 6) {
-      const weaponType = Math.round(flat[i + 4]);
-      const maxTtl = weaponType === 2 ? 0.22 : 0.13;
+  pushHitscanShots(shots: ReadonlyArray<HitscanShotView>): void {
+    for (const s of shots) {
+      const maxTtl = s.weapon_type === 2 ? 0.22 : 0.13;
       this.tracers.push({
-        fromX: flat[i],
-        fromY: flat[i + 1],
-        toX: flat[i + 2],
-        toY: flat[i + 3],
-        weaponType,
+        fromX: s.from_x,
+        fromY: s.from_y,
+        toX: s.to_x,
+        toY: s.to_y,
+        weaponType: s.weapon_type,
         ttl: maxTtl,
         maxTtl,
       });
     }
   }
 
-  /** Добавляет новые `MeleeHit` (`[drone_id, dir_u8, ...]`) для резкого визуального рывка дрона. */
-  pushMeleeHits(flat: Float32Array): void {
-    for (let i = 0; i + 1 < flat.length; i += 2) {
-      const droneId = Math.round(flat[i]);
-      const angle = (flat[i + 1] / 256) * Math.PI * 2;
-      this.meleePulses.set(droneId, {
+  pushMeleeHits(hits: ReadonlyArray<MeleeHitView>): void {
+    for (const h of hits) {
+      const angle = (h.dir_u8 / 256) * Math.PI * 2;
+      this.meleePulses.set(h.drone_id, {
         dx: Math.cos(angle) * 7,
         dy: Math.sin(angle) * 7,
         ttl: 0.11,
@@ -66,7 +62,6 @@ export class FxState {
     }
   }
 
-  /** Продвигает таймеры эффектов и возвращает текущие визуальные смещения `drone_id -> [dx, dy]`. */
   step(dtSec: number): Map<number, [number, number]> {
     for (let i = this.tracers.length - 1; i >= 0; i -= 1) {
       this.tracers[i].ttl -= dtSec;
@@ -88,46 +83,39 @@ export class FxState {
     return offsets;
   }
 
-  /** Отрисовывает щиты, превью/зарядку Гиперпрыжка и трассеры `hitscan` в один слой `Graphics`. */
-  draw(graphics: Graphics, shields: Float32Array, teleportPreview: Float32Array): void {
+  draw(
+    graphics: Graphics,
+    shields: ReadonlyArray<ShieldView>,
+    tp: TeleportView | null | undefined,
+  ): void {
     graphics.clear();
 
-    // 1. Купола активных щитов (`[x, y, shield_r, is_mine, ...]`).
-    for (let i = 0; i + 3 < shields.length; i += 4) {
-      const color = shields[i + 3] > 0.5 ? 0x38bdf8 : 0xf87171;
+    for (const s of shields) {
+      const color = s.is_mine ? 0x38bdf8 : 0xf87171;
       graphics
-        .circle(shields[i], shields[i + 1], shields[i + 2])
+        .circle(s.x, s.y, s.radius)
         .fill({ color, alpha: 0.08 })
         .stroke({ width: 3, color, alpha: 0.7 });
     }
 
-    // 2. Превью / зарядка Гиперпрыжка (`[from_x, from_y, to_x, to_y, progress, valid]`).
-    if (teleportPreview.length >= 6) {
-      const fx = teleportPreview[0];
-      const fy = teleportPreview[1];
-      const tx = teleportPreview[2];
-      const ty = teleportPreview[3];
-      const progress = teleportPreview[4];
-      const valid = teleportPreview[5] > 0.5;
-      const color = valid ? 0xa855f7 : 0xef4444;
-
+    if (tp) {
+      const color = tp.valid ? 0xa855f7 : 0xef4444;
       graphics
-        .moveTo(fx, fy)
-        .lineTo(tx, ty)
+        .moveTo(tp.from_x, tp.from_y)
+        .lineTo(tp.to_x, tp.to_y)
         .stroke({ width: 2, color, alpha: 0.6 })
-        .circle(tx, ty, 36)
+        .circle(tp.to_x, tp.to_y, 36)
         .stroke({ width: 2.5, color, alpha: 0.85 });
 
-      if (progress > 0.01) {
+      if (tp.progress > 0.01) {
         graphics
-          .circle(fx, fy, 45 * (1 - progress * 0.6))
+          .circle(tp.from_x, tp.from_y, 45 * (1 - tp.progress * 0.6))
           .stroke({ width: 3, color: 0xc084fc, alpha: 0.9 })
-          .circle(tx, ty, 36 * progress)
+          .circle(tp.to_x, tp.to_y, 36 * tp.progress)
           .fill({ color: 0xa855f7, alpha: 0.28 });
       }
     }
 
-    // 3. Затухающие трассеры `hitscan` и вспышка сплеша Плазмы.
     for (const t of this.tracers) {
       const alpha = Math.max(0, t.ttl / t.maxTtl);
       const style = WEAPON_COLORS[t.weaponType] ?? WEAPON_COLORS[0];
