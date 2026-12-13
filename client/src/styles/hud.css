@@ -337,4 +337,192 @@
     min-width: 52px;
     min-height: 44px;
   }
+
+  .toolbar {
+    gap: 8px;
+  }
+
+  .tool-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* --- Нижняя панель инструментов --- */
+.hud-bottom {
+  position: absolute;
+  bottom: var(--safe-bottom);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - var(--safe-left) - var(--safe-right));
+  z-index: 13;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 24px;
+  background: rgba(31, 34, 39, 0.54);
+  border: 1px solid var(--md-outline);
+  box-shadow: var(--md-shadow-md);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  max-width: 100%;
+}
+
+.toolbar::-webkit-scrollbar {
+  display: none;
+}
+
+.tool-btn {
+  height: 52px;
+  min-height: 52px;
+  min-width: 60px;
+  padding: 5px 4px;
+  background: var(--md-surface-container-low);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 16px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform 220ms var(--md-spring), border-radius 240ms var(--md-spring), border-color 180ms var(--md-ease), background-color 180ms var(--md-ease), opacity 160ms var(--md-ease);
+}
+
+.build-btn {
+  width: 74px;
+  min-width: 74px;
+}
+
+.cmd-btn {
+  width: 62px;
+  min-width: 62px;
+}
+
+.warp-btn {
+  width: 80px;
+  min-width: 80px;
+}
+
+.tool-btn:active:not(:disabled) {
+  transform: scale(0.92);
+  border-radius: 11px;
+}
+
+.tool-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.tool-btn .hotkey {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  font-size: 9px;
+  font-weight: 800;
+  color: var(--md-on-surface-variant);
+  opacity: 0.72;
+  line-height: 1;
+}
+
+.tool-svg {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  transition: transform 240ms var(--md-spring);
+}
+
+.tool-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: 0.1px;
+}
+
+.tool-btn.active {
+  border-radius: 24px;
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: var(--md-primary);
+}
+
+.tool-btn.active .tool-svg {
+  transform: scale(1.06);
+}
+
+.tool-btn.active .hotkey {
+  color: var(--md-on-primary-container);
+  opacity: 0.9;
+}
+
+.warp-btn.active {
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  border-color: var(--md-secondary);
+}
+
+.action-upgrade-btn.active {
+  background: var(--md-success-container);
+  color: var(--md-on-success-container);
+  border-color: var(--md-success);
+}
+
+.action-upgrade-btn.active .hotkey {
+  color: var(--md-on-success-container);
+}
+
+.action-sell-btn.active {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  border-color: var(--md-error);
+}
+
+.sep {
+  width: 1px;
+  height: 34px;
+  background: var(--md-outline-variant);
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+@media (max-width: 760px) {
+  .tool-btn {
+    min-width: 52px;
+    padding: 5px 4px;
+  }
+
+  .build-btn {
+    width: 64px;
+    min-width: 64px;
+  }
+
+  .cmd-btn {
+    width: 54px;
+    min-width: 54px;
+  }
+
+  .warp-btn {
+    width: 64px;
+    min-width: 64px;
+  }
+
+  .tool-btn .hotkey {
+    display: none;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .tool-btn .hotkey {
+    display: none;
+  }
 }
