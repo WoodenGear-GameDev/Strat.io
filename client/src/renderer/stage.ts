@@ -36,15 +36,17 @@ export function mountStage(app: Application, engine: ClientApp): void {
     drawRings(rings, arena);
     world.addChild(rings);
 
-    // Открытая строительная сетка базы (7 гексов вокруг Ядра Lv1) под модулями и подсветкой.
+    // Динамические слои базы: открытая сетка, окружность Вельцля и живые модули.
     const openGrid = new Graphics();
-    drawOpenHexes(openGrid, unitVertices, engine.open_hex_centers(), arena.hex_size);
     world.addChild(openGrid);
 
-    // Слой всех построенных модулей базы (перерисовывается только после успешной постройки).
+    const welzlRing = new Graphics();
+    world.addChild(welzlRing);
+
     const buildingsLayer = new Graphics();
-    redrawBuildings(buildingsLayer, unitVertices, unitRhombuses, arena.hex_size, engine);
     world.addChild(buildingsLayer);
+
+    redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, arena.hex_size, engine);
 
     // Контейнер подсветки: внутри белый целый гекс и 3 белых ромба, цвет задаётся через `tint`.
     const hoverContainer = new Container();
@@ -70,6 +72,8 @@ export function mountStage(app: Application, engine: ClientApp): void {
     bindStageEvents(
       app,
       world,
+      openGrid,
+      welzlRing,
       buildingsLayer,
       hoverContainer,
       hoverFull,
@@ -84,10 +88,12 @@ export function mountStage(app: Application, engine: ClientApp): void {
   }
 }
 
-/** Подключает ресайз, зум колесом, единый `PointerEvent` (пан, пинч, клик-стройка), hover и клавиши. */
+/** Подключает ресайз, зум колесом, единый `PointerEvent` (пан, пинч, клик-действия), hover и клавиши. */
 function bindStageEvents(
   app: Application,
   world: Container,
+  openGrid: Graphics,
+  welzlRing: Graphics,
   buildingsLayer: Graphics,
   hoverContainer: Container,
   hoverFull: Graphics,
@@ -132,21 +138,24 @@ function bindStageEvents(
   app.canvas.addEventListener("pointerdown", (event) => {
     const [sx, sy] = toCanvasPoint(event);
     app.canvas.setPointerCapture(event.pointerId);
-    engine.pointer_down(event.pointerId, sx, sy, event.pointerType);
+    if (engine.pointer_down(event.pointerId, sx, sy, event.pointerType, event.button)) {
+      redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
+    }
   });
 
   app.canvas.addEventListener("pointermove", (event) => {
     const [sx, sy] = toCanvasPoint(event);
-    const cameraChanged = engine.pointer_move(event.pointerId, sx, sy);
-    if (cameraChanged) {
+    const flags = engine.pointer_move(event.pointerId, sx, sy);
+    if ((flags & 1) !== 0) {
       applyCamera(world, engine);
+    }
+    if ((flags & 2) !== 0) {
+      redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
     }
   });
 
   app.canvas.addEventListener("pointerup", (event) => {
-    if (engine.pointer_up(event.pointerId)) {
-      redrawBuildings(buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
-    }
+    engine.pointer_up(event.pointerId);
   });
 
   app.canvas.addEventListener("pointercancel", (event) => {
@@ -194,6 +203,32 @@ function applyCamera(world: Container, engine: ClientApp): void {
   } finally {
     view.free();
   }
+}
+
+/** Перерисовывает все изменяемые слои базы: открытую сетку, круг Вельцля и живые модули. */
+function redrawBase(
+  openGrid: Graphics,
+  welzlRing: Graphics,
+  buildingsLayer: Graphics,
+  unitHex: Float32Array,
+  unitRhombuses: Float32Array[],
+  hexSize: number,
+  engine: ClientApp,
+): void {
+  openGrid.clear();
+  drawOpenHexes(openGrid, unitHex, engine.open_hex_centers(), hexSize);
+
+  welzlRing.clear();
+  const arena = engine.arena_config();
+  try {
+    welzlRing
+      .circle(arena.welzl_x, arena.welzl_y, arena.welzl_radius)
+      .stroke({ width: 2, color: 0x22c55e, alpha: 0.45 });
+  } finally {
+    arena.free();
+  }
+
+  redrawBuildings(buildingsLayer, unitHex, unitRhombuses, hexSize, engine);
 }
 
 /**
@@ -259,15 +294,8 @@ function updateHover(
   }
 }
 
-/**
- * Рисует 3 концентрических контура арены, круг обзора базы (`vision_radius`)
- * и минимальную окружность Вельцля (`welzl_*`) вокруг открытых гексов `open_hexes`.
- */
+/** Рисует 3 статических кольца арены и круг обзора базы (`vision_radius`). */
 function drawRings(graphics: Graphics, arena: ArenaConfig): void {
-  graphics
-    .circle(arena.welzl_x, arena.welzl_y, arena.welzl_radius)
-    .stroke({ width: 2, color: 0x22c55e, alpha: 0.45 });
-
   graphics
     .circle(0, 0, arena.vision_radius)
     .stroke({ width: 2, color: 0x38bdf8, alpha: 0.25 });

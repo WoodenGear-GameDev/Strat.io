@@ -8,8 +8,8 @@
 
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (`BalanceConfig::embedded()`, `BaseGrid`, `EconomyState`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455` + Вельцль + 7 открытых гексов, `buildingsLayer`, `hoverContainer`).
-- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, клик-стройка `building::build`) / `key*` (`1–5`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` (`step_income`, `step_repairs`, `step_ruins`, `WASD`) + `hover_hex()` (`can_place` + `can_afford`) → `applyCamera` + цветное превью.
+- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (`BalanceConfig::embedded()`, `BaseGrid`, `EconomyState`, `Camera`, `PointerTracker`, `BrushState`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, динамические `openGrid`, `welzlRing`, `buildingsLayer`, `hoverContainer`).
+- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, единый клик/свайп `BrushState` + буфер `+1.5` гекса, ПКМ) / `key*` (`1–5`, `U`/`R`/`X`/`Esc`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` (`step_income`, `step_repairs`, `step_ruins`, `WASD`) + `hover_hex()` → `applyCamera` + цветное превью.
 
 ## Живые файлы в репозитории
 
@@ -35,17 +35,18 @@
 | `crates/stratio-core/src/grid/rhombus.rs` | 3 фиксированных ромба `Rhombus(0..=2)`, `unit_hex_vertex`, `unit_rhombus_vertices`, `nearest_rhombus`. |
 | `crates/stratio-core/src/grid/welzl.rs` | Минимальная окружность Вельцля по центрам `open_hexes` + `hex_size`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig`, `BaseGrid`, `Camera`, ввод, `buildings()`, `hover_hex()`), экспорт в TS. |
+| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`ActiveTool`, свайп-инструменты, буфер `+1.5` гекса, камера, `buildings()`, `hover_hex()`). |
 | `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
-| `crates/stratio-wasm/src/input/mod.rs` | Подключает и реэкспортирует модуль ввода (`PointerTracker`, `HotkeyState`). |
+| `crates/stratio-wasm/src/input/mod.rs` | Подключает и реэкспортирует модуль ввода (`BrushState`, `PointerTracker`, `HotkeyState`). |
+| `crates/stratio-wasm/src/input/brush.rs` | Свайп-кисть `BrushState`: интерполяция `< R_hex / 2` (`sample_segment`) и защита `processed_in_stroke`. |
 | `crates/stratio-wasm/src/input/pointer.rs` | Единый `PointerEvent` (пороги `6/12` px, 1-пальцевый пан, 2-пальцевый пинч, клик в `on_up`). |
 | `crates/stratio-wasm/src/input/hotkeys.rs` | Клавиатура ПК (`WASD`/Стрелки с нормализацией диагонали, `Space`/`Q`/`~`, сброс по `blur`). |
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
 | `client/src/main.ts` | Загружает WASM, создаёт `new ClientApp(w, h)` и передаёт в `mountStage`. |
-| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, открытая сетка, `buildingsLayer`, цветное превью) и события к `ClientApp`. |
+| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, `redrawBase` для сетки/Вельцля/зданий, превью) и события к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.3.5 завершён:** добавлены BFS-каскад обрушения `building/cascade.rs`, руины `3.0` с (`ruins: HashMap<SlotId, f32>` в `BaseGrid`), блокировка слотов руинами, каскад при `sell` (без возврата и руин), `destroy_building` и тик `step_ruins` в `ClientApp`.
-- Следующий микрошаг — **A.3.6** (инструменты клик/свайп `Стройка`/`Апгрейд`/`Ремонт`/`Продажа` и визуал в песочнице).
+- **Микрошаг A.3.6 завершён:** добавлены режимы `ActiveTool` (`1–5`/`U`/`R`/`X`/`Esc`), свайп-кисть `input/brush.rs` (`< R_hex / 2`, `processed_in_stroke`), буфер `+1.5` гекса, ПКМ-отмена/пан и `redrawBase` (`openGrid` + `welzlRing` + `buildingsLayer`).
+- Следующий шаг — завершение A.3 (режимы Турели/Казармы) или переход к **Этапу A.4** (`stratio-protocol` + `stratio-game`).

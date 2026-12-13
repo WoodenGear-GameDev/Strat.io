@@ -8,15 +8,38 @@ mod input;
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
 use stratio_core::economy::{self, EconomyState};
-use stratio_core::grid::{self, Rhombus};
+use stratio_core::grid::{self, ALL_RHOMBUSES, AxialCoord, Rhombus};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
-use input::{HotkeyState, PointerTracker};
+use input::{BrushState, HotkeyState, PointerTracker};
 
 /// Верхний предел шага времени `dt` одного кадра (`100` мс по docs/client_and_controls.md §1),
 /// чтобы после возврата из фоновой вкладки камера не «улетала» за один гигантский шаг.
 const MAX_FRAME_DT_SEC: f32 = 0.1;
+/// Внешний буфер вокруг открытых гексов базы (`+1.5` гекса по docs/client_and_controls.md §5):
+/// радиус самого гекса (`1.0`) + буфер (`1.5`) = `2.5 * hex_size`.
+const BASE_BUFFER_HEX_MULT: f32 = 2.5;
+/// Максимальный шаг интерполяции свайпа в долях `hex_size` (`< 0.5`, чтобы не перепрыгивать слоты).
+const BRUSH_STEP_HEX_MULT: f32 = 0.45;
+/// Битовые флаги возврата `pointer_move`: `1` — изменилась камера, `2` — изменилась база.
+const MOVE_CAMERA_CHANGED: u8 = 1;
+const MOVE_BASE_CHANGED: u8 = 2;
+
+/// Текущий активный инструмент игрока (docs/client_and_controls.md §5).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveTool {
+    /// Нейтральный режим (`Esc`): подсветка скрыта, клик ничего не делает.
+    None,
+    /// Стройка выбранного вида модуля (`1–5`).
+    Build(BuildingKind),
+    /// Улучшение модуля на `+1` уровень (`U`).
+    Upgrade,
+    /// Запуск плавного ремонта повреждённого модуля (`R`).
+    Repair,
+    /// Добровольная продажа модуля с BFS-каскадом (`X`).
+    Sell,
+}
 
 /// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
 /// Хранит распарсенный один раз при старте `BalanceConfig`, камеру, указатели, хоткеи и позицию курсора.
@@ -25,9 +48,10 @@ pub struct ClientApp {
     balance: BalanceConfig,
     base: BaseGrid,
     economy: EconomyState,
-    selected_build: BuildingKind,
+    active_tool: ActiveTool,
     camera: Camera,
     pointer: PointerTracker,
+    brush: BrushState,
     hotkeys: HotkeyState,
     /// Последние экранные координаты курсора внутри канваса (`None`, если курсор ушёл за пределы).
     last_cursor: Option<(f32, f32)>,
@@ -110,9 +134,10 @@ impl ClientApp {
             balance,
             base,
             economy,
-            selected_build: BuildingKind::Generator,
+            active_tool: ActiveTool::Build(BuildingKind::Generator),
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
+            brush: BrushState::new(),
             hotkeys: HotkeyState::new(),
             last_cursor: None,
         }
@@ -211,53 +236,85 @@ impl ClientApp {
     }
 
     /// Регистрирует нажатие мыши, пера или касание пальцем (`PointerEvent.pointerdown`).
-    /// `pointer_type` передаётся напрямую из браузера (`"mouse"`, `"touch"`, `"pen"`).
+    ///
+    /// - `button` — кнопка мыши из браузера (`0` = ЛКМ/тач, `1` = СКМ, `2` = ПКМ).
+    /// - Если ЛКМ/1-й палец нажаты при активном инструменте внутри буфера `+1.5` гекса,
+    ///   запускается свайп-штрих и действие сразу применяется к стартовому слоту.
+    /// - Появление 2-го пальца или ПКМ/СКМ немедленно прерывает штрих ради пинча/пана.
+    /// - Возвращает `true`, если база изменилась и нужно перерисовать слои базы.
     pub fn pointer_down(
         &mut self,
         pointer_id: i32,
         screen_x: f32,
         screen_y: f32,
         pointer_type: &str,
-    ) {
+        button: i16,
+    ) -> bool {
         self.last_cursor = Some((screen_x, screen_y));
         self.pointer
             .on_down(pointer_id, screen_x, screen_y, pointer_type);
+
+        // 2-й палец (пинч) или ПКМ/СКМ (пан/отмена) всегда прерывают штрих инструмента.
+        if self.pointer.active_count() > 1 || button != 0 || self.active_tool == ActiveTool::None {
+            self.brush.cancel();
+            return false;
+        }
+
+        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+        if !self.is_inside_base_buffer(world_x, world_y) {
+            return false;
+        }
+
+        self.brush.start(pointer_id, world_x, world_y);
+        self.apply_tool_at_world(world_x, world_y, true)
     }
 
-    /// Передаёт движение указателя в трекер жестов и обновляет позицию курсора для `hover_hex`.
-    /// Возвращает `true`, если жест (1-пальцевый пан или 2-пальцевый `pinch-zoom`) изменил камеру.
-    pub fn pointer_move(&mut self, pointer_id: i32, screen_x: f32, screen_y: f32) -> bool {
+    /// Передаёт движение указателя в кисть (если идёт штрих) либо в трекер камеры (пан/пинч).
+    /// Возвращает битовую маску: `1` — сдвинулась камера, `2` — изменилась база (можно оба бита).
+    pub fn pointer_move(&mut self, pointer_id: i32, screen_x: f32, screen_y: f32) -> u8 {
         self.last_cursor = Some((screen_x, screen_y));
+
+        // Если этот указатель ведёт 1-пальцевый штрих — интерполируем отрезок шагом `< R_hex / 2`.
+        if self.pointer.active_count() == 1 && self.brush.is_active_for(pointer_id) {
+            let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+            let max_step = self.balance.world.hex_size * BRUSH_STEP_HEX_MULT;
+            let points = self.brush.sample_segment(world_x, world_y, max_step);
+
+            let mut base_changed = false;
+            for (px, py) in points {
+                if self.apply_tool_at_world(px, py, false) {
+                    base_changed = true;
+                }
+            }
+            return if base_changed { MOVE_BASE_CHANGED } else { 0 };
+        }
+
         let vision_radius = self.vision_radius();
-        self.pointer.on_move(
+        let camera_changed = self.pointer.on_move(
             pointer_id,
             screen_x,
             screen_y,
             &mut self.camera,
             vision_radius,
-        )
+        );
+        if camera_changed { MOVE_CAMERA_CHANGED } else { 0 }
     }
 
     /// Завершает нажатие/касание (`PointerEvent.pointerup`).
-    /// Если это был короткий клик/тап, пытается построить `selected_build` в слоте под курсором.
-    /// Возвращает `true`, если модуль реально построен и нужно перерисовать базу.
-    pub fn pointer_up(&mut self, pointer_id: i32) -> bool {
-        let Some((screen_x, screen_y)) = self.pointer.on_up(pointer_id) else {
-            return false;
-        };
+    /// - Если шёл штрих — просто завершает его (действия уже применены в `pointer_down`/`pointer_move`).
+    /// - Если был короткий клик/тап вне буфера базы или короткий ПКМ — отменяет активный инструмент.
+    pub fn pointer_up(&mut self, pointer_id: i32) {
+        let was_brush = self.brush.finish_if(pointer_id);
+        let click_pos = self.pointer.on_up(pointer_id);
 
-        let slot = self.slot_at_screen(screen_x, screen_y);
-        building::build(
-            &mut self.base,
-            &mut self.economy,
-            slot,
-            self.selected_build,
-            &self.balance,
-        )
+        if !was_brush && click_pos.is_some() {
+            self.active_tool = ActiveTool::None;
+        }
     }
 
     /// Отменяет касание, прерванное системой или браузером (`pointercancel`).
     pub fn pointer_cancel(&mut self, pointer_id: i32) {
+        self.brush.finish_if(pointer_id);
         self.pointer.on_cancel(pointer_id);
     }
 
@@ -267,28 +324,45 @@ impl ClientApp {
     }
 
     /// Обрабатывает нажатие клавиши (`KeyboardEvent.code`).
-    /// Клавиши `1–5` выбирают модуль для стройки; остальные уходят в управление камерой.
+    /// Клавиши `1–5` выбирают стройку, `U/R/X` — апгрейд/ремонт/продажу, `Esc` — нейтральный режим;
+    /// остальные уходят в управление камерой.
     /// Возвращает `true`, если нужно подавить дефолтное поведение браузера и обновить камеру.
     pub fn key_down(&mut self, code: &str) -> bool {
         match code {
             "Digit1" => {
-                self.selected_build = BuildingKind::Generator;
+                self.active_tool = ActiveTool::Build(BuildingKind::Generator);
                 false
             }
             "Digit2" => {
-                self.selected_build = BuildingKind::Turret;
+                self.active_tool = ActiveTool::Build(BuildingKind::Turret);
                 false
             }
             "Digit3" => {
-                self.selected_build = BuildingKind::Barracks;
+                self.active_tool = ActiveTool::Build(BuildingKind::Barracks);
                 false
             }
             "Digit4" => {
-                self.selected_build = BuildingKind::Node;
+                self.active_tool = ActiveTool::Build(BuildingKind::Node);
                 false
             }
             "Digit5" => {
-                self.selected_build = BuildingKind::Engine;
+                self.active_tool = ActiveTool::Build(BuildingKind::Engine);
+                false
+            }
+            "KeyU" => {
+                self.active_tool = ActiveTool::Upgrade;
+                false
+            }
+            "KeyR" => {
+                self.active_tool = ActiveTool::Repair;
+                false
+            }
+            "KeyX" => {
+                self.active_tool = ActiveTool::Sell;
+                false
+            }
+            "Escape" => {
+                self.active_tool = ActiveTool::None;
                 false
             }
             _ => self.hotkeys.on_key_down(code, &mut self.camera),
@@ -327,43 +401,146 @@ impl ClientApp {
         true
     }
 
-    /// Пересчитывает ближайший целый гекс под последней известной позицией курсора.
-    /// Вызывается каждый кадр, чтобы подсветка не отставала при движении камеры с клавиатуры.
-    /// На границе `wasm-bindgen` тип `Option<HexSnap>` превращается в `HexSnap | undefined` в TS.
+    /// Пересчитывает ближайший слот под курсором для активного инструмента.
+    /// В нейтральном режиме (`ActiveTool::None`) возвращает `None` — подсветка скрыта.
     pub fn hover_hex(&self) -> Option<HexSnap> {
+        if self.active_tool == ActiveTool::None {
+            return None;
+        }
         let Some((screen_x, screen_y)) = self.last_cursor else {
             return None;
         };
 
-        let slot = self.slot_at_screen(screen_x, screen_y);
+        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+        let slot = self.slot_at_world(world_x, world_y, true);
         let coord = slot.coord();
         let hex_size = self.balance.world.hex_size;
         let (center_x, center_y) = grid::axial_to_pixel(coord, hex_size);
-        let cost = economy::build_cost(&self.base, self.selected_build, &self.balance);
-        let can_place = building::can_place(&self.base, slot, self.selected_build)
-            && self.economy.can_afford(cost);
 
         Some(HexSnap {
             q: coord.q,
             r: coord.r,
             rhombus: slot_rhombus_code(slot),
-            can_place,
+            can_place: self.can_apply_tool(slot),
             center_x,
             center_y,
         })
     }
 
-    /// Переводит экранную точку в целевой слот (`Full` или `Rhombus`) для текущего `selected_build`.
-    fn slot_at_screen(&self, screen_x: f32, screen_y: f32) -> SlotId {
-        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+    /// Применяет текущий инструмент к мировой точке `(world_x, world_y)` с учётом `processed_in_stroke`.
+    /// Флаг `smart_rhombus` включает автовыбор ближайшего свободного валидного ромба (для первого клика).
+    fn apply_tool_at_world(&mut self, world_x: f32, world_y: f32, smart_rhombus: bool) -> bool {
+        if self.active_tool == ActiveTool::None {
+            return false;
+        }
+
+        let slot = self.slot_at_world(world_x, world_y, smart_rhombus);
+        // Каждый слот обрабатывается максимум один раз за один непрерывный штрих.
+        if !self.brush.mark_processed(slot) {
+            return false;
+        }
+
+        match self.active_tool {
+            ActiveTool::None => false,
+            ActiveTool::Build(kind) => {
+                building::build(&mut self.base, &mut self.economy, slot, kind, &self.balance)
+            }
+            ActiveTool::Upgrade => {
+                building::upgrade(&mut self.base, &mut self.economy, slot, &self.balance)
+            }
+            ActiveTool::Repair => {
+                building::start_repair(&mut self.base, &mut self.economy, slot, &self.balance)
+            }
+            ActiveTool::Sell => {
+                building::sell(&mut self.base, &mut self.economy, slot, &self.balance)
+            }
+        }
+    }
+
+    /// Проверяет, лежит ли мировая точка `(world_x, world_y)` внутри зоны базы + внешний буфер `+1.5` гекса.
+    fn is_inside_base_buffer(&self, world_x: f32, world_y: f32) -> bool {
+        let hex_size = self.balance.world.hex_size;
+        let max_dist = hex_size * BASE_BUFFER_HEX_MULT;
+
+        for &coord in self.base.open_hexes() {
+            let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
+            if (world_x - cx).hypot(world_y - cy) <= max_dist {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Проверяет, допустимо ли применить текущий `active_tool` к слоту `slot` (для зелёной/красной подсветки).
+    fn can_apply_tool(&self, slot: SlotId) -> bool {
+        match self.active_tool {
+            ActiveTool::None => false,
+            ActiveTool::Build(kind) => {
+                let cost = economy::build_cost(&self.base, kind, &self.balance);
+                building::can_place(&self.base, slot, kind) && self.economy.can_afford(cost)
+            }
+            ActiveTool::Upgrade => {
+                if !building::can_upgrade(&self.base, slot) {
+                    return false;
+                }
+                let building = &self.base.buildings()[&slot];
+                let cost = economy::upgrade_cost(building.kind, building.level + 1, &self.balance);
+                self.economy.can_afford(cost)
+            }
+            ActiveTool::Repair => self.base.buildings().get(&slot).is_some_and(|b| {
+                b.repair.is_none() && b.hp < b.max_hp && self.economy.energy > 0.0
+            }),
+            ActiveTool::Sell => self
+                .base
+                .buildings()
+                .get(&slot)
+                .is_some_and(|b| b.kind != BuildingKind::Hq),
+        }
+    }
+
+    /// Переводит мировую точку в целевой слот (`Full` или `Rhombus`) для текущего `active_tool`.
+    /// Если `smart_rhombus == true`, для Генератора подбирает ближайший свободный валидный ромб в гексе.
+    fn slot_at_world(&self, world_x: f32, world_y: f32, smart_rhombus: bool) -> SlotId {
         let hex_size = self.balance.world.hex_size;
         let coord = grid::pixel_to_axial(world_x, world_y, hex_size);
-        if self.selected_build.is_rhombus() {
-            let rhombus = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
-            SlotId::Rhombus(coord, rhombus)
-        } else {
-            SlotId::Full(coord)
+
+        match self.active_tool {
+            ActiveTool::Build(kind) if kind.is_rhombus() => {
+                let nearest = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+                let primary = SlotId::Rhombus(coord, nearest);
+                if !smart_rhombus || building::can_place(&self.base, primary, kind) {
+                    return primary;
+                }
+                self.fallback_valid_rhombus(coord, kind).unwrap_or(primary)
+            }
+            ActiveTool::Build(_) | ActiveTool::None => SlotId::Full(coord),
+            // В режимах Апгрейд / Ремонт / Продажа целимся в реально стоящий модуль:
+            // если в гексе стоит целый модуль — берём его; иначе проверяем ближайший ромб-Генератор.
+            ActiveTool::Upgrade | ActiveTool::Repair | ActiveTool::Sell => {
+                let full_slot = SlotId::Full(coord);
+                if self.base.has_building(full_slot) {
+                    return full_slot;
+                }
+                let rhombus = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+                let rhombus_slot = SlotId::Rhombus(coord, rhombus);
+                if self.base.has_building(rhombus_slot) {
+                    rhombus_slot
+                } else {
+                    full_slot
+                }
+            }
         }
+    }
+
+    /// Ищет первый свободный валидный ромб в гексе `coord`, если ближайший ромб уже занят.
+    fn fallback_valid_rhombus(&self, coord: AxialCoord, kind: BuildingKind) -> Option<SlotId> {
+        for &sector in &ALL_RHOMBUSES {
+            let slot = SlotId::Rhombus(coord, sector);
+            if building::can_place(&self.base, slot, kind) {
+                return Some(slot);
+            }
+        }
+        None
     }
 
     /// Внутренний расчёт радиуса обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`).
