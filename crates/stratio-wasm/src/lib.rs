@@ -3,6 +3,7 @@
 //! и docs/roadmap.md (Этап A.2 — `ClientApp`, камера `База` и аксиальная сетка).
 
 mod camera;
+mod input;
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 use stratio_core::BalanceConfig;
@@ -10,6 +11,7 @@ use stratio_core::grid::{axial_to_pixel, pixel_to_axial};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
+use input::PointerTracker;
 
 #[wasm_bindgen]
 impl ClientApp {
@@ -22,6 +24,7 @@ impl ClientApp {
         Self {
             balance: BalanceConfig::embedded(),
             camera: Camera::new(view_w, view_h),
+            pointer: PointerTracker::new(),
         }
     }
 
@@ -75,10 +78,40 @@ impl ClientApp {
         self.camera.zoom_at(screen_x, screen_y, factor, vision_radius);
     }
 
-    /// Сдвигает камеру на экранную дельту перетаскивания `(dx, dy)` в пределах круга обзора.
-    pub fn pan_by_screen(&mut self, dx: f32, dy: f32) {
+    /// Регистрирует нажатие мыши, пера или касание пальцем (`PointerEvent.pointerdown`).
+    /// `pointer_type` передаётся напрямую из браузера (`"mouse"`, `"touch"`, `"pen"`).
+    pub fn pointer_down(
+        &mut self,
+        pointer_id: i32,
+        screen_x: f32,
+        screen_y: f32,
+        pointer_type: &str,
+    ) {
+        self.pointer
+            .on_down(pointer_id, screen_x, screen_y, pointer_type);
+    }
+
+    /// Передаёт движение указателя в трекер жестов.
+    /// Возвращает `true`, если жест (1-пальцевый пан или 2-пальцевый `pinch-zoom`) изменил камеру.
+    pub fn pointer_move(&mut self, pointer_id: i32, screen_x: f32, screen_y: f32) -> bool {
         let vision_radius = self.vision_radius();
-        self.camera.pan_by_screen(dx, dy, vision_radius);
+        self.pointer.on_move(
+            pointer_id,
+            screen_x,
+            screen_y,
+            &mut self.camera,
+            vision_radius,
+        )
+    }
+
+    /// Завершает нажатие/касание (`PointerEvent.pointerup`).
+    pub fn pointer_up(&mut self, pointer_id: i32) {
+        self.pointer.on_up(pointer_id);
+    }
+
+    /// Отменяет касание, прерванное системой или браузером (`PointerEvent.pointercancel`).
+    pub fn pointer_cancel(&mut self, pointer_id: i32) {
+        self.pointer.on_cancel(pointer_id);
     }
 
     /// Возвращает камеру в центр Ядра `(0, 0)` (клавиша `Space` / кнопка `База`).
@@ -109,11 +142,12 @@ impl ClientApp {
 }
 
 /// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
-/// Хранит распарсенный один раз при старте `BalanceConfig` и текущее состояние камеры.
+/// Хранит распарсенный один раз при старте `BalanceConfig`, камеру и трекер указателей.
 #[wasm_bindgen]
 pub struct ClientApp {
     balance: BalanceConfig,
     camera: Camera,
+    pointer: PointerTracker,
 }
 
 /// Типизированная структура параметров арены для первичной отрисовки в PixiJS.

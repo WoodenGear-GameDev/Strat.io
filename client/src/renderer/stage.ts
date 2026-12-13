@@ -39,16 +39,18 @@ export function mountStage(app: Application, engine: ClientApp): void {
   }
 }
 
-/** Подключает ресайз, зум колесом к курсору, пан перетаскиванием, hover и возврат по `Space`. */
+/** Подключает ресайз, зум колесом, единый `PointerEvent` (пан + 2-пальцевый пинч), hover и `Space`. */
 function bindStageEvents(
   app: Application,
   world: Container,
   hoverHex: Graphics,
   engine: ClientApp,
 ): void {
-  let isPanning = false;
-  let lastX = 0;
-  let lastY = 0;
+  // Переводит координаты события браузера в CSS-пиксели относительно левого верхнего угла канваса.
+  const toCanvasPoint = (event: MouseEvent): [number, number] => {
+    const rect = app.canvas.getBoundingClientRect();
+    return [event.clientX - rect.left, event.clientY - rect.top];
+  };
 
   // При изменении размера окна сообщаем новые размеры в камеру Rust и обновляем `world`.
   app.renderer.on("resize", () => {
@@ -61,9 +63,7 @@ function bindStageEvents(
     "wheel",
     (event) => {
       event.preventDefault();
-      const rect = app.canvas.getBoundingClientRect();
-      const sx = event.clientX - rect.left;
-      const sy = event.clientY - rect.top;
+      const [sx, sy] = toCanvasPoint(event);
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
 
       engine.zoom_at(sx, sy, factor);
@@ -78,38 +78,31 @@ function bindStageEvents(
     event.preventDefault();
   });
 
+  // Единый `PointerEvent`: TS не классифицирует устройства и не парсит жесты — всё уходит в Rust.
   app.canvas.addEventListener("pointerdown", (event) => {
-    isPanning = true;
-    lastX = event.clientX;
-    lastY = event.clientY;
+    const [sx, sy] = toCanvasPoint(event);
     app.canvas.setPointerCapture(event.pointerId);
+    engine.pointer_down(event.pointerId, sx, sy, event.pointerType);
   });
 
   app.canvas.addEventListener("pointermove", (event) => {
-    const rect = app.canvas.getBoundingClientRect();
-    const sx = event.clientX - rect.left;
-    const sy = event.clientY - rect.top;
-
-    if (isPanning) {
-      const dx = event.clientX - lastX;
-      const dy = event.clientY - lastY;
-      lastX = event.clientX;
-      lastY = event.clientY;
-
-      engine.pan_by_screen(dx, dy);
+    const [sx, sy] = toCanvasPoint(event);
+    const cameraChanged = engine.pointer_move(event.pointerId, sx, sy);
+    if (cameraChanged) {
       applyCamera(world, engine);
     }
-
     updateHover(hoverHex, engine, sx, sy);
   });
 
-  const stopPan = (): void => {
-    isPanning = false;
-  };
-  app.canvas.addEventListener("pointerup", stopPan);
-  app.canvas.addEventListener("pointercancel", stopPan);
+  app.canvas.addEventListener("pointerup", (event) => {
+    engine.pointer_up(event.pointerId);
+  });
+
+  app.canvas.addEventListener("pointercancel", (event) => {
+    engine.pointer_cancel(event.pointerId);
+  });
+
   app.canvas.addEventListener("pointerleave", () => {
-    isPanning = false;
     hoverHex.visible = false;
   });
 

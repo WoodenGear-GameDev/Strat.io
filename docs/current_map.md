@@ -8,8 +8,8 @@
 
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()` + `Camera::new`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, Ядро, `hoverHex`).
-- Ввод: `wheel` / `pointer*` / `Space` → `ClientApp` (`zoom_at`, `pan_by_screen` + `allowVisionClamp`, `reset_to_base`, `hover_hex_at` → `pixel_to_axial` / `axial_to_pixel`) → `applyCamera` + `hoverHex`.
+- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()`, `Camera`, `PointerTracker`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, Ядро, `hoverHex`).
+- Ввод: `wheel` / `pointerdown|move|up|cancel` / `Space` → `ClientApp` (`zoom_at`, `PointerTracker` 1-пальцевый пан с порогом `6/12` px и 2-пальцевый `pinch-zoom + пан`, `reset_to_base`, `hover_hex_at`) → `applyCamera` + `hoverHex`.
 
 ## Живые файлы в репозитории
 
@@ -25,8 +25,10 @@
 | `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial` (`AxialCoord`, `pixel_to_axial`, `axial_to_pixel`). |
 | `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка pointy-top `(q, r)` и кубическое округление `cube_round`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig` + `Camera`), экспорт в TS через `wasm-bindgen`. |
+| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig` + `Camera` + `PointerTracker`), экспорт в TS через `wasm-bindgen`. |
 | `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
+| `crates/stratio-wasm/src/input/mod.rs` | Подключает и реэкспортирует модуль ввода (`PointerTracker`). |
+| `crates/stratio-wasm/src/input/pointer.rs` | Единый `PointerEvent` (пороги `6/12` px, 1-пальцевый пан, 2-пальцевый `pinch-zoom + пан`). |
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
@@ -34,5 +36,5 @@
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.2.4 завершён:** есть `ClientApp` (однократный парсинг `BalanceConfig`) и камера `База` с зумом к курсору, паном в круге обзора и возвратом по `Space`.
-- Следующий микрошаг — **A.2.5** (единый `PointerEvent` + 2-пальцевый `pinch-zoom`, `WASD`/хоткеи и пересчёт `hover` в `tick_frame` — завершение Этапа A.2).
+- **Микрошаг A.2.5 завершён:** единый `PointerEvent` перенесён в Rust (`PointerTracker` с порогами `6/12` px и 2-пальцевым `pinch-zoom + пан`), TS больше не хранит состояние жестов.
+- Следующий микрошаг — **A.2.6** (`camera_wasd_speed` в `world.toml`, `WASD`/хоткеи и цикл `tick_frame(dt)` с пересчётом `hover` — завершение Этапа A.2).
