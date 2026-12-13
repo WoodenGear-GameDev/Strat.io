@@ -346,6 +346,73 @@
     min-width: 44px;
     min-height: 44px;
   }
+
+  .squad-bar {
+    gap: 8px;
+  }
+
+  .squad-pill {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+/* --- Полоса 4 тактических кнопок над тулбаром --- */
+.squad-bar {
+  position: absolute;
+  bottom: calc(var(--safe-bottom) + var(--dock-height) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+  touch-action: manipulation;
+  z-index: 20;
+}
+
+.squad-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.squad-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--md-radius-pill);
+  border: 1px solid var(--md-outline-variant);
+  background: rgba(31, 34, 39, 0.56);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: auto;
+  box-shadow: var(--md-shadow-sm);
+}
+
+.squad-pill.active {
+  background: rgba(168, 199, 250, 0.2);
+  border-color: var(--md-primary);
+  color: var(--md-primary);
+}
+
+.squad-pill.combat.active {
+  background: rgba(255, 209, 102, 0.18);
+  border-color: #ffd166;
+  color: #ffd166;
+}
+
+.squad-pill:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* --- Нижняя панель инструментов --- */

@@ -5,6 +5,7 @@
 import "../styles/hud.css";
 import type { HudBridge } from "./bridge";
 import { mountStatsHud } from "./stats";
+import { mountTacticalBar } from "./tactical_bar";
 import { mountToolbar } from "./toolbar";
 
 /** События ввода, которые не должны протекать с интерактивного HUD на канвас/window. */
@@ -37,8 +38,10 @@ export function mountHud(root: HTMLElement, bridge: HudBridge): () => void {
 
   const unmountStats = mountStatsHud(hudRoot, bridge);
   const unmountToolbar = mountToolbar(hudRoot, bridge);
+  const unmountTacticalBar = mountTacticalBar(hudRoot, bridge);
 
   return () => {
+    unmountTacticalBar();
     unmountToolbar();
     unmountStats();
     for (const eventName of BLOCKED_LEAK_EVENTS) {
