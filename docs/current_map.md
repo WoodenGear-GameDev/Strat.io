@@ -20,7 +20,10 @@
 | `scripts/verify.mjs` | Адаптивный гейт сборки (`cargo check`, `wasm-pack`, `tsc`, `vite build`). |
 | `balance/world.toml` | Параметры мира: `hex_size`, 3 кольца, `zone_base_radius`, `base_vision_extra`, `camera_wasd_speed`. |
 | `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
-| `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `config`, `grid` и реэкспорт `BalanceConfig`. |
+| `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `building`, `config`, `grid` и реэкспорт `BalanceConfig`. |
+| `crates/stratio-core/src/building/mod.rs` | Подключает и реэкспортирует модуль `building` (`BaseGrid`, `BuildingKind`, `SlotId`, `can_place`). |
+| `crates/stratio-core/src/building/model.rs` | Модель 6 типов зданий `BuildingKind`, слоты `SlotId::Full/Rhombus` и сетка базы `BaseGrid`. |
+| `crates/stratio-core/src/building/placement.rs` | Статическая таблица 6 рёбер гекса `HEX_EDGES` и правило общего ребра `can_place`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `balance/world.toml`. |
 | `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial`, `rhombus` и `welzl`. |
 | `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка `(q, r)`, `cube_round`, `core_hex_radius`, `insert_hex_disk` (`hex_distance`). |
@@ -39,5 +42,5 @@
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.3.2 завершён:** добавлены `open_hexes` диска Ядра (`insert_hex_disk`), минимальная окружность Вельцля по центрам `open_hexes` + `hex_size` (`grid/welzl.rs`) и отрисовка открытой строительной сетки + зелёного круга Вельцля.
-- Следующий микрошаг — **A.3.3** (`balance/buildings.toml`, модель модулей, правило общего ребра `placement.rs` и локальная стройка по клику).
+- **Микрошаг A.3.3a завершён:** добавлены `BuildingKind`, `SlotId::Full/Rhombus`, `BaseGrid` и правило общего ребра `placement::can_place` по статической таблице `HEX_EDGES`; зафиксировано правило вызовов `модуль::функция` в `AGENTS.md`.
+- Следующий микрошаг — **A.3.3b** (подключение `BaseGrid` в `ClientApp`, клик-стройка в песочнице и отрисовка модулей базы).
