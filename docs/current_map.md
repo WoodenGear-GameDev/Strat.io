@@ -8,8 +8,8 @@
 
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `client/index.html` → `main.ts` (`bootstrap()`) → `await initWasm()` → `arena_config()` + `unit_hex_vertices()` → `mountStage()` (`stage.ts`: контейнер `world` с 3 кольцами, Ядром и `hoverHex` в масштабе `1.0`).
-- Hover: `pointermove` → `world.toLocal` → `snap_to_hex()` (`stratio-wasm` → `pixel_to_axial` + `axial_to_pixel` в `stratio-core`) → `hoverHex.position.set(...)` → `snap.free()`.
+- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()` + `Camera::new`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455`, Ядро, `hoverHex`).
+- Ввод: `wheel` / `pointer*` / `Space` → `ClientApp` (`zoom_at`, `pan_by_screen` + `allowVisionClamp`, `reset_to_base`, `hover_hex_at` → `pixel_to_axial` / `axial_to_pixel`) → `applyCamera` + `hoverHex`.
 
 ## Живые файлы в репозитории
 
@@ -18,20 +18,21 @@
 | `rust-toolchain.toml` | Фиксирует канал Rust (`stable`) и таргет `wasm32-unknown-unknown`. |
 | `Cargo.toml` | Корневой Rust-воркспейс (`crates/stratio-core`, `crates/stratio-wasm`). |
 | `scripts/verify.mjs` | Адаптивный гейт сборки (`cargo check`, `wasm-pack`, `tsc`, `vite build`). |
-| `balance/world.toml` | Параметры мира: `hex_size`, `ring1_radius`, `ring2_radius`, `map_radius`. |
+| `balance/world.toml` | Параметры мира: `hex_size`, 3 кольца, `zone_base_radius`, `base_vision_extra`. |
 | `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
 | `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `config`, `grid` и реэкспорт `BalanceConfig`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `balance/world.toml`. |
 | `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial` (`AxialCoord`, `pixel_to_axial`, `axial_to_pixel`). |
 | `crates/stratio-core/src/grid/axial.rs` | Аксиальная сетка pointy-top `(q, r)` и кубическое округление `cube_round`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Экспортирует `arena_config()`, `unit_hex_vertices()` и `snap_to_hex()` в TS. |
+| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig` + `Camera`), экспорт в TS через `wasm-bindgen`. |
+| `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
-| `client/src/main.ts` | Загружает `stratio-wasm`, передаёт `ArenaConfig` и вершины в `stage.ts`, вызывает `arena.free()`. |
-| `client/src/renderer/stage.ts` | Мировой `Container` (3 кольца, Ядро, `hoverHex`) и привязка `pointermove` → `snap_to_hex`. |
+| `client/src/main.ts` | Загружает WASM, создаёт `new ClientApp(w, h)` и передаёт в `mountStage`. |
+| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.2.3 завершён:** аксиальная сетка `(q, r)` в `stratio-core` и живая подсветка гекса под курсором работают.
-- Следующий микрошаг — **A.2.4** (`ClientApp` с однократной загрузкой `BalanceConfig` + камера `База`: зум к курсору, пан с `allowVisionClamp` и возврат).
+- **Микрошаг A.2.4 завершён:** есть `ClientApp` (однократный парсинг `BalanceConfig`) и камера `База` с зумом к курсору, паном в круге обзора и возвратом по `Space`.
+- Следующий микрошаг — **A.2.5** (единый `PointerEvent` + 2-пальцевый `pinch-zoom`, `WASD`/хоткеи и пересчёт `hover` в `tick_frame` — завершение Этапа A.2).

@@ -8,3 +8,8 @@ hex_size = 34.0
 ring1_radius = 2050.0
 ring2_radius = 3300.0
 map_radius = 4500.0
+
+# Физический радиус диска Ядра Lv1 и доп. обзор базы поверх него (balance.json: zone_base_radius, base_vision_extra).
+# Итоговый радиус обзора Ядра Lv1 = zone_base_radius + base_vision_extra = 455.0 px.
+zone_base_radius = 95.0
+base_vision_extra = 360.0

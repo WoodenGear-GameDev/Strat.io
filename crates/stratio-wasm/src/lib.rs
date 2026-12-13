@@ -1,80 +1,122 @@
 //! Браузерный WASM-мост Stratio (`stratio-wasm`).
 //! Опирается на docs/client_and_controls.md §1 (типизированный мост через wasm-bindgen)
-//! и docs/roadmap.md (Этап A.1 — минимальная связка WASM <-> TS).
+//! и docs/roadmap.md (Этап A.2 — `ClientApp`, камера `База` и аксиальная сетка).
+
+mod camera;
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 use stratio_core::BalanceConfig;
 use stratio_core::grid::{axial_to_pixel, pixel_to_axial};
 use wasm_bindgen::prelude::wasm_bindgen;
 
-/// Переводит мировую точку `(world_x, world_y)` (например, позицию курсора) в ближайший
-/// целый гекс сетки и сразу возвращает его координаты `(q, r)` и мировой центр `(center_x, center_y)`.
-///
-/// Все расчёты гексов идут строго через `stratio-core` — в TypeScript нет формул сетки.
-#[wasm_bindgen]
-pub fn snap_to_hex(world_x: f32, world_y: f32) -> HexSnap {
-    let hex_size = BalanceConfig::embedded().world.hex_size;
-    let coord = pixel_to_axial(world_x, world_y, hex_size);
-    let (center_x, center_y) = axial_to_pixel(coord, hex_size);
+use camera::Camera;
 
-    HexSnap {
-        q: coord.q,
-        r: coord.r,
-        center_x,
-        center_y,
+#[wasm_bindgen]
+impl ClientApp {
+    /// Создаёт главный контроллер клиента: один раз при старте парсит `balance/world.toml`
+    /// через `BalanceConfig::embedded()` и ставит камеру `База` на Ядро `(0, 0)`.
+    ///
+    /// Атрибут `#[wasm_bindgen(constructor)]` позволяет вызывать его в TS как `new ClientApp(w, h)`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(view_w: f32, view_h: f32) -> Self {
+        Self {
+            balance: BalanceConfig::embedded(),
+            camera: Camera::new(view_w, view_h),
+        }
+    }
+
+    /// Возвращает базовую геометрию арены и радиус обзора Ядра Lv1 из уже загруженного `self.balance`.
+    pub fn arena_config(&self) -> ArenaConfig {
+        let world = &self.balance.world;
+        ArenaConfig {
+            hex_size: world.hex_size,
+            ring1_radius: world.ring1_radius,
+            ring2_radius: world.ring2_radius,
+            map_radius: world.map_radius,
+            vision_radius: self.vision_radius(),
+        }
+    }
+
+    /// Возвращает координаты 6 вершин правильного pointy-top гекса (радиус `1.0`)
+    /// в плоском массиве из 12 чисел `[x0, y0, x1, y1, ..., x5, y5]`.
+    /// На границе WASM `Vec<f32>` автоматически превращается в `Float32Array`.
+    pub fn unit_hex_vertices(&self) -> Vec<f32> {
+        let mut vertices = Vec::with_capacity(12);
+
+        // 6 вершин на окружности радиуса 1 с шагом 60° (FRAC_PI_3) и сдвигом -30° (-FRAC_PI_6),
+        // чтобы острые вершины смотрели строго вверх (-Y) и вниз (+Y).
+        for i in 0..6 {
+            let angle = FRAC_PI_3 * (i as f32) - FRAC_PI_6;
+            vertices.push(angle.cos());
+            vertices.push(angle.sin());
+        }
+
+        vertices
+    }
+
+    /// Возвращает текущее экранное положение и масштаб мирового контейнера `world` для PixiJS.
+    pub fn camera_view(&self) -> CameraView {
+        let (offset_x, offset_y) = self.camera.world_screen_offset();
+        CameraView {
+            offset_x,
+            offset_y,
+            zoom: self.camera.zoom,
+        }
+    }
+
+    /// Обновляет размер окна просмотра камеры при ресайзе браузера.
+    pub fn resize(&mut self, view_w: f32, view_h: f32) {
+        self.camera.set_viewport(view_w, view_h);
+    }
+
+    /// Зумит камеру к экранной точке курсора `(screen_x, screen_y)` в `factor` раз.
+    pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
+        let vision_radius = self.vision_radius();
+        self.camera.zoom_at(screen_x, screen_y, factor, vision_radius);
+    }
+
+    /// Сдвигает камеру на экранную дельту перетаскивания `(dx, dy)` в пределах круга обзора.
+    pub fn pan_by_screen(&mut self, dx: f32, dy: f32) {
+        let vision_radius = self.vision_radius();
+        self.camera.pan_by_screen(dx, dy, vision_radius);
+    }
+
+    /// Возвращает камеру в центр Ядра `(0, 0)` (клавиша `Space` / кнопка `База`).
+    pub fn reset_to_base(&mut self) {
+        self.camera.reset_to_base();
+    }
+
+    /// Переводит экранные координаты курсора `(screen_x, screen_y)` в ближайший целый гекс сетки.
+    /// И перевод экран → мир, и аксиальная математика выполняются строго в Rust.
+    pub fn hover_hex_at(&self, screen_x: f32, screen_y: f32) -> HexSnap {
+        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+        let hex_size = self.balance.world.hex_size;
+        let coord = pixel_to_axial(world_x, world_y, hex_size);
+        let (center_x, center_y) = axial_to_pixel(coord, hex_size);
+
+        HexSnap {
+            q: coord.q,
+            r: coord.r,
+            center_x,
+            center_y,
+        }
+    }
+
+    /// Внутренний расчёт радиуса обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`).
+    fn vision_radius(&self) -> f32 {
+        self.balance.world.zone_base_radius + self.balance.world.base_vision_extra
     }
 }
 
-/// Возвращает базовую геометрию арены из `balance/world.toml` одним типизированным объектом.
-///
-/// Читает значения через `BalanceConfig::embedded()` из общего ядра `stratio-core`,
-/// чтобы клиент и будущий сервер всегда использовали идентичные числа.
+/// Главный объект состояния браузерного клиента (аналог контроллера состояния в Dart).
+/// Хранит распарсенный один раз при старте `BalanceConfig` и текущее состояние камеры.
 #[wasm_bindgen]
-pub fn arena_config() -> ArenaConfig {
-    let world = BalanceConfig::embedded().world;
-    ArenaConfig {
-        hex_size: world.hex_size,
-        ring1_radius: world.ring1_radius,
-        ring2_radius: world.ring2_radius,
-        map_radius: world.map_radius,
-    }
+pub struct ClientApp {
+    balance: BalanceConfig,
+    camera: Camera,
 }
 
-/// Возвращает координаты 6 вершин правильного pointy-top гекса (острой вершиной вверх)
-/// с центром в `(0, 0)` и радиусом `1.0`.
-///
-/// Формат возврата: плоский массив из 12 чисел `[x0, y0, x1, y1, ..., x5, y5]`,
-/// где каждые два соседних числа — это 2D-координаты `(x, y)` одной вершины.
-/// Именно такой плоский формат принимает `PIXI.Graphics.poly(...)`.
-/// На границе WASM атрибут `#[wasm_bindgen]` сам превращает `Vec<f32>` в `Float32Array`.
-#[wasm_bindgen]
-pub fn unit_hex_vertices() -> Vec<f32> {
-    // `mut` разрешает изменять массив (`push`); `with_capacity(12)` сразу выделяет
-    // память под 6 вершин × 2 координаты, чтобы массив не расширялся в цикле.
-    let mut vertices = Vec::with_capacity(12);
-
-    // Все 6 вершин правильного гекса лежат на окружности радиуса 1 с шагом 60° (FRAC_PI_3 = π/3).
-    // Сдвиг `-30°` (`-FRAC_PI_6 = -π/6`) поворачивает гекс так, чтобы острые вершины
-    // смотрели строго вниз (+90°, y = +1) и вверх (+270°, y = -1; в браузере ось Y вниз).
-    for i in 0..6 {
-        // Счётчик цикла `i` всегда целый (`i32`), а константы углов — дробные (`f32`).
-        // Rust запрещает молча смешивать типы, поэтому явно переводим `i` в `f32`.
-        let angle = FRAC_PI_3 * (i as f32) - FRAC_PI_6;
-
-        // Для точки на единичной окружности под углом `angle` её координаты всегда (cos, sin).
-        vertices.push(angle.cos());
-        vertices.push(angle.sin());
-    }
-
-    // В Rust последняя строка без `;` означает возврат значения из функции (аналог `return vertices;`).
-    vertices
-}
-
-/// Типизированная структура параметров арены, передаваемая из Rust в TypeScript.
-///
-/// Атрибут `#[wasm_bindgen]` над структурой генерирует в JS/TS класс `ArenaConfig`
-/// с готовыми геттерами для каждого `pub`-поля (`arena.hex_size`, `arena.ring1_radius` и т. д.)
-/// и методом `.free()` для освобождения памяти WASM после чтения.
+/// Типизированная структура параметров арены для первичной отрисовки в PixiJS.
 #[wasm_bindgen]
 pub struct ArenaConfig {
     /// Радиус описанной окружности одного гекса в мировых пикселях.
@@ -85,17 +127,30 @@ pub struct ArenaConfig {
     pub ring2_radius: f32,
     /// Внешний радиус Кольца 3 и всей арены.
     pub map_radius: f32,
+    /// Радиус обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`), граница `allowVisionClamp`.
+    pub vision_radius: f32,
 }
 
-/// Результат привязки мировой точки к ближайшему гексу сетки для отрисовки подсветки (hover).
+/// Готовые параметры трансформации контейнера `world` в PixiJS (`world.position` и `world.scale`).
+#[wasm_bindgen]
+pub struct CameraView {
+    /// Экранный сдвиг контейнера `world` по X (`view_w / 2 - cam.x * zoom`).
+    pub offset_x: f32,
+    /// Экранный сдвиг контейнера `world` по Y (`view_h / 2 - cam.y * zoom`).
+    pub offset_y: f32,
+    /// Текущий масштаб камеры (`0.55..=1.85`).
+    pub zoom: f32,
+}
+
+/// Результат привязки курсора к ближайшему гексу сетки для отрисовки подсветки (hover).
 #[wasm_bindgen]
 pub struct HexSnap {
     /// Аксиальная координата `q` гекса под курсором.
     pub q: i32,
     /// Аксиальная координата `r` гекса под курсором.
     pub r: i32,
-    /// Мировая координата X центра этого гекса (куда поставить контур подсветки).
+    /// Мировая координата X центра этого гекса.
     pub center_x: f32,
-    /// Мировая координата Y центра этого гекса (куда поставить контур подсветки).
+    /// Мировая координата Y центра этого гекса.
     pub center_y: f32,
 }

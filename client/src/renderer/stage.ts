@@ -1,79 +1,164 @@
 /**
- * Инициализация сцены PixiJS v8 и отрисовка базовой арены (3 кольца + Ядро в центре).
- * Опирается на docs/client_and_controls.md §1 (простой рендер PixiJS v8)
- * и docs/roadmap.md (Этап A.2 — отрисовка Ядра и контуров 3 колец арены).
+ * Инициализация сцены PixiJS v8: арена (3 кольца + круг обзора), Ядро, подсветка гекса
+ * и привязка событий камеры `База` (зум колесом к курсору, пан, возврат по `Space`).
+ * Опирается на docs/client_and_controls.md §1, §3–§4 и docs/roadmap.md (Этап A.2).
  */
 import { type Application, Container, Graphics } from "pixi.js";
-import { type ArenaConfig, snap_to_hex } from "../wasm-pkg/stratio_wasm";
+import type { ArenaConfig, ClientApp } from "../wasm-pkg/stratio_wasm";
 
 /**
- * Создаёт мировой контейнер `world`, рисует внутри него 3 концентрических кольца арены,
- * Ядро в точке `(0, 0)` и полупрозрачный контур подсветки гекса под курсором (`hoverHex`).
+ * Строит мировой контейнер `world`, рисует кольца, Ядро и контур подсветки гекса,
+ * затем связывает события браузера с камерой `ClientApp` в Rust.
  */
-export function mountStage(
-  app: Application,
-  unitVertices: Float32Array,
-  arena: ArenaConfig,
-): void {
-  // `Container` группирует все объекты игрового мира (как `Transform` + `Stack` в Flutter):
-  // когда мы сдвигаем или масштабируем `world`, кольца, Ядро и подсветка двигаются вместе.
+export function mountStage(app: Application, engine: ClientApp): void {
   const world = new Container();
+  const unitVertices = engine.unit_hex_vertices();
 
-  const rings = new Graphics();
-  drawRings(rings, arena);
-  world.addChild(rings);
+  // Читаем статические параметры арены 1 раз при старте и сразу освобождаем временный WASM-объект.
+  const arena = engine.arena_config();
+  try {
+    const rings = new Graphics();
+    drawRings(rings, arena);
+    world.addChild(rings);
 
-  const hqHex = new Graphics();
-  drawHex(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
-  world.addChild(hqHex);
+    const hqHex = new Graphics();
+    drawHex(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
+    world.addChild(hqHex);
 
-  // Полупрозрачный контур, который прыгает по центрам гексов вслед за курсором.
-  // Пока курсор не зашёл на канвас, держим его скрытым (`visible = false`).
-  const hoverHex = new Graphics();
-  drawHex(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.22);
-  hoverHex.visible = false;
-  world.addChild(hoverHex);
+    const hoverHex = new Graphics();
+    drawHex(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.22);
+    hoverHex.visible = false;
+    world.addChild(hoverHex);
 
-  app.stage.addChild(world);
+    app.stage.addChild(world);
+    applyCamera(world, engine);
 
-  centerWorldOnHq(app, world);
+    bindStageEvents(app, world, hoverHex, engine);
+  } finally {
+    arena.free();
+  }
+}
 
-  // При изменении размера окна (`resizeTo: window`) удерживаем Ядро в центре экрана.
+/** Подключает ресайз, зум колесом к курсору, пан перетаскиванием, hover и возврат по `Space`. */
+function bindStageEvents(
+  app: Application,
+  world: Container,
+  hoverHex: Graphics,
+  engine: ClientApp,
+): void {
+  let isPanning = false;
+  let lastX = 0;
+  let lastY = 0;
+
+  // При изменении размера окна сообщаем новые размеры в камеру Rust и обновляем `world`.
   app.renderer.on("resize", () => {
-    centerWorldOnHq(app, world);
+    engine.resize(app.screen.width, app.screen.height);
+    applyCamera(world, engine);
   });
 
-  // Отслеживаем движение мыши/стилуса/пальца и спрашиваем у Rust, над каким гексом курсор.
+  // Зум колесом мыши строго к точке под курсором (`passive: false` нужен для `preventDefault()`).
+  app.canvas.addEventListener(
+    "wheel",
+    (event) => {
+      event.preventDefault();
+      const rect = app.canvas.getBoundingClientRect();
+      const sx = event.clientX - rect.left;
+      const sy = event.clientY - rect.top;
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
+
+      engine.zoom_at(sx, sy, factor);
+      applyCamera(world, engine);
+      updateHover(hoverHex, engine, sx, sy);
+    },
+    { passive: false },
+  );
+
+  // Отключаем контекстное меню браузера по ПКМ, чтобы правая кнопка работала для пана.
+  app.canvas.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+  });
+
+  app.canvas.addEventListener("pointerdown", (event) => {
+    isPanning = true;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    app.canvas.setPointerCapture(event.pointerId);
+  });
+
   app.canvas.addEventListener("pointermove", (event) => {
     const rect = app.canvas.getBoundingClientRect();
-    // `world.toLocal(...)` переводит пиксели экрана в мировые координаты контейнера `world`
-    // (полный аналог `RenderBox.globalToLocal` в Flutter — сам учитывает сдвиг и масштаб).
-    const worldPoint = world.toLocal({
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    });
+    const sx = event.clientX - rect.left;
+    const sy = event.clientY - rect.top;
 
-    const snap = snap_to_hex(worldPoint.x, worldPoint.y);
-    try {
-      hoverHex.position.set(snap.center_x, snap.center_y);
-      hoverHex.visible = true;
-    } finally {
-      snap.free();
+    if (isPanning) {
+      const dx = event.clientX - lastX;
+      const dy = event.clientY - lastY;
+      lastX = event.clientX;
+      lastY = event.clientY;
+
+      engine.pan_by_screen(dx, dy);
+      applyCamera(world, engine);
     }
+
+    updateHover(hoverHex, engine, sx, sy);
   });
 
+  const stopPan = (): void => {
+    isPanning = false;
+  };
+  app.canvas.addEventListener("pointerup", stopPan);
+  app.canvas.addEventListener("pointercancel", stopPan);
   app.canvas.addEventListener("pointerleave", () => {
+    isPanning = false;
     hoverHex.visible = false;
+  });
+
+  // Клавиша `Space` возвращает камеру на Ядро `(0, 0)` (docs/client_and_controls.md §3).
+  window.addEventListener("keydown", (event) => {
+    if (event.code === "Space") {
+      event.preventDefault();
+      engine.reset_to_base();
+      applyCamera(world, engine);
+    }
   });
 }
 
+/** Применяет рассчитанные в Rust сдвиг и масштаб камеры к контейнеру `world`. */
+function applyCamera(world: Container, engine: ClientApp): void {
+  const view = engine.camera_view();
+  try {
+    world.position.set(view.offset_x, view.offset_y);
+    world.scale.set(view.zoom);
+  } finally {
+    view.free();
+  }
+}
+
+/** Спрашивает у Rust, какой гекс находится под экранной точкой `(screenX, screenY)`, и двигает `hoverHex`. */
+function updateHover(
+  hoverHex: Graphics,
+  engine: ClientApp,
+  screenX: number,
+  screenY: number,
+): void {
+  const snap = engine.hover_hex_at(screenX, screenY);
+  try {
+    hoverHex.position.set(snap.center_x, snap.center_y);
+    hoverHex.visible = true;
+  } finally {
+    snap.free();
+  }
+}
+
 /**
- * Рисует 3 концентрических контура арены вокруг мирового центра `(0, 0)`:
- * Кольцо 1 (внутреннее), Кольцо 2 (среднее) и границу Кольца 3 (`map_radius`).
+ * Рисует 3 концентрических контура арены и тонкий круг обзора базы (`vision_radius`),
+ * чтобы на экране была видна граница ограничения камеры `allowVisionClamp`.
  */
 function drawRings(graphics: Graphics, arena: ArenaConfig): void {
-  // Толщина линий задана в мировых единицах: при сжатии арены радиуса 4500 в экран
-  // (~0.08–0.12x) толщина 14..22 даёт аккуратный контур ~1.5–2.5 px на экране.
+  graphics
+    .circle(0, 0, arena.vision_radius)
+    .stroke({ width: 2, color: 0x38bdf8, alpha: 0.25 });
+
   graphics
     .circle(0, 0, arena.ring1_radius)
     .stroke({ width: 14, color: 0x38bdf8, alpha: 0.45 });
@@ -90,9 +175,6 @@ function drawRings(graphics: Graphics, arena: ArenaConfig): void {
 /**
  * Масштабирует единичные вершины из WASM и рисует заливку с контуром гекса
  * вокруг его локального центра `(0, 0)`.
- *
- * `unitVertices` — плоский массив из 12 чисел `[x0, y0, x1, y1, ..., x5, y5]`
- * для гекса радиуса `1.0`.
  */
 function drawHex(
   graphics: Graphics,
@@ -102,29 +184,14 @@ function drawHex(
   strokeColor: number,
   fillAlpha: number,
 ): void {
-  // Чтобы равномерно увеличить фигуру вокруг `(0, 0)` в `radius` раз (без сплющивания),
-  // нужно умножить на `radius` и X, и Y каждой вершины одинаково.
-  // Поэтому один цикл проходит по всем 12 числам подряд — на выходе остаётся
-  // тот же плоский массив пар `[x0*r, y0*r, x1*r, y1*r, ...]`.
+  // Умножаем все 12 чисел `[x0, y0, ...]` на `radius` одним циклом (равномерный масштаб от (0, 0)).
   const scaledPoints: number[] = [];
   for (let i = 0; i < unitVertices.length; i += 1) {
     scaledPoints.push(unitVertices[i] * radius);
   }
 
-  // `graphics.poly(...)` в PixiJS читает плоский массив парами `(x, y)`
-  // и сам соединяет 6 вершин отрезками по кругу в замкнутый шестиугольник.
   graphics
     .poly(scaledPoints)
     .fill({ color: fillColor, alpha: fillAlpha })
     .stroke({ width: 2, color: strokeColor });
-}
-
-/**
- * Ставит мировой центр `(0, 0)` (Ядро) в середину экрана в масштабе `1.0`,
- * чтобы гексы и их подсветка под курсором были видны в реальном игровом размере.
- * (В микрошаге A.2.4 сюда подключится полноценная камера `База` с зумом и паном.)
- */
-function centerWorldOnHq(app: Application, world: Container): void {
-  world.position.set(app.screen.width / 2, app.screen.height / 2);
-  world.scale.set(1);
 }

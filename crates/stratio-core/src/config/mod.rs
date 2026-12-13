@@ -45,4 +45,8 @@ pub struct WorldConfig {
     pub ring2_radius: f32,
     /// Внешняя граница Кольца 3 и всей круглой арены (`balance.json: map_radius`).
     pub map_radius: f32,
+    /// Физический радиус диска зоны Ядра Lv1 в мировых пикселях (`balance.json: zone_base_radius`).
+    pub zone_base_radius: f32,
+    /// Дополнительный радиус обзора базы сверх диска зоны (`balance.json: base_vision_extra`).
+    pub base_vision_extra: f32,
 }

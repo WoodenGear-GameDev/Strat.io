@@ -5,13 +5,13 @@
  */
 import { Application } from "pixi.js";
 import { mountStage } from "./renderer/stage";
-import initWasm, { arena_config, unit_hex_vertices } from "./wasm-pkg/stratio_wasm";
+import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
 void bootstrap();
 
-/** Инициализирует WASM-мост, поднимает сцену PixiJS v8 и рисует арену с Ядром. */
+/** Инициализирует WASM-мост, создаёт `ClientApp` и монтирует сцену PixiJS v8. */
 async function bootstrap(): Promise<void> {
-  // Сначала загружаем бинарник .wasm — до этого вызывать функции из Rust нельзя.
+  // Сначала загружаем бинарник .wasm — до этого вызывать конструкторы/функции Rust нельзя.
   await initWasm();
 
   const app = new Application();
@@ -26,13 +26,8 @@ async function bootstrap(): Promise<void> {
 
   document.body.appendChild(app.canvas);
 
-  // `arena_config()` выделяет структуру в памяти WASM (в отличие от Dart, у WASM нет GC).
-  // Блок `try / finally` гарантирует вызов `arena.free()` сразу после того, как `mountStage`
-  // прочитает нужные числа.
-  const arena = arena_config();
-  try {
-    mountStage(app, unit_hex_vertices(), arena);
-  } finally {
-    arena.free();
-  }
+  // `ClientApp` живёт всё время работы вкладки: он 1 раз парсит `balance/world.toml`
+  // и хранит состояние камеры `База` в памяти WASM.
+  const engine = new ClientApp(app.screen.width, app.screen.height);
+  mountStage(app, engine);
 }
