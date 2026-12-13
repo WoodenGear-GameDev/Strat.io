@@ -6,6 +6,8 @@
 import { type Application, Container, Graphics } from "pixi.js";
 import type { ArenaConfig, ClientApp } from "../wasm-pkg/stratio_wasm";
 import { drawDrones, drawSquadArcAndReticle } from "./drones";
+import { drawFogOfWar } from "./fog";
+import { FxState } from "./fx";
 
 /** Цвета заливки и обводки для 6 видов модулей базы (индексы совпадают с `BuildingView.kind`). */
 const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
@@ -41,22 +43,28 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
   // Читаем статические параметры арены 1 раз при старте и сразу освобождаем временный WASM-объект.
   const arena = engine.arena_config();
   const hexSize = arena.hex_size;
+  const mapRadius = arena.map_radius;
   const openGrid = new Graphics();
   const welzlRing = new Graphics();
   const buildingsLayer = new Graphics();
   const routeLayer = new Graphics();
   const dronesLayer = new Graphics();
+  const fxLayer = new Graphics();
+  const fogLayer = new Graphics();
+  const fxState = new FxState();
   try {
     const rings = new Graphics();
     drawRings(rings, arena);
     world.addChild(rings);
 
-    // Динамические слои базы и дронов: сетка, Вельцль, модули, дуга маршрута, дроны.
+    // Динамические слои арены: сетка, Вельцль, модули, дуга, дроны, эффекты, туман войны.
     world.addChild(openGrid);
     world.addChild(welzlRing);
     world.addChild(buildingsLayer);
     world.addChild(routeLayer);
     world.addChild(dronesLayer);
+    world.addChild(fxLayer);
+    world.addChild(fogLayer);
 
     redrawBase(openGrid, welzlRing, buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
 
@@ -89,6 +97,10 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
       buildingsLayer,
       routeLayer,
       dronesLayer,
+      fxLayer,
+      fogLayer,
+      fxState,
+      mapRadius,
       hoverContainer,
       hoverFull,
       hoverRhombuses,
@@ -121,6 +133,10 @@ function bindStageEvents(
   buildingsLayer: Graphics,
   routeLayer: Graphics,
   dronesLayer: Graphics,
+  fxLayer: Graphics,
+  fogLayer: Graphics,
+  fxState: FxState,
+  mapRadius: number,
   hoverContainer: Container,
   hoverFull: Graphics,
   hoverRhombuses: Graphics[],
@@ -217,15 +233,21 @@ function bindStageEvents(
     engine.clear_keys();
   });
 
-  // Покадровый цикл PixiJS (60–144 FPS): камера, hover, полярная дуга и дроны.
+  // Покадровый цикл PixiJS (60–144 FPS): камера, hover, полярная дуга, эффекты, дроны и туман войны.
   app.ticker.add((ticker) => {
     const dtSec = ticker.deltaMS / 1000;
     if (engine.tick_frame(dtSec)) {
       applyCamera(world, engine);
     }
+    fxState.pushHitscanShots(engine.take_hitscan_shots_flat());
+    fxState.pushMeleeHits(engine.take_melee_hits_flat());
+    const meleeOffsets = fxState.step(dtSec);
+
     updateHover(hoverContainer, hoverFull, hoverRhombuses, engine);
     drawSquadArcAndReticle(routeLayer, engine.squad_target_arc());
-    drawDrones(dronesLayer, engine.drones());
+    drawDrones(dronesLayer, engine.drones(), meleeOffsets);
+    fxState.draw(fxLayer, engine.shields_flat(), engine.teleport_preview_flat());
+    drawFogOfWar(fogLayer, mapRadius, engine.vision_circles_flat());
   });
 }
 
@@ -291,6 +313,17 @@ function redrawBuildings(
         .poly(poly)
         .fill({ color: style.fill, alpha: 0.92 })
         .stroke({ width: 2, color: style.stroke });
+
+      // Мини-полоска HP, если модуль повреждён.
+      if (b.hp_ratio < 0.995) {
+        const barW = b.rhombus >= 0 ? 22 : 34;
+        const barY = b.center_y - hexSize * 0.55;
+        graphics
+          .rect(b.center_x - barW * 0.5, barY, barW, 4)
+          .fill({ color: 0x0f172a, alpha: 0.85 })
+          .rect(b.center_x - barW * 0.5, barY, barW * Math.max(0, b.hp_ratio), 4)
+          .fill({ color: b.hp_ratio > 0.4 ? 0x22c55e : 0xef4444, alpha: 0.95 });
+      }
     } finally {
       b.free();
     }

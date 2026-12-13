@@ -7,4 +7,4 @@ mod steering;
 
 pub use model::{Drone, DroneKind, DroneRole, SquadTarget};
 pub use spawner::step_barracks_spawns;
-pub use steering::{BaseSteeringInfo, dock_radius, sample_polar_arc, step_drones};
+pub use steering::{dock_radius, ring_of_point, sample_polar_arc, step_drones};

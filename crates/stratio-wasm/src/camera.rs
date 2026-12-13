@@ -7,6 +7,8 @@ const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 1.85;
 /// Зона нечувствительности камеры в контексте `Дроны` (docs/client_and_controls.md §4).
 const SQUAD_DEADZONE_PX: f32 = 22.0;
+/// Скорость пружинного перелёта камеры `follow_transfer` после Гиперпрыжка/перелёта базы.
+const FOLLOW_TRANSFER_SPEED: f32 = 8.0;
 
 /// Два контекста камеры (docs/client_and_controls.md §4).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct Camera {
     base_x: f32,
     /// Мировая координата Y центра своей базы.
     base_y: f32,
+    /// Плавный пружинный перелёт камеры к новой позиции базы (`follow_transfer`).
+    follow_transfer: bool,
     /// Ширина окна канваса в CSS-пикселях.
     view_w: f32,
     /// Высота окна канваса в CSS-пикселях.
@@ -55,6 +59,7 @@ impl Camera {
             context: CameraContext::Base,
             base_x: 0.0,
             base_y: 0.0,
+            follow_transfer: false,
             view_w,
             view_h,
         }
@@ -70,8 +75,36 @@ impl Camera {
         self.context = context;
     }
 
-    /// Центрирует камеру точно на мировой точке `(x, y)`.
+    /// Запускает плавный пружинный перелёт камеры к `base_origin` (при Гиперпрыжке/перелёте базы).
+    pub fn start_follow_transfer(&mut self) {
+        if self.context == CameraContext::Base {
+            self.follow_transfer = true;
+        }
+    }
+
+    /// Шагает пружинный перелёт `follow_transfer`; отключается сам при приближении ближе `2` px.
+    pub fn step_follow_transfer(&mut self, dt_sec: f32) -> bool {
+        if !self.follow_transfer {
+            return false;
+        }
+        let dx = self.base_x - self.x;
+        let dy = self.base_y - self.y;
+        let dist = dx.hypot(dy);
+        if dist <= 2.0 {
+            self.x = self.base_x;
+            self.y = self.base_y;
+            self.follow_transfer = false;
+            return true;
+        }
+        let alpha = 1.0 - (-FOLLOW_TRANSFER_SPEED * dt_sec).exp();
+        self.x += dx * alpha;
+        self.y += dy * alpha;
+        true
+    }
+
+    /// Центрирует камеру точно на мировой точке `(x, y)` (отменяет `follow_transfer`).
     pub fn focus_point(&mut self, x: f32, y: f32) {
+        self.follow_transfer = false;
         self.x = x;
         self.y = y;
     }
@@ -142,6 +175,7 @@ impl Camera {
         vision_circles: &[VisionCircle],
     ) {
         // Делим на `self.zoom`, чтобы при любом масштабе карта «прилипала» к курсору 1-в-1.
+        self.follow_transfer = false;
         self.x -= dx_screen / self.zoom;
         self.y -= dy_screen / self.zoom;
 
@@ -150,6 +184,7 @@ impl Camera {
 
     /// Возвращает камеру ровно на Ядро своей базы (клавиша `Space` / кнопка `База`).
     pub fn reset_to_base(&mut self) {
+        self.follow_transfer = false;
         self.context = CameraContext::Base;
         self.x = self.base_x;
         self.y = self.base_y;

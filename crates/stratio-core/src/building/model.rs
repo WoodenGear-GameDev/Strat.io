@@ -66,6 +66,10 @@ pub struct Building {
     pub barracks_drone: DroneKind,
     /// Накопленный таймер спавна следующего дрона в секундах (используется у Казармы).
     pub spawn_timer_sec: f32,
+    /// Режим Турели: `0` Автопушка (Lv1+), `1` Плазма (Lv2+), `2` Осадная (Lv3).
+    pub turret_mode: u8,
+    /// Оставшаяся перезарядка выстрела Турели в секундах.
+    pub attack_cooldown_sec: f32,
 }
 
 /// Сетка одной базы: открытые для стройки гексы, живые модули и временные руины.
@@ -116,6 +120,8 @@ impl BaseGrid {
                 barracks_paused: false,
                 barracks_drone: DroneKind::Raider,
                 spawn_timer_sec: 0.0,
+                turret_mode: 0,
+                attack_cooldown_sec: 0.0,
             },
         );
 

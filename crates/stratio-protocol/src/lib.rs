@@ -82,12 +82,32 @@ pub enum ClientMsg {
         paused: bool,
         drone_kind: NetDroneKind,
     },
+    /// Мгновенная смена режима Турели (`0` Автопушка, `1` Плазма Lv2+, `2` Осадная Lv3).
+    SetTurretMode {
+        seq: u32,
+        slot: NetSlot,
+        mode: u8,
+    },
     /// Приказ отряду дронов лететь в точку `(x, y)` (если точка внутри `R_dock` — отзыв домой).
     SquadOrderPoint { x: f32, y: f32 },
+    /// Приказ отряду дронов атаковать конкретный вражеский модуль.
+    SquadOrderEntity {
+        target_player_id: u32,
+        slot: NetSlot,
+    },
     /// Переключение тумблера «Автоподкрепление».
     SquadSetAutoReinforce { enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
     SquadRecallHome,
+    /// Движение базы на Движках в точку `(x, y)`.
+    BaseMove { x: f32, y: f32 },
+    /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)`.
+    BaseTeleport { x: f32, y: f32 },
+    /// Ручной фокус огня турелей и гарнизона на вражеском модуле.
+    SetFocus {
+        target_player_id: u32,
+        slot: NetSlot,
+    },
     /// Замер задержки (RTT) до сервера.
     Ping { client_ts_ms: u32 },
 }
@@ -100,12 +120,73 @@ pub enum ServerMsg {
         player_id: u32,
         protocol_version: u16,
     },
-    /// Полный снимок состояния мира на `20` Гц.
+    /// Полный отфильтрованный по туману войны снимок мира на `20` Гц.
     Snapshot(WorldSnapshot),
+    /// Таблица лидеров текущего матча (`~1` Гц).
+    MatchLeaderboard { entries: Vec<LeaderboardEntry> },
+    /// Разовый пакет при гибели Ядра игрока.
+    GameOver {
+        score: u32,
+        survival_sec: u32,
+        kills: u32,
+        buildings_destroyed: u32,
+        reason: String,
+    },
     /// Ответ на `Ping` с эхом клиентской метки времени и номером серверного тика.
     Pong { client_ts_ms: u32, server_tick: u32 },
     /// Отказ на конкретное действие `seq` или вход (`seq = 0`).
     ActionError { seq: u32, code: ErrorCode },
+}
+
+/// Строка таблицы лидеров текущего матча (`MatchLeaderboard`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LeaderboardEntry {
+    pub nickname: String,
+    pub color_id: u8,
+    pub score: u32,
+    pub kills: u32,
+}
+
+/// Одноразовый `hitscan`-выстрел для трассера на клиенте (`0` Авто, `1` Плазма, `2` Осадная, `3` Стрелок).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct HitscanShot {
+    pub from_x: f32,
+    pub from_y: f32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub weapon_type: u8,
+    pub owner_color: u8,
+}
+
+/// Одноразовое событие контактного удара дрона (для резкой анимации на 60–120 FPS).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MeleeHit {
+    pub drone_id: u32,
+    pub dir_u8: u8,
+}
+
+/// Глобальный маркер Топ-3 лидеров (передаётся поверх тумана войны).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct TopLeaderMarker {
+    pub x: f32,
+    pub y: f32,
+    pub color_id: u8,
+    pub rank: u8,
+}
+
+/// Засветка дрона высокотирового игрока во внутреннем кольце (`intruder_ping`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct IntruderPing {
+    pub x: f32,
+    pub y: f32,
+    pub color_id: u8,
+}
+
+/// Пятно «красного тумана» (зона активного боя на миникарте).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RedFogMarker {
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Снимок мира для одного игрока на конкретном тике сервера (`20` Гц).
@@ -115,10 +196,18 @@ pub struct WorldSnapshot {
     pub last_ack_seq: u32,
     pub energy: f32,
     pub essence: f32,
+    pub score: u32,
     pub auto_reinforce: bool,
     pub squad_target: Option<(f32, f32)>,
+    /// `true`, если по базе игрока нанесли урон в последнюю секунду (для красной виньетки).
+    pub under_attack: bool,
     pub bases: Vec<BaseSnapshot>,
     pub drones: Vec<DroneSnapshot>,
+    pub hitscan_shots: Vec<HitscanShot>,
+    pub melee_hits: Vec<MeleeHit>,
+    pub top_leaders: Vec<TopLeaderMarker>,
+    pub intruder_pings: Vec<IntruderPing>,
+    pub red_fog: Vec<RedFogMarker>,
 }
 
 /// Состояние одной базы на арене внутри `WorldSnapshot`.
@@ -132,6 +221,10 @@ pub struct BaseSnapshot {
     pub welzl_x: f32,
     pub welzl_y: f32,
     pub welzl_radius: f32,
+    pub zone_radius: f32,
+    pub has_shield: bool,
+    pub teleport_target: Option<(f32, f32)>,
+    pub teleport_remaining_sec: f32,
     pub buildings: Vec<BuildingSnapshot>,
     pub ruins: Vec<RuinSnapshot>,
 }
@@ -156,6 +249,7 @@ pub struct BuildingSnapshot {
     pub repair: Option<RepairSnapshot>,
     pub barracks_paused: bool,
     pub barracks_drone: NetDroneKind,
+    pub turret_mode: u8,
 }
 
 /// Один живой дрон на арене внутри `WorldSnapshot`.

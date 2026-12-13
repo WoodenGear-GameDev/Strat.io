@@ -42,6 +42,8 @@ pub fn build(
             barracks_paused: false,
             barracks_drone: DroneKind::Raider,
             spawn_timer_sec: 0.0,
+            turret_mode: 0,
+            attack_cooldown_sec: 0.0,
         },
     );
 
@@ -222,6 +224,30 @@ pub fn set_barracks_mode(
         building.barracks_drone = drone_kind;
         building.spawn_timer_sec = 0.0;
     }
+    true
+}
+
+/// Мгновенно переключает режим Турели (`0` Автопушка, `1` Плазма Lv2+, `2` Осадная Lv3; `0` с).
+pub fn set_turret_mode(
+    grid: &mut BaseGrid,
+    slot: SlotId,
+    mode: u8,
+    balance: &BalanceConfig,
+) -> bool {
+    if mode > 2 {
+        return false;
+    }
+    let Some(building) = grid.buildings_mut().get_mut(&slot) else {
+        return false;
+    };
+    if building.kind != BuildingKind::Turret {
+        return false;
+    }
+    let min_level = balance.combat.turret_mode(mode).min_level;
+    if building.level < min_level {
+        return false;
+    }
+    building.turret_mode = mode;
     true
 }
 

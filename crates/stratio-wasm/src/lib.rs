@@ -1,6 +1,6 @@
 //! Браузерный WASM-мост Stratio (`stratio-wasm`) — тонкий фасад `ClientApp`.
-//! Опирается на docs/client_and_controls.md §1–§5: делегирует рендер-DTO в `views`,
-//! строительные инструменты в `tools`, управление отрядом/Казармой в `squad` и сеть в `net`.
+//! Всегда работает поверх игровой ноды `stratio-game` (без оффлайн-песочницы),
+//! делегируя логику в `views`, `tools`, `squad`, `camera`, `input` и `net`.
 
 mod camera;
 mod input;
@@ -10,9 +10,10 @@ mod tools;
 mod views;
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{self, BaseGrid, BuildingKind};
+use stratio_core::building::{BaseGrid, BuildingKind};
 use stratio_core::drone::SquadTarget;
 use stratio_core::economy::EconomyState;
+use stratio_core::movement;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::{Camera, CameraContext};
@@ -23,15 +24,12 @@ use tools::ActiveTool;
 
 pub use views::{ArenaConfig, BuildingView, CameraView, HexSnap, TacticalUiState};
 
-/// Верхний предел шага времени `dt` одного кадра (`100` мс по docs/client_and_controls.md §1).
 const MAX_FRAME_DT_SEC: f32 = 0.1;
-/// Максимальный шаг интерполяции свайпа в долях `hex_size` (`< 0.5`, чтобы не перепрыгивать слоты).
 const BRUSH_STEP_HEX_MULT: f32 = 0.45;
-/// Битовые флаги возврата `pointer_move`: `1` — изменилась камера, `2` — изменилась база.
 const MOVE_CAMERA_CHANGED: u8 = 1;
 const MOVE_BASE_CHANGED: u8 = 2;
 
-/// Главный контроллер состояния браузерного клиента (аналог корневого контроллера в Dart).
+/// Главный контроллер состояния браузерного клиента.
 #[wasm_bindgen]
 pub struct ClientApp {
     balance: BalanceConfig,
@@ -53,24 +51,24 @@ pub struct ClientApp {
 
 #[wasm_bindgen]
 impl ClientApp {
-    /// Создаёт клиент: 1 раз парсит `BalanceConfig::embedded()` и ставит камеру `База` на `(0, 0)`.
     #[wasm_bindgen(constructor)]
     pub fn new(view_w: f32, view_h: f32) -> Self {
         let balance = BalanceConfig::embedded();
         let base = BaseGrid::new(&balance);
         let economy = EconomyState::new(&balance);
+        let net = NetClient::new(&balance);
         Self {
             balance,
             base,
             base_origin: (0.0, 0.0),
             economy,
-            active_tool: ActiveTool::Build(BuildingKind::Generator),
+            active_tool: ActiveTool::None,
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
             brush: BrushState::new(),
             hotkeys: HotkeyState::new(),
             double_tap: DoubleTapDetector::new(),
-            net: NetClient::new(),
+            net,
             squad: SquadState::new(),
             last_cursor: None,
             last_down_is_touch: false,
@@ -124,13 +122,13 @@ impl ClientApp {
         self.net.on_disconnect();
     }
 
-    // --- Данные для рендера PixiJS и UI (`views.rs`) ---
+    // --- Данные для рендера PixiJS (`views.rs`) ---
 
     pub fn arena_config(&self) -> ArenaConfig {
         views::build_arena_config(
             self.base_origin,
             &self.base,
-            self.vision_radius(),
+            self.base_vision_radius(),
             &self.balance,
         )
     }
@@ -156,20 +154,106 @@ impl ClientApp {
     }
 
     pub fn drones(&self) -> Vec<f32> {
-        views::build_drones(&self.squad, &self.net)
+        views::build_drones(&self.net)
     }
 
     pub fn squad_target_arc(&self) -> Vec<f32> {
         views::build_squad_target_arc(self.base_origin, self.squad.target)
     }
 
-    pub fn ui_state(&self) -> TacticalUiState {
-        views::build_ui_state(
+    pub fn vision_circles_flat(&self) -> Vec<f32> {
+        views::build_vision_circles_flat(
+            self.base_origin,
+            &self.base,
+            &self.squad,
+            &self.net,
+            &self.balance,
+        )
+    }
+
+    pub fn shields_flat(&self) -> Vec<f32> {
+        views::build_shields_flat(self.base_origin, &self.net, &self.balance)
+    }
+
+    pub fn teleport_preview_flat(&self) -> Vec<f32> {
+        views::build_teleport_preview_flat(
+            self.active_tool,
+            self.last_cursor,
             &self.camera,
+            self.base_origin,
             &self.base,
             &self.economy,
             &self.squad,
             &self.net,
+            &self.balance,
+        )
+    }
+
+    pub fn minimap_flat(&self) -> Vec<f32> {
+        views::build_minimap_flat(self.base_origin, &self.squad, &self.net)
+    }
+
+    /// Забирает накопленные `HitscanShot` плоским массивом по 6 `f32`:
+    /// `[from_x, from_y, to_x, to_y, weapon_type, owner_color, ...]`.
+    pub fn take_hitscan_shots_flat(&mut self) -> Vec<f32> {
+        let shots = self.net.take_hitscan_shots();
+        let mut out = Vec::with_capacity(shots.len() * 6);
+        for s in shots {
+            out.extend_from_slice(&[
+                s.from_x,
+                s.from_y,
+                s.to_x,
+                s.to_y,
+                s.weapon_type as f32,
+                s.owner_color as f32,
+            ]);
+        }
+        out
+    }
+
+    /// Забирает накопленные `MeleeHit` плоским массивом по 2 `f32`: `[drone_id, dir_u8, ...]`.
+    pub fn take_melee_hits_flat(&mut self) -> Vec<f32> {
+        let hits = self.net.take_melee_hits();
+        let mut out = Vec::with_capacity(hits.len() * 2);
+        for h in hits {
+            out.extend_from_slice(&[h.drone_id as f32, h.dir_u8 as f32]);
+        }
+        out
+    }
+
+    /// Возвращает строки таблицы лидеров матча (`nick\tscore\tkills` через `\n`).
+    pub fn leaderboard_text(&self) -> String {
+        let mut out = String::new();
+        for (i, e) in self.net.leaderboard().iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&format!("{}. {} — {} ({} убийств)", i + 1, e.nickname, e.score, e.kills));
+        }
+        out
+    }
+
+    /// Возвращает текст экрана `GameOver`, если Ядро игрока уничтожено.
+    pub fn game_over_text(&self) -> Option<String> {
+        self.net.game_over().map(|g| {
+            format!(
+                "{}\nОчки: {} | Убийств: {} | Модулей: {} | Время: {} с",
+                g.reason, g.score, g.kills, g.buildings_destroyed, g.survival_sec
+            )
+        })
+    }
+
+    pub fn ui_state(&self) -> TacticalUiState {
+        views::build_ui_state(
+            self.active_tool,
+            self.last_cursor,
+            &self.camera,
+            self.base_origin,
+            &self.base,
+            &self.economy,
+            &self.squad,
+            &self.net,
+            &self.balance,
         )
     }
 
@@ -185,7 +269,7 @@ impl ClientApp {
         )
     }
 
-    // --- 4 тактические кнопки и панель Казармы (`squad.rs`) ---
+    // --- Тактические кнопки, режимы Казармы/Турели, телепорт и миникарта ---
 
     pub fn btn_base(&mut self) {
         if let SquadTarget::Point { x, y } = self.squad.target
@@ -213,6 +297,36 @@ impl ClientApp {
         self.squad.recall_home(&mut self.net, &mut self.camera);
     }
 
+    pub fn btn_teleport_aim(&mut self) {
+        self.active_tool = if self.active_tool == ActiveTool::TeleportAim {
+            ActiveTool::None
+        } else {
+            self.squad.selected_building = None;
+            ActiveTool::TeleportAim
+        };
+    }
+
+    /// Выбирает инструмент стройки/редактирования с экранной кнопки (`0..=7`; повторный клик сбрасывает).
+    pub fn select_tool_code(&mut self, code: i8) -> bool {
+        let target = match code {
+            0 => ActiveTool::Build(BuildingKind::Generator),
+            1 => ActiveTool::Build(BuildingKind::Turret),
+            2 => ActiveTool::Build(BuildingKind::Barracks),
+            3 => ActiveTool::Build(BuildingKind::Node),
+            4 => ActiveTool::Build(BuildingKind::Engine),
+            5 => ActiveTool::Upgrade,
+            6 => ActiveTool::Repair,
+            7 => ActiveTool::Sell,
+            _ => ActiveTool::None,
+        };
+        if self.active_tool == target {
+            self.active_tool = ActiveTool::None;
+            false
+        } else {
+            self.select_tool(target)
+        }
+    }
+
     pub fn toggle_selected_barracks_pause(&mut self) -> bool {
         self.squad
             .toggle_selected_barracks_pause(&mut self.base, &mut self.net, &self.balance)
@@ -223,6 +337,24 @@ impl ClientApp {
             .cycle_selected_barracks_drone(&mut self.base, &mut self.net, &self.balance)
     }
 
+    pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool {
+        self.squad
+            .set_selected_turret_mode(mode, &mut self.base, &mut self.net, &self.balance)
+    }
+
+    /// Быстрый фокус по клику на миникарте: переключается к ближайшей своей точке (`База`/`Дроны`).
+    pub fn focus_minimap_world(&mut self, world_x: f32, world_y: f32) {
+        if let SquadTarget::Point { x, y } = self.squad.target {
+            let d_base = (world_x - self.base_origin.0).hypot(world_y - self.base_origin.1);
+            let d_squad = (world_x - x).hypot(world_y - y);
+            if d_squad < d_base {
+                self.btn_drones();
+                return;
+            }
+        }
+        self.btn_base();
+    }
+
     // --- Камера, указатели, клавиатура и покадровый тик ---
 
     pub fn resize(&mut self, view_w: f32, view_h: f32) {
@@ -231,12 +363,9 @@ impl ClientApp {
 
     pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
         self.last_cursor = Some((screen_x, screen_y));
-        let circles = self.squad.vision_circles(
-            self.base_origin,
-            self.vision_radius(),
-            &self.net,
-            &self.balance,
-        );
+        let circles = self
+            .squad
+            .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
         self.camera.zoom_at(screen_x, screen_y, factor, &circles);
     }
 
@@ -254,7 +383,11 @@ impl ClientApp {
         self.pointer
             .on_down(pointer_id, screen_x, screen_y, pointer_type);
 
-        if self.pointer.active_count() > 1 || button != 0 || self.active_tool == ActiveTool::None {
+        if self.pointer.active_count() > 1
+            || button != 0
+            || self.active_tool == ActiveTool::None
+            || self.active_tool == ActiveTool::TeleportAim
+        {
             self.brush.cancel();
             if self.pointer.active_count() > 1 {
                 self.double_tap.clear();
@@ -308,12 +441,9 @@ impl ClientApp {
             return if base_changed { MOVE_BASE_CHANGED } else { 0 };
         }
 
-        let circles = self.squad.vision_circles(
-            self.base_origin,
-            self.vision_radius(),
-            &self.net,
-            &self.balance,
-        );
+        let circles = self
+            .squad
+            .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
         let moved = self
             .pointer
             .on_move(pointer_id, screen_x, screen_y, &mut self.camera, &circles);
@@ -332,15 +462,49 @@ impl ClientApp {
             return false;
         };
 
+        let (wx, wy) = self.camera.screen_to_world(sx, sy);
+
+        // Режим `TeleportAim`: ЛКМ/тап запускает Гиперпрыжок (если точка валидна), ПКМ отменяет.
+        if self.active_tool == ActiveTool::TeleportAim {
+            if self.last_down_button == 0
+                && self.squad.can_teleport_preview(
+                    wx,
+                    wy,
+                    self.base_origin,
+                    &self.base,
+                    self.economy.energy,
+                    &self.net,
+                    &self.balance,
+                )
+            {
+                self.net.send_base_teleport(wx, wy);
+                self.active_tool = ActiveTool::None;
+                return true;
+            }
+            self.active_tool = ActiveTool::None;
+            return false;
+        }
+
         if self.active_tool != ActiveTool::None {
             self.active_tool = ActiveTool::None;
             return false;
+        }
+
+        // Короткий ПКМ на ПК: по врагу — ручной фокус `SetFocus`, по пустоте — движение базы `BaseMove`.
+        if self.last_down_button == 2 {
+            if let Some((enemy_id, slot)) =
+                squad::find_enemy_building_at(wx, wy, &self.net, &self.balance)
+            {
+                self.net.send_set_focus(enemy_id, slot);
+            } else {
+                self.net.send_base_move(wx, wy);
+            }
+            return true;
         }
         if self.last_down_button != 0 {
             return false;
         }
 
-        let (wx, wy) = self.camera.screen_to_world(sx, sy);
         let inside_dock =
             SquadState::is_inside_dock(wx, wy, self.base_origin, &self.base, &self.balance);
 
@@ -349,31 +513,31 @@ impl ClientApp {
                 self.btn_recall_home();
             } else {
                 self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera);
+                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
             }
             return true;
         }
 
         if self.last_down_is_touch {
             if !inside_dock && self.double_tap.record_touch_tap(now_ms, sx, sy) {
-                self.squad.selected_barracks = None;
+                self.squad.selected_building = None;
                 self.squad
-                    .issue_order(wx, wy, &mut self.net, &mut self.camera);
+                    .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
                 return true;
             }
             self.squad
-                .try_select_barracks_at(wx, wy, self.base_origin, &self.base, &self.balance);
+                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
             return false;
         }
 
         if inside_dock {
             self.squad
-                .try_select_barracks_at(wx, wy, self.base_origin, &self.base, &self.balance);
+                .try_select_module_at(wx, wy, self.base_origin, &self.base, &self.balance);
             false
         } else {
-            self.squad.selected_barracks = None;
+            self.squad.selected_building = None;
             self.squad
-                .issue_order(wx, wy, &mut self.net, &mut self.camera);
+                .issue_order(wx, wy, &mut self.net, &mut self.camera, &self.balance);
             true
         }
     }
@@ -397,9 +561,13 @@ impl ClientApp {
             "KeyU" => self.select_tool(ActiveTool::Upgrade),
             "KeyR" => self.select_tool(ActiveTool::Repair),
             "KeyX" => self.select_tool(ActiveTool::Sell),
+            "KeyT" => {
+                self.btn_teleport_aim();
+                false
+            }
             "Escape" => {
                 self.active_tool = ActiveTool::None;
-                self.squad.selected_barracks = None;
+                self.squad.selected_building = None;
                 false
             }
             _ => {
@@ -419,30 +587,18 @@ impl ClientApp {
 
     pub fn tick_frame(&mut self, dt_sec: f32) -> bool {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
-        if !self.net.is_online() {
-            self.economy.step_income(&self.base, &self.balance, dt);
-            building::step_repairs(&mut self.base, dt);
-            building::step_ruins(&mut self.base, dt);
-            self.squad.step_offline(
-                self.base_origin,
-                &mut self.base,
-                &mut self.economy,
-                &mut self.camera,
-                dt,
-                &self.balance,
-            );
-        }
 
         if let Some((dir_x, dir_y)) = self.hotkeys.move_direction() {
             let step = self.balance.world.camera_wasd_speed * dt;
-            let circles = self.squad.vision_circles(
-                self.base_origin,
-                self.vision_radius(),
-                &self.net,
-                &self.balance,
-            );
+            let circles = self
+                .squad
+                .vision_circles(self.base_origin, &self.base, &self.net, &self.balance);
             self.camera
                 .pan_by_screen(-dir_x * step, -dir_y * step, &circles);
+            return true;
+        }
+
+        if self.camera.step_follow_transfer(dt) {
             return true;
         }
 
@@ -457,7 +613,7 @@ impl ClientApp {
 
     fn select_tool(&mut self, tool: ActiveTool) -> bool {
         self.active_tool = tool;
-        self.squad.selected_barracks = None;
+        self.squad.selected_building = None;
         if self.camera.context() == CameraContext::Drones {
             self.camera.reset_to_base();
             true
@@ -505,7 +661,13 @@ impl ClientApp {
         }
     }
 
-    fn vision_radius(&self) -> f32 {
-        self.balance.world.zone_base_radius + self.balance.world.base_vision_extra
+    fn base_vision_radius(&self) -> f32 {
+        let w = &self.balance.world;
+        let turret_bonus =
+            (self.base.count_kind(BuildingKind::Turret) as f32 * w.turret_vision_per_turret)
+                .min(w.turret_vision_cap);
+        movement::zone_radius(self.base.hq_level(), &self.balance)
+            + w.base_vision_extra
+            + turret_bonus
     }
 }

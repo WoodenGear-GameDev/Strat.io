@@ -97,8 +97,11 @@ pub fn step_barracks_spawns(
             role,
             x: base_x + local_x,
             y: base_y + local_y,
+            recoil_vx: 0.0,
+            recoil_vy: 0.0,
             hp: drone_spec.hp,
             max_hp: drone_spec.hp,
+            attack_cooldown_sec: 0.0,
             en_route_manual,
             orbit_angle: (id as f32) * GOLDEN_ANGLE_RAD,
         });

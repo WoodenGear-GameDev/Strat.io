@@ -1,118 +1,66 @@
-//! Клиентское состояние отряда дронов, выделенной Казармы, кругов обзора и оффлайн-симуляции.
-//! Опирается на docs/client_and_controls.md §3–§4 (4 тактические кнопки, `R_dock`, `allowVisionClamp`).
+//! Клиентское состояние отряда, выделения Казармы/Турели, кругов обзора и выбора врага.
+//! Работает строго поверх серверных данных `NetClient` (без оффлайн-песочницы).
 
 use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
-use stratio_core::drone::{self, BaseSteeringInfo, Drone, DroneKind, DroneRole, SquadTarget};
-use stratio_core::economy::EconomyState;
+use stratio_core::drone::{self, DroneKind, SquadTarget};
 use stratio_core::grid;
+use stratio_core::movement::{self, BaseDisk, VisionArea};
 use stratio_protocol::NetDroneRole;
 
 use crate::camera::{Camera, CameraContext, VisionCircle};
-use crate::net::NetClient;
+use crate::net::{self, NetClient};
 
-/// Хранит клиентское состояние отряда, оффлайн-дронов и выделенной Казармы.
+/// Хранит клиентское состояние отряда и выделенного модуля (Казармы или Турели).
 pub struct SquadState {
-    /// Локальные дроны оффлайн-песочницы (в онлайне дроны приходят в `NetClient::drones`).
-    pub local_drones: Vec<Drone>,
-    local_next_drone_id: u32,
-    /// Тумблер «Автоподкрепление» (синхронизируется с сервером в `Snapshot`).
     pub auto_reinforce: bool,
-    /// Единственная цель отряда (`None` или `Point`).
     pub target: SquadTarget,
-    /// Выделенная своя Казарма (для паузы и переключения типа дрона).
-    pub selected_barracks: Option<SlotId>,
+    /// Выделенный свой модуль (Казарма или Турель) для нижней мини-панели режимов.
+    pub selected_building: Option<SlotId>,
 }
 
 impl SquadState {
-    /// Создаёт пустое начальное состояние отряда.
     pub fn new() -> Self {
         Self {
-            local_drones: Vec::new(),
-            local_next_drone_id: 1,
             auto_reinforce: false,
             target: SquadTarget::None,
-            selected_barracks: None,
+            selected_building: None,
         }
     }
 
-    /// Продвигает спавн Казарм и руление локальных дронов на шаг `dt` в оффлайн-песочнице.
-    pub fn step_offline(
+    /// Отправляет приказ отряду лететь в точку `(x, y)` (или атаковать вражеский модуль).
+    pub fn issue_order(
         &mut self,
-        base_origin: (f32, f32),
-        base: &mut BaseGrid,
-        economy: &mut EconomyState,
+        x: f32,
+        y: f32,
+        net: &mut NetClient,
         camera: &mut Camera,
-        dt: f32,
         balance: &BalanceConfig,
     ) {
-        drone::step_barracks_spawns(
-            1,
-            base_origin.0,
-            base_origin.1,
-            base,
-            economy,
-            self.auto_reinforce,
-            self.target,
-            &mut self.local_drones,
-            &mut self.local_next_drone_id,
-            dt,
-            balance,
-        );
-        let welzl = grid::open_hexes_enclosing_circle(base.open_hexes(), balance.world.hex_size);
-        let base_info = [BaseSteeringInfo {
-            owner_id: 1,
-            x: base_origin.0,
-            y: base_origin.1,
-            welzl_r: welzl.radius,
-            hq_level: base.hq_level(),
-            squad_target: self.target,
-        }];
-        drone::step_drones(&mut self.local_drones, &base_info, dt, balance);
-
-        if !self.auto_reinforce && !matches!(self.target, SquadTarget::None) {
-            let has_squad = self.local_drones.iter().any(|d| d.role == DroneRole::Squad);
-            if !has_squad {
-                self.target = SquadTarget::None;
-                if camera.context() == CameraContext::Drones {
-                    camera.set_context(CameraContext::Base);
-                }
-            }
+        if let Some((enemy_id, slot)) = find_enemy_building_at(x, y, net, balance) {
+            self.target = SquadTarget::Point { x, y };
+            net.send_squad_order_entity(enemy_id, slot);
+        } else {
+            self.target = SquadTarget::Point { x, y };
+            net.send_squad_order_point(x, y);
         }
-    }
-
-    /// Отдаёт приказ отряду лететь в точку `(x, y)` и переводит камеру в контекст `Дроны`.
-    pub fn issue_order(&mut self, x: f32, y: f32, net: &mut NetClient, camera: &mut Camera) {
-        self.target = SquadTarget::Point { x, y };
-        for d in &mut self.local_drones {
-            d.role = DroneRole::Squad;
-            d.en_route_manual = true;
-        }
-        net.send_squad_order_point(x, y);
         camera.set_context(CameraContext::Drones);
         camera.focus_point(x, y);
     }
 
-    /// Переключает тумблер «Автоподкрепление» и уведомляет сервер.
     pub fn toggle_auto_reinforce(&mut self, net: &mut NetClient) {
         self.auto_reinforce = !self.auto_reinforce;
         net.send_auto_reinforce(self.auto_reinforce);
     }
 
-    /// Сбрасывает `target`, возвращает дронов в гарнизон и переводит камеру в `Базу`.
-    /// Тумблер `auto_reinforce` при этом НЕ выключается.
     pub fn recall_home(&mut self, net: &mut NetClient, camera: &mut Camera) {
         self.target = SquadTarget::None;
-        for d in &mut self.local_drones {
-            d.role = DroneRole::Garrison;
-            d.en_route_manual = false;
-        }
         net.send_recall_home();
         camera.reset_to_base();
     }
 
-    /// Выделяет свою Казарму в мировой точке `(world_x, world_y)` или снимает выделение.
-    pub fn try_select_barracks_at(
+    /// Выделяет свою Казарму или Турель в точке `(world_x, world_y)` либо снимает выделение.
+    pub fn try_select_module_at(
         &mut self,
         world_x: f32,
         world_y: f32,
@@ -127,22 +75,21 @@ impl SquadState {
         if base
             .buildings()
             .get(&slot)
-            .is_some_and(|b| b.kind == BuildingKind::Barracks)
+            .is_some_and(|b| b.kind == BuildingKind::Barracks || b.kind == BuildingKind::Turret)
         {
-            self.selected_barracks = Some(slot);
+            self.selected_building = Some(slot);
         } else {
-            self.selected_barracks = None;
+            self.selected_building = None;
         }
     }
 
-    /// Переключает паузу выделенной Казармы и ставит пакет `SetBarracksMode` в очередь сети.
     pub fn toggle_selected_barracks_pause(
         &self,
         base: &mut BaseGrid,
         net: &mut NetClient,
         balance: &BalanceConfig,
     ) -> bool {
-        let Some(slot) = self.selected_barracks else {
+        let Some(slot) = self.selected_building else {
             return false;
         };
         let Some(b) = base.buildings().get(&slot) else {
@@ -161,14 +108,13 @@ impl SquadState {
         }
     }
 
-    /// Переключает тип дрона выделенной Казармы по кругу среди доступных её уровню.
     pub fn cycle_selected_barracks_drone(
         &self,
         base: &mut BaseGrid,
         net: &mut NetClient,
         balance: &BalanceConfig,
     ) -> bool {
-        let Some(slot) = self.selected_barracks else {
+        let Some(slot) = self.selected_building else {
             return false;
         };
         let Some(b) = base.buildings().get(&slot) else {
@@ -189,7 +135,25 @@ impl SquadState {
         }
     }
 
-    /// Проверяет, лежит ли мировая точка `(world_x, world_y)` внутри радиуса докинга `R_dock`.
+    /// Переключает режим выделенной Турели (`0` Автопушка, `1` Плазма Lv2+, `2` Осадная Lv3).
+    pub fn set_selected_turret_mode(
+        &self,
+        mode: u8,
+        base: &mut BaseGrid,
+        net: &mut NetClient,
+        balance: &BalanceConfig,
+    ) -> bool {
+        let Some(slot) = self.selected_building else {
+            return false;
+        };
+        if building::set_turret_mode(base, slot, mode, balance) {
+            net.queue_turret_mode(slot, mode);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn is_inside_dock(
         world_x: f32,
         world_y: f32,
@@ -202,40 +166,44 @@ impl SquadState {
         (world_x - base_origin.0).hypot(world_y - base_origin.1) <= r_dock
     }
 
-    /// Собирает круги обзора игрока (`allowVisionClamp`): своя база + живые свои дроны + цель.
+    /// Собирает все круги обзора игрока (Ядро + бонус Турелей, Узлы, живые свои дроны).
     pub fn vision_circles(
         &self,
         base_origin: (f32, f32),
-        base_vision_radius: f32,
+        base: &BaseGrid,
         net: &NetClient,
         balance: &BalanceConfig,
     ) -> Vec<VisionCircle> {
+        let w = &balance.world;
+        let turret_bonus =
+            (base.count_kind(BuildingKind::Turret) as f32 * w.turret_vision_per_turret)
+                .min(w.turret_vision_cap);
+        let base_r =
+            movement::zone_radius(base.hq_level(), balance) + w.base_vision_extra + turret_bonus;
+
         let mut circles = vec![VisionCircle {
             x: base_origin.0,
             y: base_origin.1,
-            radius: base_vision_radius,
+            radius: base_r,
         }];
-        let unit_r = balance.drones.unit_vision_radius;
-        if let SquadTarget::Point { x, y } = self.target {
-            circles.push(VisionCircle {
-                x,
-                y,
-                radius: unit_r,
-            });
-        }
-        if net.is_online() {
-            let my_id = net.my_player_id();
-            for d in net.drones() {
-                if Some(d.owner_id) == my_id {
-                    circles.push(VisionCircle {
-                        x: d.x,
-                        y: d.y,
-                        radius: unit_r,
-                    });
-                }
+
+        let node_r =
+            (balance.buildings.node_hex_radius as f32 + 0.5) * w.hex_size + w.node_vision_extra;
+        for (&slot, b) in base.buildings() {
+            if b.kind == BuildingKind::Node {
+                let (cx, cy) = grid::axial_to_pixel(slot.coord(), w.hex_size);
+                circles.push(VisionCircle {
+                    x: base_origin.0 + cx,
+                    y: base_origin.1 + cy,
+                    radius: node_r,
+                });
             }
-        } else {
-            for d in &self.local_drones {
+        }
+
+        let unit_r = balance.drones.unit_vision_radius;
+        let my_id = net.my_player_id();
+        for d in net.drones() {
+            if Some(d.owner_id) == my_id {
                 circles.push(VisionCircle {
                     x: d.x,
                     y: d.y,
@@ -246,28 +214,97 @@ impl SquadState {
         circles
     }
 
-    /// Считает количество своих дронов в отряде и в гарнизоне (`(squad, garrison)`).
+    /// Проверяет, допустим ли Гиперпрыжок в `(to_x, to_y)` на клиенте (для зелёного/красного превью).
+    pub fn can_teleport_preview(
+        &self,
+        to_x: f32,
+        to_y: f32,
+        base_origin: (f32, f32),
+        base: &BaseGrid,
+        energy: f32,
+        net: &NetClient,
+        balance: &BalanceConfig,
+    ) -> bool {
+        let cost =
+            movement::teleport_cost(base, base_origin.0, base_origin.1, to_x, to_y, balance);
+        if energy < cost {
+            return false;
+        }
+        let vision: Vec<VisionArea> = self
+            .vision_circles(base_origin, base, net, balance)
+            .into_iter()
+            .map(|c| VisionArea {
+                x: c.x,
+                y: c.y,
+                radius: c.radius,
+            })
+            .collect();
+
+        let mut other_disks: Vec<BaseDisk> = Vec::new();
+        let node_r = (balance.buildings.node_hex_radius as f32 + 0.5) * balance.world.hex_size;
+        for other in net.other_bases() {
+            other_disks.push(BaseDisk {
+                owner_id: other.player_id,
+                x: other.x,
+                y: other.y,
+                radius: other.zone_radius,
+                is_node: false,
+            });
+            for b in &other.buildings {
+                if net::decode_kind(b.kind) == BuildingKind::Node
+                    && let Some(slot) = net::decode_slot(b.slot)
+                {
+                    let (cx, cy) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
+                    other_disks.push(BaseDisk {
+                        owner_id: other.player_id,
+                        x: other.x + cx,
+                        y: other.y + cy,
+                        radius: node_r,
+                        is_node: true,
+                    });
+                }
+            }
+        }
+
+        let my_id = net.my_player_id().unwrap_or(0);
+        movement::can_teleport_to(my_id, base, to_x, to_y, &vision, &other_disks, balance)
+    }
+
     pub fn count_my_drones(&self, net: &NetClient) -> (u32, u32) {
         let mut squad = 0;
         let mut garrison = 0;
-        if net.is_online() {
-            let my_id = net.my_player_id();
-            for d in net.drones() {
-                if Some(d.owner_id) == my_id {
-                    match d.role {
-                        NetDroneRole::Squad => squad += 1,
-                        NetDroneRole::Garrison => garrison += 1,
-                    }
-                }
-            }
-        } else {
-            for d in &self.local_drones {
+        let my_id = net.my_player_id();
+        for d in net.drones() {
+            if Some(d.owner_id) == my_id {
                 match d.role {
-                    DroneRole::Squad => squad += 1,
-                    DroneRole::Garrison => garrison += 1,
+                    NetDroneRole::Squad => squad += 1,
+                    NetDroneRole::Garrison => garrison += 1,
                 }
             }
         }
         (squad, garrison)
     }
+}
+
+/// Ищет видимое вражеское здание в мировой точке `(world_x, world_y)` (для `SetFocus` / `SquadOrderEntity`).
+pub fn find_enemy_building_at(
+    world_x: f32,
+    world_y: f32,
+    net: &NetClient,
+    balance: &BalanceConfig,
+) -> Option<(u32, SlotId)> {
+    let hex_size = balance.world.hex_size;
+    for other in net.other_bases() {
+        for b in &other.buildings {
+            let Some(slot) = net::decode_slot(b.slot) else {
+                continue;
+            };
+            let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+            let r = balance.buildings.spec(net::decode_kind(b.kind)).radius;
+            if (other.x + cx - world_x).hypot(other.y + cy - world_y) <= r + 4.0 {
+                return Some((other.player_id, slot));
+            }
+        }
+    }
+    None
 }

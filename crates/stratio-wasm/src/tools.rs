@@ -26,6 +26,8 @@ pub enum ActiveTool {
     Repair,
     /// Добровольная продажа модуля с BFS-каскадом (`X`).
     Sell,
+    /// Двухшаговое прицеливание Гиперпрыжка (`T`).
+    TeleportAim,
 }
 
 /// Применяет инструмент `tool` к мировой точке `(world_x, world_y)` с защитой `processed_in_stroke`.
@@ -53,7 +55,7 @@ pub fn apply_at_world(
     }
 
     match tool {
-        ActiveTool::None => false,
+        ActiveTool::None | ActiveTool::TeleportAim => false,
         ActiveTool::Build(kind) => {
             let ok = building::build(base, economy, slot, kind, balance);
             if ok {
@@ -116,7 +118,7 @@ pub fn can_apply(
     balance: &BalanceConfig,
 ) -> bool {
     match tool {
-        ActiveTool::None => false,
+        ActiveTool::None | ActiveTool::TeleportAim => false,
         ActiveTool::Build(kind) => {
             let cost = economy::build_cost(base, kind, balance);
             building::can_place(base, slot, kind) && economy.can_afford(cost)
@@ -164,7 +166,7 @@ pub fn slot_at_world(
             }
             fallback_valid_rhombus(base, coord, kind).unwrap_or(primary)
         }
-        ActiveTool::Build(_) | ActiveTool::None => SlotId::Full(coord),
+        ActiveTool::Build(_) | ActiveTool::None | ActiveTool::TeleportAim => SlotId::Full(coord),
         // В режимах Апгрейд / Ремонт / Продажа целимся в реально стоящий модуль.
         ActiveTool::Upgrade | ActiveTool::Repair | ActiveTool::Sell => {
             let full_slot = SlotId::Full(coord);

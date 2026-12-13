@@ -4,10 +4,12 @@
 //! без сети, асинхронности, системного времени ОС и доступа к ФС в рантайме.
 
 pub mod building;
+pub mod combat;
 pub mod config;
 pub mod drone;
 pub mod economy;
 pub mod grid;
+pub mod movement;
 pub mod world;
 
 // Реэкспорт, чтобы внешние крейты писали `stratio_core::BalanceConfig`

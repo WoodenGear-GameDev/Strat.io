@@ -58,14 +58,20 @@ export function drawSquadArcAndReticle(graphics: Graphics, arcPoints: Float32Arr
 
 /**
  * Рисует всех живых дронов на арене из плоского массива `engine.drones()`.
- * На каждого дрона ровно 6 чисел: `[x, y, kind (0..2), color_id, hp_ratio, is_mine]`.
+ * На каждого дрона ровно 7 чисел: `[x, y, kind (0..2), color_id, hp_ratio, is_mine, drone_id]`.
  */
-export function drawDrones(graphics: Graphics, drones: Float32Array): void {
+export function drawDrones(
+  graphics: Graphics,
+  drones: Float32Array,
+  meleeOffsets: Map<number, [number, number]>,
+): void {
   graphics.clear();
 
-  for (let i = 0; i + 5 < drones.length; i += 6) {
-    const x = drones[i];
-    const y = drones[i + 1];
+  for (let i = 0; i + 6 < drones.length; i += 7) {
+    const droneId = Math.round(drones[i + 6]);
+    const pulse = meleeOffsets.get(droneId);
+    const x = drones[i] + (pulse ? pulse[0] : 0);
+    const y = drones[i + 1] + (pulse ? pulse[1] : 0);
     const kind = Math.round(drones[i + 2]);
     const colorId = Math.round(drones[i + 3]);
     const hpRatio = drones[i + 4];
