@@ -5,7 +5,7 @@
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 
-use super::axial::{AxialCoord, axial_to_pixel};
+use super::axial::{self, AxialCoord};
 
 /// Все 3 фиксированных ромба гекса в порядке обхода.
 pub const ALL_RHOMBUSES: [Rhombus; 3] = [Rhombus::Sector0, Rhombus::Sector1, Rhombus::Sector2];
@@ -15,7 +15,7 @@ pub const ALL_RHOMBUSES: [Rhombus; 3] = [Rhombus::Sector0, Rhombus::Sector1, Rho
 /// Явные числовые значения (`= 0`, `= 1`, `= 2`) позволяют безопасно переводить
 /// вариант в байт `rhombus as u8` на границе WASM и при этом запрещают
 /// существование «четвёртого» ромба на уровне системы типов Rust.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Rhombus {
     /// Пара треугольников `(0, 1)` — вершины `[центр, v0, v1, v2]`.
     Sector0 = 0,
@@ -70,7 +70,7 @@ pub fn unit_rhombus_vertices(rhombus: Rhombus) -> [f32; 8] {
 /// центр лежит строго посередине: `C + 0.5 * hex_size * v1`. Выбираем сектор с минимальным
 /// расстоянием от `(world_x, world_y)` до этого центра (1-в-1 с `findLocalRhombusVerts` в прототипе).
 pub fn nearest_rhombus(world_x: f32, world_y: f32, coord: AxialCoord, hex_size: f32) -> Rhombus {
-    let (cx, cy) = axial_to_pixel(coord, hex_size);
+    let (cx, cy) = axial::axial_to_pixel(coord, hex_size);
     let mut best = Rhombus::Sector0;
     let mut best_dist = f32::INFINITY;
 

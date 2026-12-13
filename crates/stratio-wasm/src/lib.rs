@@ -5,13 +5,9 @@
 mod camera;
 mod input;
 
-use std::collections::HashSet;
-
 use stratio_core::BalanceConfig;
-use stratio_core::grid::{
-    AxialCoord, Rhombus, axial_to_pixel, core_hex_radius, insert_hex_disk, nearest_rhombus,
-    open_hexes_enclosing_circle, pixel_to_axial, unit_hex_vertex, unit_rhombus_vertices,
-};
+use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
+use stratio_core::grid::{self, Rhombus};
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use camera::Camera;
@@ -26,6 +22,8 @@ const MAX_FRAME_DT_SEC: f32 = 0.1;
 #[wasm_bindgen]
 pub struct ClientApp {
     balance: BalanceConfig,
+    base: BaseGrid,
+    selected_build: BuildingKind,
     camera: Camera,
     pointer: PointerTracker,
     hotkeys: HotkeyState,
@@ -65,19 +63,34 @@ pub struct CameraView {
     pub zoom: f32,
 }
 
-/// Результат привязки курсора к ближайшему гексу и его сектору-ромбу для подсветки (hover).
+/// Результат привязки курсора к ближайшему слоту базы для подсветки (hover).
 #[wasm_bindgen]
 pub struct HexSnap {
     /// Аксиальная координата `q` гекса под курсором.
     pub q: i32,
     /// Аксиальная координата `r` гекса под курсором.
     pub r: i32,
-    /// Номер ближайшего фиксированного ромба внутри этого гекса (`0`, `1` или `2`).
-    pub rhombus: u8,
+    /// Индекс ромба (`0`, `1` или `2`) для Генератора, либо `-1` для целого гекса (`Full`).
+    pub rhombus: i8,
+    /// `true`, если в этот слот сейчас можно поставить выбранный модуль по правилам `can_place`.
+    pub can_place: bool,
     /// Мировая координата X центра этого гекса.
     pub center_x: f32,
     /// Мировая координата Y центра этого гекса.
     pub center_y: f32,
+}
+
+/// Типизированное описание одного построенного модуля базы для отрисовки в PixiJS.
+#[wasm_bindgen]
+pub struct BuildingView {
+    /// Числовой код вида модуля: `0` Ядро, `1` Генератор, `2` Турель, `3` Казарма, `4` Узел, `5` Движок.
+    pub kind: u8,
+    /// Мировая координата X центра гекса, в котором стоит модуль.
+    pub center_x: f32,
+    /// Мировая координата Y центра гекса, в котором стоит модуль.
+    pub center_y: f32,
+    /// Индекс ромба (`0`, `1` или `2`) для Генератора, либо `-1` для целого гекса (`Full`).
+    pub rhombus: i8,
 }
 
 #[wasm_bindgen]
@@ -90,6 +103,8 @@ impl ClientApp {
     pub fn new(view_w: f32, view_h: f32) -> Self {
         Self {
             balance: BalanceConfig::embedded(),
+            base: BaseGrid::new(),
+            selected_build: BuildingKind::Generator,
             camera: Camera::new(view_w, view_h),
             pointer: PointerTracker::new(),
             hotkeys: HotkeyState::new(),
@@ -100,8 +115,7 @@ impl ClientApp {
     /// Возвращает базовую геометрию арены, радиус обзора Ядра Lv1 и окружность Вельцля по `open_hexes`.
     pub fn arena_config(&self) -> ArenaConfig {
         let world = &self.balance.world;
-        let open_hexes = self.open_hexes();
-        let welzl = open_hexes_enclosing_circle(&open_hexes, world.hex_size);
+        let welzl = grid::open_hexes_enclosing_circle(self.base.open_hexes(), world.hex_size);
         ArenaConfig {
             hex_size: world.hex_size,
             ring1_radius: world.ring1_radius,
@@ -118,16 +132,34 @@ impl ClientApp {
     /// в плоском массиве `[x0, y0, x1, y1, ...]` для отрисовки строительной сетки.
     pub fn open_hex_centers(&self) -> Vec<f32> {
         let hex_size = self.balance.world.hex_size;
-        let open_hexes = self.open_hexes();
+        let open_hexes = self.base.open_hexes();
         let mut centers = Vec::with_capacity(open_hexes.len() * 2);
 
-        for coord in open_hexes {
-            let (cx, cy) = axial_to_pixel(coord, hex_size);
+        for &coord in open_hexes {
+            let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
             centers.push(cx);
             centers.push(cy);
         }
 
         centers
+    }
+
+    /// Возвращает список всех живых модулей базы для отрисовки в PixiJS.
+    pub fn buildings(&self) -> Vec<BuildingView> {
+        let hex_size = self.balance.world.hex_size;
+        let mut list = Vec::with_capacity(self.base.buildings().len());
+
+        for (&slot, &kind) in self.base.buildings() {
+            let (center_x, center_y) = grid::axial_to_pixel(slot.coord(), hex_size);
+            list.push(BuildingView {
+                kind: building_kind_code(kind),
+                center_x,
+                center_y,
+                rhombus: slot_rhombus_code(slot),
+            });
+        }
+
+        list
     }
 
     /// Возвращает координаты 6 вершин правильного pointy-top гекса (радиус `1.0`)
@@ -136,7 +168,7 @@ impl ClientApp {
     pub fn unit_hex_vertices(&self) -> Vec<f32> {
         let mut vertices = Vec::with_capacity(12);
         for i in 0..6 {
-            let (vx, vy) = unit_hex_vertex(i);
+            let (vx, vy) = grid::unit_hex_vertex(i);
             vertices.push(vx);
             vertices.push(vy);
         }
@@ -147,7 +179,7 @@ impl ClientApp {
     /// в плоском массиве из 8 чисел `[x0, y0, x1, y1, x2, y2, x3, y3]`.
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> {
         let rhombus = Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0);
-        unit_rhombus_vertices(rhombus).to_vec()
+        grid::unit_rhombus_vertices(rhombus).to_vec()
     }
 
     /// Возвращает текущее экранное положение и масштаб мирового контейнера `world` для PixiJS.
@@ -201,8 +233,15 @@ impl ClientApp {
     }
 
     /// Завершает нажатие/касание (`PointerEvent.pointerup`).
-    pub fn pointer_up(&mut self, pointer_id: i32) {
-        self.pointer.on_up(pointer_id);
+    /// Если это был короткий клик/тап, пытается построить `selected_build` в слоте под курсором.
+    /// Возвращает `true`, если модуль реально построен и нужно перерисовать базу.
+    pub fn pointer_up(&mut self, pointer_id: i32) -> bool {
+        let Some((screen_x, screen_y)) = self.pointer.on_up(pointer_id) else {
+            return false;
+        };
+
+        let slot = self.slot_at_screen(screen_x, screen_y);
+        self.base.place(slot, self.selected_build)
     }
 
     /// Отменяет касание, прерванное системой или браузером (`pointercancel`).
@@ -216,9 +255,32 @@ impl ClientApp {
     }
 
     /// Обрабатывает нажатие клавиши (`KeyboardEvent.code`).
+    /// Клавиши `1–5` выбирают модуль для стройки; остальные уходят в управление камерой.
     /// Возвращает `true`, если нужно подавить дефолтное поведение браузера и обновить камеру.
     pub fn key_down(&mut self, code: &str) -> bool {
-        self.hotkeys.on_key_down(code, &mut self.camera)
+        match code {
+            "Digit1" => {
+                self.selected_build = BuildingKind::Generator;
+                false
+            }
+            "Digit2" => {
+                self.selected_build = BuildingKind::Turret;
+                false
+            }
+            "Digit3" => {
+                self.selected_build = BuildingKind::Barracks;
+                false
+            }
+            "Digit4" => {
+                self.selected_build = BuildingKind::Node;
+                false
+            }
+            "Digit5" => {
+                self.selected_build = BuildingKind::Engine;
+                false
+            }
+            _ => self.hotkeys.on_key_down(code, &mut self.camera),
+        }
     }
 
     /// Обрабатывает отпускание клавиши (`KeyboardEvent.code`).
@@ -257,30 +319,57 @@ impl ClientApp {
             return None;
         };
 
-        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+        let slot = self.slot_at_screen(screen_x, screen_y);
+        let coord = slot.coord();
         let hex_size = self.balance.world.hex_size;
-        let coord = pixel_to_axial(world_x, world_y, hex_size);
-        let rhombus = nearest_rhombus(world_x, world_y, coord, hex_size);
-        let (center_x, center_y) = axial_to_pixel(coord, hex_size);
+        let (center_x, center_y) = grid::axial_to_pixel(coord, hex_size);
+        let can_place = building::can_place(&self.base, slot, self.selected_build);
 
         Some(HexSnap {
             q: coord.q,
             r: coord.r,
-            rhombus: rhombus as u8,
+            rhombus: slot_rhombus_code(slot),
+            can_place,
             center_x,
             center_y,
         })
     }
 
-    /// Собирает множество открытых гексов Ядра Lv1 (диск радиуса `1` = 7 гексов).
-    fn open_hexes(&self) -> HashSet<AxialCoord> {
-        let mut open = HashSet::new();
-        insert_hex_disk(AxialCoord { q: 0, r: 0 }, core_hex_radius(1), &mut open);
-        open
+    /// Переводит экранную точку в целевой слот (`Full` или `Rhombus`) для текущего `selected_build`.
+    fn slot_at_screen(&self, screen_x: f32, screen_y: f32) -> SlotId {
+        let (world_x, world_y) = self.camera.screen_to_world(screen_x, screen_y);
+        let hex_size = self.balance.world.hex_size;
+        let coord = grid::pixel_to_axial(world_x, world_y, hex_size);
+        if self.selected_build.is_rhombus() {
+            let rhombus = grid::nearest_rhombus(world_x, world_y, coord, hex_size);
+            SlotId::Rhombus(coord, rhombus)
+        } else {
+            SlotId::Full(coord)
+        }
     }
 
     /// Внутренний расчёт радиуса обзора Ядра Lv1 (`zone_base_radius + base_vision_extra`).
     fn vision_radius(&self) -> f32 {
         self.balance.world.zone_base_radius + self.balance.world.base_vision_extra
+    }
+}
+
+/// Кодирует подслот для передачи через `wasm-bindgen`: `-1` для целого гекса, `0..=2` для ромба.
+fn slot_rhombus_code(slot: SlotId) -> i8 {
+    match slot {
+        SlotId::Full(_) => -1,
+        SlotId::Rhombus(_, sector) => sector as i8,
+    }
+}
+
+/// Переводит `BuildingKind` в числовой код для передачи через `wasm-bindgen` в TypeScript.
+fn building_kind_code(kind: BuildingKind) -> u8 {
+    match kind {
+        BuildingKind::Hq => 0,
+        BuildingKind::Generator => 1,
+        BuildingKind::Turret => 2,
+        BuildingKind::Barracks => 3,
+        BuildingKind::Node => 4,
+        BuildingKind::Engine => 5,
     }
 }

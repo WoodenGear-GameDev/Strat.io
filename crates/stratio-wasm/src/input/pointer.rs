@@ -16,7 +16,7 @@ const MIN_PINCH_DIST_PX: f32 = 1.0;
 pub struct PointerTracker {
     /// Список нажатых сейчас указателей (не больше `MAX_ACTIVE_POINTERS`).
     active: Vec<ActivePointer>,
-    /// Стал ли текущий 1-пальцевый жест перетаскиванием (пройден порог `threshold_px`).
+    /// Стал ли текущий жест перетаскиванием или 2-пальцевым пинчем (т.е. уже точно не короткий клик).
     dragging: bool,
     /// Предыдущий замер 2-пальцевого пинча (`Some(...)`, пока на экране ровно 2 пальца, иначе `None`).
     prev_pinch: Option<PinchState>,
@@ -93,7 +93,8 @@ impl PointerTracker {
                 self.prev_pinch = None;
             }
             2 => {
-                self.dragging = false;
+                // 2-пальцевый жест сразу считается перетаскиванием, чтобы отпускание пальцев не вызвало клик.
+                self.dragging = true;
                 self.prev_pinch = self.current_pinch();
             }
             _ => {}
@@ -147,8 +148,18 @@ impl PointerTracker {
     }
 
     /// Завершает касание или отпускание кнопки мыши (`pointerup`).
-    pub fn on_up(&mut self, pointer_id: i32) {
+    /// Возвращает `Some((x, y))` с экранными координатами, если это был короткий клик/тап
+    /// (1 указатель, без перетаскивания и без 2-пальцевого пинча), иначе `None`.
+    pub fn on_up(&mut self, pointer_id: i32) -> Option<(f32, f32)> {
+        let click_pos =
+            if self.active.len() == 1 && !self.dragging && self.active[0].id == pointer_id {
+                Some((self.active[0].x, self.active[0].y))
+            } else {
+                None
+            };
+
         self.remove_pointer(pointer_id);
+        click_pos
     }
 
     /// Отменяет касание, если его прервала система или браузер (`pointercancel`).
@@ -207,8 +218,10 @@ impl PointerTracker {
         // `retain` оставляет только элементы, для которых лямбда `|p| ...` вернула `true`
         // (аналог `active.retainWhere((p) => p.id != pointerId)` в Dart).
         self.active.retain(|p| p.id != pointer_id);
-        self.dragging = false;
         self.prev_pinch = None;
+        if self.active.is_empty() {
+            self.dragging = false;
+        }
 
         if let Some(remaining) = self.active.first_mut() {
             remaining.start_x = remaining.x;
