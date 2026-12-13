@@ -36,13 +36,14 @@
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
 | `client/src/main.ts` | При `?mock=1` запускает `startMockTransport()` + `mountHud()`, иначе грузит WASM и `stage.ts`. |
-| `client/src/styles/hud.css` | Стили DOM-HUD 1 в 1 из прототипа (`--md-*`, `.hud-strip`, `DBG`, `.building-card`, `.squad-bar`, `.hud-bottom`, `pointer: coarse`). |
+| `client/src/styles/hud.css` | Стили DOM-HUD 1 в 1 из прототипа (`--md-*`, `.hud-strip`, `DBG`, `.lb-panel`, `.building-card`, `.squad-bar`, `.hud-bottom`, `pointer: coarse`). |
 | `client/src/hud/bridge.ts` | Контракт `HudBridge` (`HudState`, `HudAction`, `createHudBridge`) между движком и DOM-HUD. |
 | `client/src/hud/index.ts` | Корневой `mountHud(root, bridge)` со слоем `.hud` и блокировкой протекания pointer/wheel-событий. |
 | `client/src/hud/stats.ts` | Верхняя полоса статов, кнопка `Ядро <lvl>`, панель `DBG`, троттлинг 150 мс (`prev !== next`). |
 | `client/src/hud/toolbar.ts` | Нижняя панель инструментов (5 строек, 3 действия, гиперпрыжок) с переключением `activeTool`. |
 | `client/src/hud/tactical_bar.ts` | Полоса 4 тактических кнопок (`База`, `Дроны`, `Автоподкреп`, `Домой`) над тулбаром. |
 | `client/src/hud/selection.ts` | Карточка выделенного здания (HP, ремонт, режимы Турели/Казармы, апгрейд, продажа). |
+| `client/src/hud/leaderboard.ts` | Правый верхний лидерборд матча (топ-5 записей, `.is-self`, сворачивание). |
 | `client/src/transport/mock.ts` | Автономный `?mock=1` транспорт: тестовые данные в `HudBridge` и реакция на действия HUD. |
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
 
@@ -52,4 +53,5 @@
 - **Микрошаг B.1.2 завершён:** добавлены `client/src/styles/hud.css`, `client/src/hud/stats.ts` и `client/src/hud/index.ts`, подключены в `?mock=1` (`client/src/main.ts`).
 - **Микрошаг B.1.4 завершён:** добавлена полоса 4 тактических кнопок `client/src/hud/tactical_bar.ts` и стили `.squad-bar`/`.squad-pill` в `client/src/styles/hud.css`.
 - **Микрошаг B.1.5 завершён:** добавлена карточка выделенного здания `client/src/hud/selection.ts` (HP, ремонт, режимы Турели/Казармы, улучшение/продажа) и стили `.building-card` в `client/src/styles/hud.css`.
-- Следующие шаги — **A.3.3** (`balance/buildings.toml`, модель модулей, правило общего ребра `placement.rs`) и **B.1.6** (лидерборд матча `leaderboard.ts`).
+- **Микрошаг B.1.6 завершён:** добавлен лидерборд матча `client/src/hud/leaderboard.ts` (`.hud-top-right`, `.lb-panel`, топ-5, `.is-self`) и стили в `client/src/styles/hud.css`.
+- Следующие шаги — **A.3.3** (`balance/buildings.toml`, модель модулей, правило общего ребра `placement.rs`) и **B.1.7** (экран `GameOver`).

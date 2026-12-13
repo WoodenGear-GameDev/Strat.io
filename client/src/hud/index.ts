@@ -4,6 +4,7 @@
  */
 import "../styles/hud.css";
 import type { HudBridge } from "./bridge";
+import { mountLeaderboard } from "./leaderboard";
 import { mountSelection } from "./selection";
 import { mountStatsHud } from "./stats";
 import { mountTacticalBar } from "./tactical_bar";
@@ -41,8 +42,10 @@ export function mountHud(root: HTMLElement, bridge: HudBridge): () => void {
   const unmountToolbar = mountToolbar(hudRoot, bridge);
   const unmountTacticalBar = mountTacticalBar(hudRoot, bridge);
   const unmountSelection = mountSelection(hudRoot, bridge);
+  const unmountLeaderboard = mountLeaderboard(hudRoot, bridge);
 
   return () => {
+    unmountLeaderboard();
     unmountSelection();
     unmountTacticalBar();
     unmountToolbar();

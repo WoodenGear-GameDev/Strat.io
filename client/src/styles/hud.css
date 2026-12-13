@@ -801,7 +801,53 @@
   margin: 0 2px;
 }
 
+/* --- Верхний правый лидерборд матча --- */
+.hud-top-right {
+  position: absolute;
+  top: var(--safe-top);
+  right: var(--safe-right);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+  max-width: min(230px, 44vw);
+}
+.lb-panel { width: 100%; min-width: 186px; padding: 10px 12px; }
+.lb-panel.collapsed { width: fit-content; min-width: 0; padding: 7px 10px; }
+.lb-panel.collapsed .panel-header { margin-bottom: 0; }
+.lb-panel.collapsed .lb-list { display: none; }
+.panel-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; }
+.panel-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; }
+.trophy-tint { color: var(--md-tertiary); }
+.lb-collapse-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 10px;
+  border: 1px solid var(--md-outline);
+  background: rgba(40, 44, 50, 0.52);
+  color: var(--md-on-surface-variant);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 220ms var(--md-spring), color 150ms var(--md-ease), background-color 150ms var(--md-ease);
+}
+.lb-collapse-btn:hover { color: var(--md-on-surface); }
+.lb-collapse-btn:active { transform: scale(0.92); }
+.lb-chevron { width: 14px; height: 14px; transition: transform 220ms var(--md-spring); }
+.lb-panel.collapsed .lb-chevron { transform: rotate(180deg); }
+.lb-list { list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.lb-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 6px; border-radius: 10px; color: var(--md-on-surface-variant); }
+.lb-item.is-self { background: rgba(114, 216, 255, 0.14); color: var(--md-primary); font-weight: 700; }
+.lb-left { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lb-rank { font-size: 11px; font-weight: 700; opacity: 0.75; width: 14px; text-align: center; flex-shrink: 0; }
+.lb-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 112px; }
+.lb-score { font-weight: 700; color: var(--md-on-surface); flex-shrink: 0; }
+.lb-item.is-self .lb-score { color: var(--md-primary); }
+
 @media (max-width: 760px) {
+  .lb-panel { min-width: 156px; padding: 8px 10px; }
+  .lb-name { max-width: 82px; }
   .tool-btn {
     min-width: 52px;
     padding: 5px 4px;
