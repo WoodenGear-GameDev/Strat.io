@@ -35,13 +35,14 @@
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, таймаут `Join`, цикл `20` Гц, единый `handle_client_msg`, лидерборд и `GameOver`. |
 | `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны (Anti-MapHack), `GlobalMarkers` 1 раз/тик, Топ-3, `intruder_ping`, красный туман. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | WASM-контроллер `ClientApp` (`step_frame`, `serde-wasm-bindgen` без `.free()`). |
-| `crates/stratio-wasm/src/{views,hud_view,tools,tactics,smoothing}.rs` | `FrameView`/DTO, `UiState`/карточка, `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание. |
+| `crates/stratio-wasm/src/{views,hud_view,arena_view}.rs` | `FrameView`/DTO, `UiState`/карточка, периметр `open_hexes`, связи Узлов, перегрев дронов. |
+| `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание (курс, стволы, тряска). |
 | `crates/stratio-wasm/src/{net,camera}.rs` | `NetClient` (`NetSession`, `TeleportState`, `MatchData`) и `Camera` (`CameraMode`, `allowVisionClamp`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,double_tap,hotkeys}.rs` | `GestureTracker` (клик/пан/кисть/пинч), тач-дабл-тап (`360` мс/`38` px) и `HeldMoveKeys`. |
-| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), канвас, миникарта (низ-право), DOM-структура HUD и `GameOver`. |
+| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), фон `#121316`, миникарта, DOM-HUD, `GameOver`. |
 | `client/src/{main.ts,transport/ws.ts,hud/{bridge,panel}.ts}` | Старт WASM/PixiJS, WebSocket к `stratio-game`, `HudBridge` и привязка DOM (`120` мс, 0 логики в TS). |
-| `client/src/renderer/{stage,drones,fx,fog,minimap,palette,types}.ts` | `GameStage` (1 вызов `step_frame`/кадр), дроны, FX, туман (`destination-out`), миникарта, палитра, DTO-типы. |
+| `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,types}.ts` | Арена (`100` px сетка, 3 кольца + `r_eq`), 6 зданий, 3 дрона, FX, туман, миникарта, DTO. |
 
 ## Текущий статус
-- **Фаза 3 — Шаг V.1 завершён:** перенесена DOM-структура HUD поверх `HudBridge` (верхняя полоса + `Ядро <lvl>` + `DBG`, сворачиваемый Топ, миникарта внизу справа, `#building-card`, `#toast`, `#confirm-bar` для 2-шагового тач-телепорта), вся расчётная логика в `stratio-wasm`.
-- Далее — **Шаг V.2** (визуал арены, базы, 6 зданий и 3 дронов в PixiJS v8) → **Шаг V.3** (FX, дуги и палитра миникарты).
+- **Фаза 3 — Шаги V.1 и V.2 завершены:** DOM-HUD поверх `HudBridge`, визуал арены (`#121316`, сетка, 3 кольца + `r_eq`, подписи), полигональный периметр `open_hexes`, 6 зданий (3 слоя, уровни, руины, ремонт, тряска/стволы в Rust) и 3 дрона (Рейдер по курсу, Стрелок, Титан, перегрев).
+- Далее — **Шаг V.3** (палитра FX, дуга базы, туман и палитра миникарты).

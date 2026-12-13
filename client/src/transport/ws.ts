@@ -2,7 +2,6 @@
  * Бинарный WebSocket-транспорт клиента: всегда подключается к игровой ноде `stratio-game`.
  * Опциональные URL-параметры для локального теста: `?name=Player1&ws=ws://127.0.0.1:8081/ws`.
  */
-import type { StageHandle } from "../renderer/stage";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
 const DEFAULT_WS_URL = "ws://127.0.0.1:8081/ws";
@@ -10,7 +9,6 @@ const PING_INTERVAL_MS = 2000;
 
 export function connectGameSocket(
   engine: ClientApp,
-  stage: StageHandle,
   onStatus: (text: string | null) => void,
 ): () => void {
   const params = new URLSearchParams(window.location.search);
@@ -49,9 +47,7 @@ export function connectGameSocket(
     if (!(event.data instanceof ArrayBuffer)) {
       return;
     }
-    if (engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0)) {
-      stage.markBaseDirty();
-    }
+    engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
     const err = engine.take_last_error();
     if (err !== undefined) {
       console.warn("[stratio-ws]", err);
@@ -69,7 +65,6 @@ export function connectGameSocket(
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    stage.markBaseDirty();
     onStatus(`Нет связи с сервером (${wsUrl})`);
     document.title = "Stratio (нет связи с stratio-game)";
   });

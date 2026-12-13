@@ -20,7 +20,7 @@ async function bootstrap(): Promise<void> {
 
   const app = new Application();
   await app.init({
-    background: "#0b0f17",
+    background: "#121316",
     antialias: true,
     resolution: Math.min(window.devicePixelRatio || 1, 2),
     autoDensity: true,
@@ -36,7 +36,7 @@ async function bootstrap(): Promise<void> {
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
   const stage = mountStage(app, engine);
-  const flushOutgoing = connectGameSocket(engine, stage, (status) => {
+  const flushOutgoing = connectGameSocket(engine, (status) => {
     connBanner.hidden = status === null;
     if (status !== null && connText.textContent !== status) {
       connText.textContent = status;
@@ -54,7 +54,7 @@ async function bootstrap(): Promise<void> {
     hudBridge?.sync(engine.ui_state() as UiState);
   };
 
-  hudBridge = mountHudPanel(createWasmHudActions(engine, stage, flushOutgoing, syncAll));
+  hudBridge = mountHudPanel(createWasmHudActions(engine, flushOutgoing, syncAll));
   syncAll();
   window.setInterval(syncAll, HUD_SYNC_INTERVAL_MS);
 }

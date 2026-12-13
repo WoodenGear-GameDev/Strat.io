@@ -8,15 +8,35 @@ export interface ArenaConfig {
   ring1_radius: number;
   ring2_radius: number;
   map_radius: number;
-  welzl_x: number;
-  welzl_y: number;
-  welzl_radius: number;
+  r_eq: number;
+}
+
+export interface BaseOverlayView {
+  player_id: number;
+  is_mine: boolean;
+  nickname: string;
+  is_leader: boolean;
+  label_x: number;
+  label_y: number;
+  hex_centers: number[];
+  occupied_flags: number[];
+  perimeter_edges: number[];
+  node_links: number[];
+}
+
+export interface HoverSnapView {
+  rhombus: number;
+  tool_code: number;
+  can_place: boolean;
+  center_x: number;
+  center_y: number;
+  range: number;
+  new_hex_centers: number[];
 }
 
 export interface BuildingView {
   kind: number;
   level: number;
-  color_id: number;
   is_mine: boolean;
   is_selected: boolean;
   is_ruin: boolean;
@@ -24,16 +44,27 @@ export interface BuildingView {
   center_y: number;
   rhombus: number;
   hp_ratio: number;
+  turret_mode: number;
+  turret_angle: number;
+  barracks_paused: boolean;
+  barracks_drone: number;
+  repair_progress: number;
+  ruin_ratio: number;
+  hit_flash: number;
+  shake_x: number;
+  shake_y: number;
+  hq_upgrade_ready: boolean;
 }
 
 export interface DroneView {
   id: number;
   x: number;
   y: number;
+  heading: number;
   kind: number;
-  color_id: number;
   hp_ratio: number;
   is_mine: boolean;
+  overheat: number;
 }
 
 export interface ShieldView {
@@ -67,9 +98,12 @@ export interface MeleeHitView {
 }
 
 export interface FrameView {
-  bases_moved: boolean;
+  anim_time: number;
+  grid_mode: number;
   camera: { offset_x: number; offset_y: number; zoom: number };
-  hover?: { rhombus: number; can_place: boolean; center_x: number; center_y: number } | null;
+  hover?: HoverSnapView | null;
+  base_overlays: BaseOverlayView[];
+  buildings: BuildingView[];
   drones: DroneView[];
   shields: ShieldView[];
   teleport?: TeleportView | null;

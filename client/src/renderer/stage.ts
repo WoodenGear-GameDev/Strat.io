@@ -1,29 +1,23 @@
 /**
- * Сцена PixiJS v8 (`GameStage`): слои арены, база, дроны, эффекты, туман войны и проброс событий в Rust.
+ * Сцена PixiJS v8 (`GameStage`): арена в стиле прототипа (`#121316`, сетка 100 px, 3 кольца + `r_eq`),
+ * полигональные периметры баз, линии связи Узлов, 6 зданий, 3 дрона, FX, туман войны и проброс ввода в Rust.
  * Никакой игровой логики в TS: 1 вызов `engine.step_frame(dtSec)` на кадр возвращает весь `FrameView`.
  */
-import { type Application, Container, Graphics } from "pixi.js";
+import { type Application, Container, Graphics, Text } from "pixi.js";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
+import { drawBuildings, drawDashedCircle } from "./buildings";
 import { drawDrones, drawSquadArcAndReticle } from "./drones";
 import { FogOverlay } from "./fog";
 import { FxState } from "./fx";
-import { playerColorHex } from "./palette";
-import type { ArenaConfig, BuildingView, FrameView } from "./types";
+import type { ArenaConfig, BaseOverlayView, FrameView, HoverSnapView } from "./types";
 
-const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
-  { fill: 0x1a2639, stroke: 0x4cc9f0 }, // 0: Ядро
-  { fill: 0x164e63, stroke: 0x38bdf8 }, // 1: Генератор (ромб)
-  { fill: 0x451a03, stroke: 0xf59e0b }, // 2: Турель
-  { fill: 0x14532d, stroke: 0x22c55e }, // 3: Казарма
-  { fill: 0x3b0764, stroke: 0xc084fc }, // 4: Узел
-  { fill: 0x450a0a, stroke: 0xf87171 }, // 5: Движок
-];
-
-const PREVIEW_VALID_COLOR = 0x22c55e;
-const PREVIEW_INVALID_COLOR = 0xef4444;
+const GRID_STEP_PX = 100;
+const HOVER_VALID_BUILD = 0x81c995;
+const HOVER_INVALID = 0xf28b82;
+const HOVER_UPGRADE = 0x34e5b5;
+const HOVER_SELL = 0xff7a92;
 
 export interface StageHandle {
-  markBaseDirty(): void;
   setOnOutgoing(callback: () => void): void;
 }
 
@@ -34,22 +28,20 @@ export function mountStage(app: Application, engine: ClientApp): StageHandle {
 class GameStage implements StageHandle {
   private readonly world = new Container();
   private readonly topWorld = new Container();
-  private readonly openGrid = new Graphics();
-  private readonly welzlRing = new Graphics();
+  private readonly territoryLayer = new Graphics();
   private readonly buildingsLayer = new Graphics();
   private readonly routeLayer = new Graphics();
   private readonly dronesLayer = new Graphics();
   private readonly fxLayer = new Graphics();
-  private readonly hoverContainer = new Container();
-  private readonly hoverFull = new Graphics();
-  private readonly hoverRhombuses: Graphics[] = [];
+  private readonly hoverLayer = new Graphics();
+  private readonly labelsLayer = new Container();
+  private readonly baseLabels = new Map<number, Text>();
   private readonly fogOverlay: FogOverlay;
   private readonly fxState = new FxState();
   private readonly unitHex: Float32Array;
   private readonly unitRhombuses: Float32Array[];
   private readonly hexSize: number;
   private onOutgoing: () => void = () => {};
-  private baseDirty = true;
 
   constructor(
     private readonly app: Application,
@@ -61,36 +53,18 @@ class GameStage implements StageHandle {
     this.hexSize = arena.hex_size;
     this.fogOverlay = new FogOverlay(app.screen.width, app.screen.height);
 
-    const rings = new Graphics();
-    rings.circle(0, 0, arena.ring1_radius).stroke({ width: 14, color: 0x38bdf8, alpha: 0.45 });
-    rings.circle(0, 0, arena.ring2_radius).stroke({ width: 14, color: 0xf59e0b, alpha: 0.45 });
-    rings.circle(0, 0, arena.map_radius).stroke({ width: 22, color: 0xef4444, alpha: 0.75 });
+    const arenaStatic = buildArenaStaticLayer(arena);
     this.world.addChild(
-      rings,
-      this.openGrid,
-      this.welzlRing,
+      arenaStatic,
+      this.territoryLayer,
       this.buildingsLayer,
       this.dronesLayer,
       this.fxLayer,
+      this.labelsLayer,
     );
-
-    this.hoverContainer.visible = false;
-    drawScaledPoly(this.hoverFull, this.unitHex, this.hexSize, 0xffffff, 0xffffff, 0.25);
-    this.hoverContainer.addChild(this.hoverFull);
-    for (const verts of this.unitRhombuses) {
-      const rh = new Graphics();
-      drawScaledPoly(rh, verts, this.hexSize, 0xffffff, 0xffffff, 0.35);
-      rh.visible = false;
-      this.hoverContainer.addChild(rh);
-      this.hoverRhombuses.push(rh);
-    }
-    this.topWorld.addChild(this.routeLayer, this.hoverContainer);
+    this.topWorld.addChild(this.routeLayer, this.hoverLayer);
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld);
     this.bindEvents();
-  }
-
-  markBaseDirty(): void {
-    this.baseDirty = true;
   }
 
   setOnOutgoing(callback: () => void): void {
@@ -124,7 +98,6 @@ class GameStage implements StageHandle {
         // Некоторые мобильные браузеры отклоняют capture на синтетическом событии.
       }
       if (this.engine.pointer_down(e.pointerId, sx, sy, e.pointerType, e.button)) {
-        this.baseDirty = true;
         this.onOutgoing();
       }
     });
@@ -132,14 +105,12 @@ class GameStage implements StageHandle {
     canvas.addEventListener("pointermove", (e) => {
       const [sx, sy] = toPoint(e);
       if (this.engine.pointer_move(e.pointerId, sx, sy)) {
-        this.baseDirty = true;
         this.onOutgoing();
       }
     });
 
     canvas.addEventListener("pointerup", (e) => {
       if (this.engine.pointer_up(e.pointerId, e.timeStamp)) {
-        this.baseDirty = true;
         this.onOutgoing();
       }
     });
@@ -147,7 +118,7 @@ class GameStage implements StageHandle {
     canvas.addEventListener("pointercancel", (e) => this.engine.pointer_cancel(e.pointerId));
     canvas.addEventListener("pointerleave", () => {
       this.engine.pointer_leave();
-      this.hoverContainer.visible = false;
+      this.hoverLayer.clear();
     });
 
     window.addEventListener("keydown", (e) => {
@@ -170,18 +141,23 @@ class GameStage implements StageHandle {
     this.topWorld.position.set(offset_x, offset_y);
     this.topWorld.scale.set(zoom);
 
-    if (this.baseDirty || frame.bases_moved) {
-      this.redrawBase();
-      this.baseDirty = false;
-    }
+    this.drawBaseOverlays(frame.base_overlays, frame.grid_mode);
+    drawBuildings(
+      this.buildingsLayer,
+      frame.buildings,
+      this.unitHex,
+      this.unitRhombuses,
+      this.hexSize,
+      frame.anim_time,
+    );
 
     this.fxState.pushHitscanShots(frame.hitscan_shots);
     this.fxState.pushMeleeHits(frame.melee_hits);
     const meleeOffsets = this.fxState.step(dtSec);
 
-    this.updateHover(frame.hover);
+    this.drawHover(frame.hover);
     drawSquadArcAndReticle(this.routeLayer, this.engine.squad_target_arc());
-    drawDrones(this.dronesLayer, frame.drones, meleeOffsets);
+    drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
     this.fxState.draw(this.fxLayer, frame.shields, frame.teleport);
     this.fogOverlay.draw(
       this.app.screen.width,
@@ -193,117 +169,174 @@ class GameStage implements StageHandle {
     );
   }
 
-  private redrawBase(): void {
-    this.openGrid.clear();
-    drawOpenHexes(this.openGrid, this.unitHex, this.engine.open_hex_centers(), this.hexSize);
-
-    const arena = this.engine.arena_config() as ArenaConfig;
-    this.welzlRing.clear();
-    this.welzlRing
-      .circle(arena.welzl_x, arena.welzl_y, arena.welzl_radius)
-      .stroke({ width: 2, color: 0x22c55e, alpha: 0.45 });
-
-    this.redrawBuildings(this.engine.buildings() as BuildingView[]);
-  }
-
-  private redrawBuildings(buildings: ReadonlyArray<BuildingView>): void {
-    const g = this.buildingsLayer;
+  private drawBaseOverlays(overlays: ReadonlyArray<BaseOverlayView>, gridMode: number): void {
+    const g = this.territoryLayer;
     g.clear();
+    const seenIds = new Set<number>();
 
-    for (const b of buildings) {
-      const verts = b.rhombus >= 0 ? this.unitRhombuses[b.rhombus] : this.unitHex;
-      const poly: number[] = [];
-      let sumX = 0;
-      let sumY = 0;
-      for (let i = 0; i < verts.length; i += 2) {
-        const px = b.center_x + verts[i] * this.hexSize;
-        const py = b.center_y + verts[i + 1] * this.hexSize;
-        poly.push(px, py);
-        sumX += px;
-        sumY += py;
-      }
-      const midX = sumX / (verts.length / 2);
-      const midY = sumY / (verts.length / 2);
+    for (const o of overlays) {
+      const accent = o.is_mine ? 0xa8c7fa : 0xf28b82;
 
-      if (b.is_ruin) {
-        g.poly(poly)
-          .fill({ color: 0x1e293b, alpha: 0.62 })
-          .stroke({ width: 1.5, color: 0x64748b, alpha: 0.8 });
-        continue;
-      }
-
-      const style = BUILDING_COLORS[b.kind] ?? BUILDING_COLORS[0];
-      g.poly(poly)
-        .fill({ color: style.fill, alpha: 0.92 })
-        .stroke({ width: b.is_mine ? 2 : 2.5, color: b.is_mine ? style.stroke : playerColorHex(b.color_id) });
-
-      if (b.is_selected) {
-        g.poly(poly).stroke({ width: 3.5, color: 0xffffff, alpha: 0.95 });
-      }
-      if (b.level >= 2) {
-        const dots = Math.min(b.level, 3);
-        const startX = midX - (dots - 1) * 3.5;
-        for (let d = 0; d < dots; d += 1) {
-          g.circle(startX + d * 7, midY, 2.6).fill({ color: 0xfacc15, alpha: 0.95 });
+      // 1. Заливка территории и внутренняя сетка гексов/ромбов.
+      for (let i = 0; i < o.hex_centers.length; i += 2) {
+        const cx = o.hex_centers[i];
+        const cy = o.hex_centers[i + 1];
+        const poly = scaledPoly(this.unitHex, cx, cy, this.hexSize);
+        if (o.is_mine && gridMode === 1) {
+          const occupied = o.occupied_flags[i / 2] === 1;
+          g.poly(poly)
+            .fill({ color: occupied ? 0x0d0e11 : accent, alpha: occupied ? 0.24 : 0.08 })
+            .stroke({ width: 1.2, color: accent, alpha: occupied ? 0.14 : 0.44 });
+          if (!occupied) {
+            g.circle(cx, cy, 2.2).fill({ color: accent, alpha: 0.45 });
+          }
+        } else {
+          g.poly(poly).fill({ color: accent, alpha: 0.08 });
+          if (o.is_mine) {
+            g.stroke({ width: 1, color: accent, alpha: 0.11 });
+            if (gridMode === 2) {
+              for (const rh of this.unitRhombuses) {
+                g.poly(scaledPoly(rh, cx, cy, this.hexSize)).stroke({ width: 1, color: accent, alpha: 0.24 });
+              }
+            }
+          }
         }
       }
-      if (b.hp_ratio < 0.995) {
-        const barW = b.rhombus >= 0 ? 22 : 34;
-        const barY = midY - (b.rhombus >= 0 ? 12 : this.hexSize * 0.58);
-        g.rect(midX - barW * 0.5, barY, barW, 4)
-          .fill({ color: 0x0f172a, alpha: 0.85 })
-          .rect(midX - barW * 0.5, barY, barW * Math.max(0, b.hp_ratio), 4)
-          .fill({ color: b.hp_ratio > 0.4 ? 0x22c55e : 0xef4444, alpha: 0.95 });
+
+      // 2. Линии связи Узлов.
+      if (o.node_links.length >= 4) {
+        for (let i = 0; i + 3 < o.node_links.length; i += 4) {
+          g.moveTo(o.node_links[i], o.node_links[i + 1]).lineTo(o.node_links[i + 2], o.node_links[i + 3]);
+        }
+        g.stroke({ width: 1.6, color: accent, alpha: 0.26 });
+      }
+
+      // 3. Внешний полигональный периметр открытых гексов.
+      if (o.perimeter_edges.length >= 4) {
+        for (let i = 0; i + 3 < o.perimeter_edges.length; i += 4) {
+          g.moveTo(o.perimeter_edges[i], o.perimeter_edges[i + 1]).lineTo(
+            o.perimeter_edges[i + 2],
+            o.perimeter_edges[i + 3],
+          );
+        }
+        g.stroke({ width: 2.2, color: accent, alpha: 0.78 });
+      }
+
+      // 4. Подпись игрока над базой (корона и золото для лидера #1).
+      if (o.nickname) {
+        seenIds.add(o.player_id);
+        let label = this.baseLabels.get(o.player_id);
+        if (!label) {
+          label = new Text({
+            text: "",
+            style: { fontFamily: "system-ui, sans-serif", fontSize: 13, fontWeight: "600", fill: 0xe2e8f0 },
+          });
+          label.anchor.set(0.5, 1);
+          this.labelsLayer.addChild(label);
+          this.baseLabels.set(o.player_id, label);
+        }
+        const text = o.is_leader ? `👑 ${o.nickname}` : o.nickname;
+        if (label.text !== text) {
+          label.text = text;
+        }
+        label.style.fill = o.is_leader ? 0xe8c584 : o.is_mine ? 0xa8c7fa : 0xf28b82;
+        label.position.set(o.label_x, o.label_y);
+      }
+    }
+
+    for (const [id, label] of this.baseLabels) {
+      if (!seenIds.has(id)) {
+        this.labelsLayer.removeChild(label);
+        label.destroy();
+        this.baseLabels.delete(id);
       }
     }
   }
 
-  private updateHover(snap: FrameView["hover"]): void {
+  private drawHover(snap: HoverSnapView | null | undefined): void {
+    const g = this.hoverLayer;
+    g.clear();
     if (!snap) {
-      this.hoverContainer.visible = false;
       return;
     }
-    const tint = snap.can_place ? PREVIEW_VALID_COLOR : PREVIEW_INVALID_COLOR;
-    this.hoverContainer.position.set(snap.center_x, snap.center_y);
-    this.hoverContainer.visible = true;
-    this.hoverFull.visible = snap.rhombus < 0;
-    this.hoverFull.tint = tint;
-    for (let i = 0; i < this.hoverRhombuses.length; i += 1) {
-      this.hoverRhombuses[i].visible = i === snap.rhombus;
-      this.hoverRhombuses[i].tint = tint;
+
+    let color = snap.can_place ? HOVER_VALID_BUILD : HOVER_INVALID;
+    if (snap.can_place && snap.tool_code === 5) {
+      color = HOVER_UPGRADE;
+    } else if (snap.can_place && snap.tool_code === 7) {
+      color = HOVER_SELL;
     }
+
+    // Новые открываемые гексы при превью Узла.
+    for (let i = 0; i < snap.new_hex_centers.length; i += 2) {
+      const poly = scaledPoly(this.unitHex, snap.new_hex_centers[i], snap.new_hex_centers[i + 1], this.hexSize);
+      g.poly(poly)
+        .fill({ color: 0xa8c7fa, alpha: 0.08 })
+        .stroke({ width: 1.5, color: 0xa8c7fa, alpha: 0.5 });
+    }
+
+    // Пунктирный круг дальности Турели.
+    if (snap.range > 0) {
+      drawDashedCircle(g, snap.center_x, snap.center_y, snap.range, 10, 8, 1.5, color, 0.55);
+    }
+
+    const verts = snap.rhombus >= 0 ? this.unitRhombuses[snap.rhombus] : this.unitHex;
+    const poly = scaledPoly(verts, snap.center_x, snap.center_y, this.hexSize);
+    g.poly(poly)
+      .fill({ color, alpha: 0.24 })
+      .stroke({ width: 2.2, color, alpha: 0.92 });
   }
 }
 
-function drawOpenHexes(
-  graphics: Graphics,
-  unitVertices: Float32Array,
-  centers: Float32Array,
-  hexSize: number,
-): void {
-  for (let c = 0; c < centers.length; c += 2) {
-    const poly: number[] = [];
-    for (let i = 0; i < unitVertices.length; i += 2) {
-      poly.push(centers[c] + unitVertices[i] * hexSize, centers[c + 1] + unitVertices[i + 1] * hexSize);
-    }
-    graphics
-      .poly(poly)
-      .fill({ color: 0x38bdf8, alpha: 0.05 })
-      .stroke({ width: 1.5, color: 0x38bdf8, alpha: 0.28 });
+/** Строит статический слой арены 1 раз при старте: сетка `100 px`, 3 кольца, `r_eq` и подписи. */
+function buildArenaStaticLayer(arena: ArenaConfig): Container {
+  const container = new Container();
+  const g = new Graphics();
+  const r = arena.map_radius;
+
+  // Квадратная сетка `100 px` внутри круга `map_radius`.
+  const maxStep = Math.floor(r / GRID_STEP_PX) * GRID_STEP_PX;
+  for (let x = -maxStep; x <= maxStep; x += GRID_STEP_PX) {
+    const h = Math.sqrt(Math.max(0, r * r - x * x));
+    g.moveTo(x, -h).lineTo(x, h);
   }
+  for (let y = -maxStep; y <= maxStep; y += GRID_STEP_PX) {
+    const w = Math.sqrt(Math.max(0, r * r - y * y));
+    g.moveTo(-w, y).lineTo(w, y);
+  }
+  g.stroke({ width: 1, color: 0x1a1d23, alpha: 1 });
+
+  // Кольцо 1 (мягкая заливка + пунктир), Кольцо 2 (пунктир), `r_eq` (пунктир), граница карты.
+  g.circle(0, 0, arena.ring1_radius).fill({ color: 0x81c995, alpha: 0.035 });
+  drawDashedCircle(g, 0, 0, arena.ring1_radius, 16, 12, 2, 0x81c995, 0.24);
+  drawDashedCircle(g, 0, 0, arena.ring2_radius, 16, 12, 2, 0xbaa5e0, 0.28);
+  drawDashedCircle(g, 0, 0, arena.r_eq, 12, 12, 1.5, 0xa8c7fa, 0.14);
+  g.circle(0, 0, r).stroke({ width: 5, color: 0xc95b62, alpha: 0.85 });
+  container.addChild(g);
+
+  // 3 статические подписи колец сверху.
+  const labels: Array<[number, string]> = [
+    [arena.ring1_radius, "Кольцо 1 · Старт (Ядро 1 / Ульи)"],
+    [arena.ring2_radius, "Кольцо 2 · Мидгейм (Ядро 2)"],
+    [arena.map_radius, "Кольцо 3 · Эндгейм (Ядро 3+ / Узлы)"],
+  ];
+  for (const [radius, text] of labels) {
+    const t = new Text({
+      text,
+      style: { fontFamily: "system-ui, sans-serif", fontSize: 13, fill: 0xc2c7cf },
+    });
+    t.alpha = 0.44;
+    t.anchor.set(0.5, 0);
+    t.position.set(0, -(radius - 22));
+    container.addChild(t);
+  }
+  return container;
 }
 
-function drawScaledPoly(
-  graphics: Graphics,
-  unitVertices: Float32Array,
-  radius: number,
-  fillColor: number,
-  strokeColor: number,
-  fillAlpha: number,
-): void {
-  const scaled: number[] = [];
-  for (let i = 0; i < unitVertices.length; i += 1) {
-    scaled.push(unitVertices[i] * radius);
+function scaledPoly(verts: Float32Array, ox: number, oy: number, radius: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < verts.length; i += 2) {
+    out.push(ox + verts[i] * radius, oy + verts[i + 1] * radius);
   }
-  graphics.poly(scaled).fill({ color: fillColor, alpha: fillAlpha }).stroke({ width: 2, color: strokeColor });
+  return out;
 }

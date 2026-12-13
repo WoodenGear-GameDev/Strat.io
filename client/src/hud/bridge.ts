@@ -2,7 +2,6 @@
  * Контракт `HudBridge` (`docs/client_and_controls.md` §2):
  * изолирует DOM-слой HUD от WASM-контроллера `ClientApp`, WebSocket и PixiJS.
  */
-import type { StageHandle } from "../renderer/stage";
 import type { UiState } from "../renderer/types";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
@@ -34,7 +33,6 @@ export interface HudBridge {
 /** Собирает реализацию `HudActions` поверх `ClientApp` и транспорта. */
 export function createWasmHudActions(
   engine: ClientApp,
-  stage: StageHandle,
   flushOutgoing: () => void,
   syncNow: () => void,
 ): HudActions {
@@ -42,7 +40,6 @@ export function createWasmHudActions(
     if (!changed) {
       return;
     }
-    stage.markBaseDirty();
     flushOutgoing();
     syncNow();
   };

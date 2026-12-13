@@ -1,6 +1,7 @@
 //! Браузерный WASM-мост Stratio (`stratio-wasm`): контроллер `ClientApp` без лишней прокси-прослойки.
 //! Делегирует рендер-DTO в `views`, тактику в `tactics`, 60 FPS сглаживание в `smoothing`, сеть в `net`.
 
+mod arena_view;
 mod camera;
 mod hud_view;
 mod input;
@@ -100,8 +101,11 @@ impl ClientApp {
             self.s.smoother.sync(
                 self.s.net.my_player_id(),
                 self.s.base_origin,
+                &self.s.base,
                 &self.s.net.data.other_bases,
                 &self.s.net.data.drones,
+                &self.s.net.data.hitscan_shots,
+                self.s.balance.world.hex_size,
             );
             tactics::rebuild_vision_cache(&mut self.s);
         }
@@ -111,12 +115,10 @@ impl ClientApp {
     // --- Данные рендера и HUD ---
 
     pub fn arena_config(&self) -> JsValue { to_js(&views::arena_config(&self.s)) }
-    pub fn buildings(&self) -> JsValue { to_js(&views::buildings(&self.s)) }
     pub fn minimap(&self) -> JsValue { to_js(&views::minimap(&self.s)) }
     pub fn ui_state(&self) -> JsValue { to_js(&hud_view::build_ui_state(&self.s)) }
     pub fn unit_hex_vertices(&self) -> Vec<f32> { views::unit_hex_vertices() }
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> { views::unit_rhombus_vertices(sector) }
-    pub fn open_hex_centers(&self) -> Vec<f32> { views::open_hex_centers(&self.s) }
     pub fn squad_target_arc(&self) -> Vec<f32> { views::squad_target_arc(&self.s) }
     pub fn vision_circles_flat(&self) -> Vec<f32> { views::vision_circles_flat(&self.s) }
 
@@ -124,7 +126,7 @@ impl ClientApp {
     pub fn step_frame(&mut self, dt_sec: f32) -> JsValue {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         tactics::step_hud_timers(&mut self.s, dt);
-        let bases_moved = self.s.smoother.step(
+        self.s.smoother.step(
             dt,
             self.s.net.my_player_id(),
             self.s.base_origin,
@@ -143,7 +145,7 @@ impl ClientApp {
             self.s.camera.follow_target(x, y, &self.s.vision_cache);
         }
 
-        to_js(&views::frame_view(&mut self.s, bases_moved))
+        to_js(&views::frame_view(&mut self.s))
     }
 
     // --- Тактические кнопки, модули базы и миникарта ---

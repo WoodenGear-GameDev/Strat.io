@@ -87,6 +87,7 @@ struct PendingCmd {
 pub struct NetClient {
     pub session: NetSession,
     pub data: MatchData,
+    pub my_nickname: String,
     pub rtt_ms: Option<u32>,
     pub last_error: Option<String>,
     default_zone_radius: f32,
@@ -102,6 +103,7 @@ impl NetClient {
         Self {
             session: NetSession::Disconnected,
             data,
+            my_nickname: String::new(),
             rtt_ms: None,
             last_error: None,
             default_zone_radius,
@@ -113,6 +115,7 @@ impl NetClient {
 
     pub fn start_online(&mut self, nickname: &str) {
         self.reset_state(NetSession::Joining);
+        self.my_nickname = nickname.to_string();
         self.push_raw(&ClientMsg::Join {
             protocol_version: PROTOCOL_VERSION,
             join_token: nickname.to_string(),
