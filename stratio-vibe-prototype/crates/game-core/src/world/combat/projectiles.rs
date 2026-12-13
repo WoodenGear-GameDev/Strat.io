@@ -49,6 +49,7 @@ impl World {
             let projectiles = &mut self.projectiles;
             let players = &self.players;
             let attractor_damage = &mut self.attractor_damage;
+            let hive_hq_damage = &mut self.hive_hq_damage;
 
             projectiles.retain_mut(|p| {
                 let prev_x = p.x;
@@ -162,6 +163,13 @@ impl World {
                                 } else if b.owner_id != 0 {
                                     damaged_owners.insert(b.owner_id, p.owner_id);
                                     if b.kind == 0 && dealt > 0 {
+                                        if players.get(&b.owner_id).is_some_and(|pl| pl.is_hive) {
+                                            *hive_hq_damage
+                                                .entry(b.id)
+                                                .or_default()
+                                                .entry(p.owner_id)
+                                                .or_insert(0) += u32::from(dealt);
+                                        }
                                         hq_dmg_by_owner.push((
                                             b.owner_id,
                                             u32::from(dealt),
@@ -329,6 +337,13 @@ impl World {
                                     } else if b.owner_id != 0 {
                                         damaged_owners.insert(b.owner_id, p.owner_id);
                                         if b.kind == 0 && dealt > 0 {
+                                            if players.get(&b.owner_id).is_some_and(|pl| pl.is_hive) {
+                                                *hive_hq_damage
+                                                    .entry(b.id)
+                                                    .or_default()
+                                                    .entry(p.owner_id)
+                                                    .or_insert(0) += u32::from(dealt);
+                                            }
                                             let is_turret = (20..=22).contains(&p.src_tag);
                                             hq_dmg_by_owner.push((
                                                 b.owner_id,

@@ -1886,7 +1886,21 @@ impl World {
                 if tid == 0 || view.hq_lvl > 2 {
                     return false;
                 }
-                memory.contains_key(&tid) && (view.own_archers >= 1 || eff_squad_slots >= 4)
+                let Some(kt) = memory.get(&tid) else {
+                    return false;
+                };
+                let hp_ratio = (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32);
+                let cap = usize::from(view.unit_cap).max(1);
+                let retreat_pct = (45.0 - 20.0 * aggr).round().clamp(25.0, 45.0) as usize;
+                if hp_ratio > 0.25 {
+                    if eff_squad_slots * 100 < cap * retreat_pct || eff_squad_cnt < 3 {
+                        return false;
+                    }
+                    if local_enemy_pwr > eff_squad_pwr * outmatched_ratio {
+                        return false;
+                    }
+                }
+                true
             }
             SquadMission::Scout => {
                 if local_enemy_pwr > eff_squad_pwr * outmatched_ratio {
@@ -2237,13 +2251,21 @@ impl World {
         memory: &HashMap<PlayerId, BotKnownTarget>,
         squad_pos: (f32, f32),
     ) -> Option<MissionProposal> {
-        // Only raid Hives on Lv1-2 with >= 2 Archers (265 px outranges Hive Lv2 turret 255 px)
-        // OR if a Hive is already damaged / contested in red fog.
         if view.hq_lvl > 2 || profile.w_hive <= 0.1 {
             return None;
         }
         let mut mem_ids: Vec<PlayerId> = memory.keys().copied().collect();
         mem_ids.sort_unstable();
+
+        let squad_pwr = if !view.live_squads.is_empty() && view.reinforce_squad.is_none() {
+            view.active_squad_power.max(if view.garrison_count >= 4 {
+                view.own_combat_power
+            } else {
+                view.active_squad_power
+            })
+        } else {
+            view.own_combat_power
+        };
 
         let mut best: Option<MissionProposal> = None;
         for tid in mem_ids {
@@ -2253,20 +2275,34 @@ impl World {
             if !kt.is_hive {
                 continue;
             }
+            let d = (kt.x - squad_pos.0)
+                .hypot(kt.y - squad_pos.1)
+                .min((kt.x - view.own_zone.x).hypot(kt.y - view.own_zone.y));
+            if d > 1600.0 {
+                continue;
+            }
             let hp_ratio = (kt.hq_hp as f32) / (kt.hq_max_hp.max(1) as f32);
             let contested = view
                 .red_fog
                 .iter()
-                .any(|&(hx, hy, _)| (hx - kt.x).hypot(hy - kt.y) <= 400.0);
-            let can_outrange = view.own_archers >= 2;
-            if !can_outrange && hp_ratio > 0.65 && !contested {
-                continue; // Never suicide pure Lv1 Raiders into healthy Lv2 Hive turrets
-            }
-            let d = (kt.x - squad_pos.0).hypot(kt.y - squad_pos.1).min((kt.x - view.own_zone.x).hypot(kt.y - view.own_zone.y));
-            if d > 1600.0 {
+                .any(|&(hx, hy, _)| (hx - kt.x).hypot(hy - kt.y) <= 420.0);
+
+            // W8: Fair strength evaluation (same principle as SiegeBase, no unit-type crutches).
+            // Solo assault requires matching Hive defense; group assault (contested/damaged) lowers threshold.
+            let hive_def = kt.turret_power.max(8.0)
+                + kt.defending_unit_power.max(6.0) * 1.05
+                + ((kt.hq_hp as f32) / 900.0).max(0.8);
+            let win_ratio = squad_pwr / hive_def;
+            let req_ratio = if contested || hp_ratio < 0.70 {
+                (profile.ch.min_win_ratio() * 0.65).max(0.45)
+            } else {
+                profile.ch.min_win_ratio()
+            };
+            if win_ratio < req_ratio {
                 continue;
             }
-            // Focus nearest Hive Turret first (Archers outrange 265 vs 255), then Hive HQ!
+
+            // Focus nearest Hive Turret first, then Hive HQ / Generators
             let focus_b = view
                 .visible_enemy_buildings
                 .iter()
@@ -2275,8 +2311,9 @@ impl World {
                     let prio = match b.2 {
                         2 => 0_u8,
                         0 => 1,
-                        3 => 2,
-                        _ => 3,
+                        1 => 2,
+                        3 => 3,
+                        _ => 4,
                     };
                     let dist_i = ((b.3 - squad_pos.0).hypot(b.4 - squad_pos.1) as u32) / 30;
                     (prio, dist_i)
@@ -2286,16 +2323,23 @@ impl World {
                 .map(|(bid, _, _, bx, by, _)| (bx, by, bid))
                 .unwrap_or((kt.x, kt.y, 0));
 
-            let dmg_bonus = if hp_ratio < 0.65 { 1.35 } else { 1.0 };
-            let u = ((0.76 * dmg_bonus) / (1.0 + d / 1400.0)) * profile.w_hive;
+            let dmg_bonus = if hp_ratio < 0.70 {
+                1.35
+            } else if contested {
+                1.20
+            } else {
+                1.0
+            };
+            let u = ((0.82 * dmg_bonus * win_ratio.min(1.8) * 0.65) / (1.0 + d / 1400.0))
+                * profile.w_hive;
             let prop = MissionProposal {
                 mission: SquadMission::RaidHive,
-                utility: u.clamp(0.2, 1.25),
+                utility: u.clamp(0.25, 1.30),
                 target_player_id: tid,
                 target_attractor_id: 0,
                 target_pos: (fx, fy),
                 focus_building_id: fbid,
-                want_reinforce: profile.uses_reinforce && view.hq_lvl == 1,
+                want_reinforce: profile.uses_reinforce,
                 commit_ticks: 120,
                 recall_home: false,
             };

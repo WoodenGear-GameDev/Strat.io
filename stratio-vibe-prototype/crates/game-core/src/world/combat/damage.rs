@@ -150,6 +150,7 @@ impl World {
         )> = Vec::new();
         // (attractor_id, max_hp, ring, last_hit_by, bx, by)
         let mut dead_attractors: Vec<(u32, u32, u8, Option<PlayerId>, f32, f32)> = Vec::new();
+        let mut dead_hive_hqs: Vec<(u32, u32, Option<PlayerId>)> = Vec::new();
         let mut hq_destroyed_owners: Vec<(PlayerId, Option<PlayerId>, u8)> = Vec::new();
         // (destroyed_id, victim_owner, rel_x, rel_y) for focus auto-advance toward victim HQ
         let mut destroyed_non_hq: Vec<(u32, PlayerId, f32, f32)> = Vec::new();
@@ -208,7 +209,9 @@ impl World {
                             .unwrap_or(0);
                         tl.log_kill(b.last_hit_src, DST_BUILDING_OFFSET + b.kind, sr, ring);
                     }
-                    if let Some(k) = b.last_hit_by {
+                    if is_hive_owner && b.kind == 0 {
+                        dead_hive_hqs.push((b.id, b.max_hp, b.last_hit_by));
+                    } else if let Some(k) = b.last_hit_by {
                         let victim_t = if b.kind == 0 && !is_hive_owner {
                             players.get(&b.owner_id).map(|p| p.trophies).unwrap_or(0.0)
                         } else {
@@ -428,6 +431,98 @@ impl World {
             }
         }
 
+        // W6: Distribute Hive HQ Energy, Essence & Score (75% damage share >=15% max_hp + 25% last-hit)
+        let hive_hq_e_cfg = self.config.pve.hive_hq_energy_reward;
+        let hive_hq_t_cfg = self.config.pve.hive_hq_trophy_reward;
+        let hive_hq_s_cfg = self.config.pve.hive_hq_score_reward;
+        for (hq_id, max_hp, killer_opt) in dead_hive_hqs {
+            if self.metrics_enabled {
+                if let Some(k) = killer_opt {
+                    if let Some(kp) = self.players.get(&k) {
+                        if !kp.is_hive {
+                            self.metrics.time_to_hive_kill_sec.push(kp.survival_sec);
+                        }
+                    }
+                }
+            }
+            let dmg_map = self.hive_hq_damage.remove(&hq_id).unwrap_or_default();
+            let threshold = ((f64::from(max_hp.max(1))) * 0.15).ceil() as u32;
+            let eligible: Vec<(PlayerId, u32)> = dmg_map
+                .into_iter()
+                .filter(|&(pid, dmg)| {
+                    dmg >= threshold && !self.players.get(&pid).is_some_and(|p| p.is_hive)
+                })
+                .collect();
+            let elig_sum: u32 = eligible.iter().map(|&(_, d)| d).sum();
+            if elig_sum > 0 {
+                let pool_e = hive_hq_e_cfg * 0.75;
+                let pool_t = hive_hq_t_cfg * 0.75;
+                let pool_s = hive_hq_s_cfg * 0.75;
+                for (pid, dmg) in eligible {
+                    let share = (dmg as f32) / (elig_sum as f32);
+                    let ge = (pool_e * share).round();
+                    let gt = (pool_t * share).round();
+                    let gs = (pool_s * share).round().max(1.0) as u32;
+                    if let Some(p) = self.players.get_mut(&pid) {
+                        p.score += gs;
+                        if self.metrics_enabled && !p.is_hive {
+                            self.metrics.score_by_source[3] += u64::from(gs);
+                        }
+                    }
+                    if gt > 0.0 {
+                        self.grant_trophies(pid, gt);
+                        if let Some(tl) = tlog.as_mut() {
+                            tl.log_income(pid, 4, gt);
+                        }
+                    }
+                    self.tick_events
+                        .energy_grants
+                        .push((pid, ge, overcap_mult));
+                }
+                if let Some(k) = killer_opt {
+                    let ge = (hive_hq_e_cfg * 0.25).round();
+                    let gt = (hive_hq_t_cfg * 0.25).round();
+                    let gs = (hive_hq_s_cfg * 0.25).round().max(1.0) as u32;
+                    let mut is_hive_k = false;
+                    if let Some(p) = self.players.get_mut(&k) {
+                        is_hive_k = p.is_hive;
+                        p.score += gs;
+                        p.buildings_destroyed += 1;
+                        if self.metrics_enabled && !p.is_hive {
+                            self.metrics.score_by_source[3] += u64::from(gs);
+                        }
+                    }
+                    if gt > 0.0 && !is_hive_k {
+                        self.grant_trophies(k, gt);
+                        if let Some(tl) = tlog.as_mut() {
+                            tl.log_income(k, 4, gt);
+                        }
+                    }
+                    self.tick_events.energy_grants.push((k, ge, overcap_mult));
+                }
+            } else if let Some(k) = killer_opt {
+                let ge = hive_hq_e_cfg.round();
+                let gt = hive_hq_t_cfg.round();
+                let gs = hive_hq_s_cfg.round().max(1.0) as u32;
+                let mut is_hive_k = false;
+                if let Some(p) = self.players.get_mut(&k) {
+                    is_hive_k = p.is_hive;
+                    p.score += gs;
+                    p.buildings_destroyed += 1;
+                    if self.metrics_enabled && !p.is_hive {
+                        self.metrics.score_by_source[3] += u64::from(gs);
+                    }
+                }
+                if gt > 0.0 && !is_hive_k {
+                    self.grant_trophies(k, gt);
+                    if let Some(tl) = tlog.as_mut() {
+                        tl.log_income(k, 4, gt);
+                    }
+                }
+                self.tick_events.energy_grants.push((k, ge, overcap_mult));
+            }
+        }
+
         let cascade_mult_cfg = self.config.world.cascade_kill_reward_mult;
         let b_energy_refund = self.config.world.building_kill_energy_refund_ratio;
         let hq_energy_min = self.config.world.hq_kill_energy_min;
@@ -480,8 +575,10 @@ impl World {
                 if is_hq {
                     (hive_hq_e, hive_hq_t, hive_hq_s)
                 } else {
-                    // Non-HQ hive modules grant energy & score, strictly 0 Essence
-                    (invested_cost * b_energy_refund, 0.0, hive_mod_s)
+                    // W7: Hive generators store small essence (5) as Ring 1 energy-monopoly vaults;
+                    // other Hive defense modules grant energy & score only (0 essence).
+                    let gen_t = if bkind == 1 { 5.0 } else { 0.0 };
+                    (invested_cost * b_energy_refund, gen_t, hive_mod_s)
                 }
             } else if is_hq {
                 let hq_idx = usize::from(victim_hq.clamp(1, 3) - 1);

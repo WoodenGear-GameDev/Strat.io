@@ -432,6 +432,73 @@ impl World {
                             hold_course: false,
                         };
                     }
+
+                    // W9: Self-defense against close turret-drop bases: if this Hive took damage from
+                    // `last_attacker_id` within 12s and their buildings are within defense radius inside R1,
+                    // send garrison to chew through their turrets / HQ instead of sitting AFK.
+                    let active_attacker = ctx.players.get(&u.owner_id).and_then(|hp| {
+                        if hp.last_attacker_id != 0
+                            && (hp.survival_sec - hp.last_damaged_sec) < 12.0
+                        {
+                            Some(hp.last_attacker_id)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(att_id) = active_attacker {
+                        let def_b_r = br + 420.0;
+                        let def_b_r2 = def_b_r * def_b_r;
+                        let mut best_prio: u8 = u8::MAX;
+                        let mut best_edge = f32::MAX;
+                        let mut def_b: Option<(
+                            EntityId,
+                            usize,
+                            crate::types::PlayerId,
+                            f32,
+                            f32,
+                            f32,
+                            u8,
+                        )> = None;
+                        ctx.b_grid.for_each_in_radius(bcx, bcy, def_b_r, |bi, bx, by, d2| {
+                            if d2 > def_b_r2 || (bx * bx + by * by) >= ctx.ring1_r2 {
+                                return;
+                            }
+                            let Some((bid, b_owner, _, _, b_rad, bhp, bkind)) =
+                                ctx.building_snapshot[bi]
+                            else {
+                                return;
+                            };
+                            if b_owner != att_id || bhp == 0 {
+                                return;
+                            }
+                            let prio: u8 = match bkind {
+                                2 => 0, // Turrets first
+                                0 => 1, // HQ second
+                                _ => 2,
+                            };
+                            let u_edge = ((bx - u.x).hypot(by - u.y) - b_rad).max(0.0);
+                            if prio < best_prio || (prio == best_prio && u_edge < best_edge) {
+                                best_prio = prio;
+                                best_edge = u_edge;
+                                def_b = Some((bid, bi, b_owner, bx, by, b_rad, bkind));
+                            }
+                        });
+                        if let Some(cand) = def_b {
+                            let (resolved, bypass) =
+                                resolve_building_los_or_bypass(u, ctx, los_pad, my_r, true, cand);
+                            if (resolved.3 * resolved.3 + resolved.4 * resolved.4) < ctx.ring1_r2 {
+                                u.target_id = resolved.0;
+                                u.target_idx = resolved.1;
+                                u.target_is_building = true;
+                                return UnitTarget {
+                                    unit: None,
+                                    building: Some(resolved),
+                                    bypass,
+                                    hold_course: false,
+                                };
+                            }
+                        }
+                    }
                 }
                 u.target_id = 0;
                 return UnitTarget {
@@ -440,6 +507,38 @@ impl World {
                     bypass: None,
                     hold_course,
                 };
+            }
+            // W4: Hive ranged drones (Archers) shoot back on the move at enemy drones inside Ring 1
+            if is_ranged {
+                let mut best_u_edge = attack_range;
+                let mut ranged_u: Option<(EntityId, usize, f32, f32)> = None;
+                ctx.grid
+                    .for_each_in_radius(u.x, u.y, attack_range, |other_i, ox, oy, d2| {
+                        if other_i == i || ox * ox + oy * oy >= ctx.ring1_r2 {
+                            return;
+                        }
+                        let (other_id, other_owner, _, _, other_hp, _, other_r) =
+                            ctx.unit_snapshot[other_i];
+                        if other_owner == 0 || other_owner == u.owner_id || other_hp == 0 {
+                            return;
+                        }
+                        let edge_d = (d2.sqrt() - other_r).max(0.0);
+                        if edge_d <= best_u_edge {
+                            best_u_edge = edge_d;
+                            ranged_u = Some((other_id, other_i, ox, oy));
+                        }
+                    });
+                if let Some((uid, idx, _, _)) = ranged_u {
+                    u.target_id = uid;
+                    u.target_idx = idx;
+                    u.target_is_building = false;
+                    return UnitTarget {
+                        unit: ranged_u,
+                        building: None,
+                        bypass: None,
+                        hold_course: true,
+                    };
+                }
             }
             let mut chosen_gen: Option<(EntityId, usize, crate::types::PlayerId, f32, f32, f32, u8)> =
                 None;

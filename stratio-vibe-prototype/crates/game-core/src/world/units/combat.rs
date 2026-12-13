@@ -302,7 +302,9 @@ impl World {
         {
             let units = &mut self.units;
             let buildings = &mut self.buildings;
+            let players_ref = &self.players;
             let attractor_damage = &mut self.attractor_damage;
+            let hive_hq_damage = &mut self.hive_hq_damage;
 
             for (ti, dmg, attacker, src_kind) in unit_damage_events {
                 if let Some(target) = units.get_mut(ti) {
@@ -345,6 +347,13 @@ impl World {
                     } else if target.owner_id != 0 {
                         damaged_owners.insert(target.owner_id, attacker);
                         if target.kind == 0 && dealt > 0 {
+                            if players_ref.get(&target.owner_id).is_some_and(|pl| pl.is_hive) {
+                                *hive_hq_damage
+                                    .entry(target.id)
+                                    .or_default()
+                                    .entry(attacker)
+                                    .or_insert(0) += u32::from(dealt);
+                            }
                             hq_dmg_by_owner.push((target.owner_id, u32::from(dealt), false));
                         }
                     }
