@@ -6,13 +6,28 @@
 import { type Application, Container, Graphics } from "pixi.js";
 import type { ArenaConfig, ClientApp } from "../wasm-pkg/stratio_wasm";
 
+/** Цвета заливки и обводки для 6 видов модулей базы (индексы совпадают с `BuildingView.kind`). */
+const BUILDING_COLORS: ReadonlyArray<{ fill: number; stroke: number }> = [
+  { fill: 0x1a2639, stroke: 0x4cc9f0 }, // 0: Ядро
+  { fill: 0x164e63, stroke: 0x38bdf8 }, // 1: Генератор (ромб)
+  { fill: 0x451a03, stroke: 0xf59e0b }, // 2: Турель
+  { fill: 0x14532d, stroke: 0x22c55e }, // 3: Казарма
+  { fill: 0x3b0764, stroke: 0xc084fc }, // 4: Узел
+  { fill: 0x450a0a, stroke: 0xf87171 }, // 5: Движок
+];
+
+/** Цвета подсветки превью стройки: зелёный (можно строить) и красный (запрещено). */
+const PREVIEW_VALID_COLOR = 0x22c55e;
+const PREVIEW_INVALID_COLOR = 0xef4444;
+
 /**
- * Строит мировой контейнер `world`, рисует кольца, Ядро и контур подсветки гекса,
- * затем связывает события браузера с камерой `ClientApp` в Rust.
+ * Строит мировой контейнер `world`, рисует кольца, открытую сетку, модули базы и подсветку слота,
+ * затем связывает события браузера с `ClientApp` в Rust.
  */
 export function mountStage(app: Application, engine: ClientApp): void {
   const world = new Container();
   const unitVertices = engine.unit_hex_vertices();
+  const unitRhombuses = [0, 1, 2].map((sector) => engine.unit_rhombus_vertices(sector));
 
   // Читаем статические параметры арены 1 раз при старте и сразу освобождаем временный WASM-объект.
   const arena = engine.arena_config();
@@ -21,47 +36,65 @@ export function mountStage(app: Application, engine: ClientApp): void {
     drawRings(rings, arena);
     world.addChild(rings);
 
-    // Открытая строительная сетка базы (7 гексов вокруг Ядра Lv1) под Ядром и подсветкой.
+    // Открытая строительная сетка базы (7 гексов вокруг Ядра Lv1) под модулями и подсветкой.
     const openGrid = new Graphics();
     drawOpenHexes(openGrid, unitVertices, engine.open_hex_centers(), arena.hex_size);
     world.addChild(openGrid);
 
-    const hqHex = new Graphics();
-    drawScaledPoly(hqHex, unitVertices, arena.hex_size, 0x1a2639, 0x4cc9f0, 1);
-    world.addChild(hqHex);
+    // Слой всех построенных модулей базы (перерисовывается только после успешной постройки).
+    const buildingsLayer = new Graphics();
+    redrawBuildings(buildingsLayer, unitVertices, unitRhombuses, arena.hex_size, engine);
+    world.addChild(buildingsLayer);
 
-    const hoverHex = new Graphics();
-    drawScaledPoly(hoverHex, unitVertices, arena.hex_size, 0x4cc9f0, 0x90e0ef, 0.14);
-    hoverHex.visible = false;
+    // Контейнер подсветки: внутри белый целый гекс и 3 белых ромба, цвет задаётся через `tint`.
+    const hoverContainer = new Container();
+    hoverContainer.visible = false;
 
-    // Вкладываем 3 фиксированных ромба внутрь `hoverHex`: они двигаются вместе с ним,
-    // а в `updateHover` мы просто включаем видимость того сектора (0, 1 или 2), который выбрал Rust.
+    const hoverFull = new Graphics();
+    drawScaledPoly(hoverFull, unitVertices, arena.hex_size, 0xffffff, 0xffffff, 0.25);
+    hoverContainer.addChild(hoverFull);
+
     const hoverRhombuses: Graphics[] = [];
-    for (let sector = 0; sector < 3; sector += 1) {
+    for (const rhombusVerts of unitRhombuses) {
       const rhombus = new Graphics();
-      const rhombusVerts = engine.unit_rhombus_vertices(sector);
-      drawScaledPoly(rhombus, rhombusVerts, arena.hex_size, 0x38bdf8, 0xe0f2fe, 0.35);
+      drawScaledPoly(rhombus, rhombusVerts, arena.hex_size, 0xffffff, 0xffffff, 0.35);
       rhombus.visible = false;
-      hoverHex.addChild(rhombus);
+      hoverContainer.addChild(rhombus);
       hoverRhombuses.push(rhombus);
     }
-    world.addChild(hoverHex);
+    world.addChild(hoverContainer);
 
     app.stage.addChild(world);
     applyCamera(world, engine);
 
-    bindStageEvents(app, world, hoverHex, hoverRhombuses, engine);
+    bindStageEvents(
+      app,
+      world,
+      buildingsLayer,
+      hoverContainer,
+      hoverFull,
+      hoverRhombuses,
+      unitVertices,
+      unitRhombuses,
+      arena.hex_size,
+      engine,
+    );
   } finally {
     arena.free();
   }
 }
 
-/** Подключает ресайз, зум колесом, единый `PointerEvent` (пан + 2-пальцевый пинч), hover и `Space`. */
+/** Подключает ресайз, зум колесом, единый `PointerEvent` (пан, пинч, клик-стройка), hover и клавиши. */
 function bindStageEvents(
   app: Application,
   world: Container,
-  hoverHex: Graphics,
+  buildingsLayer: Graphics,
+  hoverContainer: Container,
+  hoverFull: Graphics,
   hoverRhombuses: Graphics[],
+  unitVertices: Float32Array,
+  unitRhombuses: Float32Array[],
+  hexSize: number,
   engine: ClientApp,
 ): void {
   // Переводит координаты события браузера в CSS-пиксели относительно левого верхнего угла канваса.
@@ -111,7 +144,9 @@ function bindStageEvents(
   });
 
   app.canvas.addEventListener("pointerup", (event) => {
-    engine.pointer_up(event.pointerId);
+    if (engine.pointer_up(event.pointerId)) {
+      redrawBuildings(buildingsLayer, unitVertices, unitRhombuses, hexSize, engine);
+    }
   });
 
   app.canvas.addEventListener("pointercancel", (event) => {
@@ -120,7 +155,7 @@ function bindStageEvents(
 
   app.canvas.addEventListener("pointerleave", () => {
     engine.pointer_leave();
-    hoverHex.visible = false;
+    hoverContainer.visible = false;
   });
 
   // Клавиатура: `WASD`/Стрелки и мгновенные хоткеи (`Space`, `Q`, `~`) обрабатываются строго в Rust.
@@ -146,7 +181,7 @@ function bindStageEvents(
     if (engine.tick_frame(dtSec)) {
       applyCamera(world, engine);
     }
-    updateHover(hoverHex, hoverRhombuses, engine);
+    updateHover(hoverContainer, hoverFull, hoverRhombuses, engine);
   });
 }
 
@@ -162,25 +197,62 @@ function applyCamera(world: Container, engine: ClientApp): void {
 }
 
 /**
- * Спрашивает у Rust ближайший гекс и ромб под последней позицией курсора и двигает `hoverHex`.
- * Если курсор за пределами канваса, `engine.hover_hex()` возвращает `undefined` (из `Option::None`).
+ * Перерисовывает все живые модули базы из `engine.buildings()`.
+ * Каждый объект `BuildingView` освобождается через `free()` в `finally`, чтобы не копить мусор в WASM.
+ */
+function redrawBuildings(
+  graphics: Graphics,
+  unitHex: Float32Array,
+  unitRhombuses: Float32Array[],
+  hexSize: number,
+  engine: ClientApp,
+): void {
+  graphics.clear();
+
+  for (const b of engine.buildings()) {
+    try {
+      const style = BUILDING_COLORS[b.kind] ?? BUILDING_COLORS[0];
+      const verts = b.rhombus >= 0 ? unitRhombuses[b.rhombus] : unitHex;
+      const poly: number[] = [];
+      for (let i = 0; i < verts.length; i += 2) {
+        poly.push(b.center_x + verts[i] * hexSize, b.center_y + verts[i + 1] * hexSize);
+      }
+      graphics
+        .poly(poly)
+        .fill({ color: style.fill, alpha: 0.92 })
+        .stroke({ width: 2, color: style.stroke });
+    } finally {
+      b.free();
+    }
+  }
+}
+
+/**
+ * Спрашивает у Rust ближайший слот под курсором, двигает `hoverContainer`,
+ * переключает форму (целый гекс или один из 3 ромбов) и красит в зелёный/красный по `can_place`.
  */
 function updateHover(
-  hoverHex: Graphics,
+  hoverContainer: Container,
+  hoverFull: Graphics,
   hoverRhombuses: Graphics[],
   engine: ClientApp,
 ): void {
   const snap = engine.hover_hex();
   if (snap === undefined) {
-    hoverHex.visible = false;
+    hoverContainer.visible = false;
     return;
   }
 
   try {
-    hoverHex.position.set(snap.center_x, snap.center_y);
-    hoverHex.visible = true;
+    const tint = snap.can_place ? PREVIEW_VALID_COLOR : PREVIEW_INVALID_COLOR;
+    hoverContainer.position.set(snap.center_x, snap.center_y);
+    hoverContainer.visible = true;
+
+    hoverFull.visible = snap.rhombus < 0;
+    hoverFull.tint = tint;
     for (let i = 0; i < hoverRhombuses.length; i += 1) {
       hoverRhombuses[i].visible = i === snap.rhombus;
+      hoverRhombuses[i].tint = tint;
     }
   } finally {
     snap.free();

@@ -8,8 +8,8 @@
 
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
-- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (1 раз грузит `BalanceConfig::embedded()`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455` + круг Вельцля + 7 открытых гексов, Ядро, `hoverHex`).
-- Ввод и кадр: `wheel` / `pointer*` / `key*` / `blur` → `ClientApp` (`PointerTracker`, `HotkeyState`); `app.ticker` (60–144 FPS) → `tick_frame(dt <= 0.1)` (`WASD`/Стрелки) + `hover_hex()` (`pixel_to_axial`, `nearest_rhombus`) → `applyCamera` + `hoverHex` (с 3 дочерними ромбами).
+- Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (`BalanceConfig::embedded()`, `BaseGrid`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455` + Вельцль + 7 открытых гексов, `buildingsLayer`, `hoverContainer`).
+- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, клик-стройка `pointer_up`) / `key*` (`1–5`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` + `hover_hex()` (`can_place`, `rhombus: i8`) → `applyCamera` + цветное превью.
 
 ## Живые файлы в репозитории
 
@@ -30,17 +30,17 @@
 | `crates/stratio-core/src/grid/rhombus.rs` | 3 фиксированных ромба `Rhombus(0..=2)`, `unit_hex_vertex`, `unit_rhombus_vertices`, `nearest_rhombus`. |
 | `crates/stratio-core/src/grid/welzl.rs` | Минимальная окружность Вельцля по центрам `open_hexes` + `hex_size`. |
 | `crates/stratio-wasm/Cargo.toml` | WASM-крейт (`edition = "2024"`, `cdylib`, `stratio-core`, `wasm-bindgen`). |
-| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig`, `Camera`, `PointerTracker`, `HotkeyState`, `tick_frame`), экспорт в TS. |
+| `crates/stratio-wasm/src/lib.rs` | Главный `ClientApp` (`BalanceConfig`, `BaseGrid`, `Camera`, ввод, `buildings()`, `hover_hex()`), экспорт в TS. |
 | `crates/stratio-wasm/src/camera.rs` | Камера `База`: зум к курсору (`0.55..1.85`), пан, `clamp_to_vision`, `screen_to_world`. |
 | `crates/stratio-wasm/src/input/mod.rs` | Подключает и реэкспортирует модуль ввода (`PointerTracker`, `HotkeyState`). |
-| `crates/stratio-wasm/src/input/pointer.rs` | Единый `PointerEvent` (пороги `6/12` px, 1-пальцевый пан, 2-пальцевый `pinch-zoom + пан`). |
+| `crates/stratio-wasm/src/input/pointer.rs` | Единый `PointerEvent` (пороги `6/12` px, 1-пальцевый пан, 2-пальцевый пинч, клик в `on_up`). |
 | `crates/stratio-wasm/src/input/hotkeys.rs` | Клавиатура ПК (`WASD`/Стрелки с нормализацией диагонали, `Space`/`Q`/`~`, сброс по `blur`). |
 | `client/package.json` | Зависимости клиента (`pixi.js` v8, `vite`, `typescript`) и скрипты `dev`/`build`/`preview`. |
 | `client/tsconfig.json` | Строгие настройки TypeScript для `client/src/`. |
 | `client/index.html` | Полноэкранная страница клиента (`touch-action: none` на `canvas`), грузит `/src/main.ts`. |
 | `client/src/main.ts` | Загружает WASM, создаёт `new ClientApp(w, h)` и передаёт в `mountStage`. |
-| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, круг обзора, Ядро, `hoverHex`) и привязка событий к `ClientApp`. |
+| `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, открытая сетка, `buildingsLayer`, цветное превью) и события к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.3.3a завершён:** добавлены `BuildingKind`, `SlotId::Full/Rhombus`, `BaseGrid` и правило общего ребра `placement::can_place` по статической таблице `HEX_EDGES`; зафиксировано правило вызовов `модуль::функция` в `AGENTS.md`.
-- Следующий микрошаг — **A.3.3b** (подключение `BaseGrid` в `ClientApp`, клик-стройка в песочнице и отрисовка модулей базы).
+- **Микрошаг A.3.3b завершён:** `BaseGrid` подключён в `ClientApp`, работают клавиши `1–5`, клик-стройка в `pointer_up`, `Vec<BuildingView>` и цветное превью `can_place` в `stage.ts`.
+- Следующий микрошаг — **A.3.4** (`balance/buildings.toml`, `balance/economy.toml`, экономика Энергии/Эссенции, апгрейды, режимы Турели/Казармы, ремонт и продажа).
