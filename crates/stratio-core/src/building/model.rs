@@ -4,14 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::config::BalanceConfig;
 use crate::grid::{self, AxialCoord, Rhombus};
-
-use super::placement;
 
 /// Вид модуля базы (6 типов из docs/architecture.md §6).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BuildingKind {
-    /// Центральное Ядро в `(0, 0)` — ставится автоматически, вручную строить нельзя.
+    /// Центральное Ядро в `(0, 0)` — ставится автоматически, вручную строить и продавать нельзя.
     Hq,
     /// Генератор Энергии — единственный модуль, который занимает один из 3 ромбов гекса.
     Generator,
@@ -19,7 +18,7 @@ pub enum BuildingKind {
     Turret,
     /// Казарма («Дроны») — занимает целый гекс.
     Barracks,
-    /// Узел расширения зоны базы — занимает целый гекс.
+    /// Узел расширения зоны базы — открывается с Ядра Lv3, занимает целый гекс.
     Node,
     /// Движок — занимает целый гекс.
     Engine,
@@ -37,12 +36,40 @@ pub enum SlotId {
     Rhombus(AxialCoord, Rhombus),
 }
 
-/// Сетка одной базы: открытые для стройки гексы и живые модули по их слотам.
+/// Состояние активного плавного ремонта одного модуля.
+#[derive(Clone, Copy)]
+pub struct RepairProgress {
+    /// Сколько HP ещё осталось восстановить в рамках текущего ремонта.
+    pub remaining_hp: f32,
+    /// Скорость восстановления HP в секунду (`heal / duration`).
+    pub hp_per_sec: f32,
+}
+
+/// Один живой модуль базы со здоровьем, уровнем и суммой вложенных ресурсов (для возврата при продаже).
+#[derive(Clone, Copy)]
+pub struct Building {
+    pub kind: BuildingKind,
+    /// Текущий уровень модуля (`1`, `2` или `3`).
+    pub level: u8,
+    pub hp: f32,
+    pub max_hp: f32,
+    /// Сколько Энергии суммарно вложено в постройку и апгрейды этого модуля.
+    pub energy_invested: f32,
+    /// Сколько Эссенции суммарно вложено в постройку и апгрейды этого модуля.
+    pub essence_invested: f32,
+    /// Активный плавный ремонт (`Some(...)`) либо отсутствие ремонта (`None`).
+    pub repair: Option<RepairProgress>,
+}
+
+/// Сетка одной базы: открытые для стройки гексы, живые модули и временные руины.
 pub struct BaseGrid {
-    /// Все гексы, в которых разрешено строительство (диск Ядра + позже диски Узлов).
+    /// Все гексы, в которых разрешено строительство (диск Ядра + диски живых Узлов).
     open_hexes: HashSet<AxialCoord>,
-    /// Живые модули базы, разложенные по слотам (`Map<SlotId, BuildingKind>` в Dart).
-    buildings: HashMap<SlotId, BuildingKind>,
+    /// Живые модули базы, разложенные по слотам (`Map<SlotId, Building>` в Dart).
+    buildings: HashMap<SlotId, Building>,
+    /// Руины модулей, уничтоженных врагом: слот → оставшееся время жизни в секундах (`3.0` с).
+    /// Хранятся отдельно от `buildings`, чтобы руина не могла считаться живым модулем ни в экономике, ни в BFS.
+    ruins: HashMap<SlotId, f32>,
 }
 
 impl BuildingKind {
@@ -64,19 +91,31 @@ impl SlotId {
 
 impl BaseGrid {
     /// Создаёт стартовую базу с Ядром Lv1 в `(0, 0)` и открытым диском из 7 гексов.
-    pub fn new() -> Self {
+    pub fn new(balance: &BalanceConfig) -> Self {
         let center = AxialCoord { q: 0, r: 0 };
-
-        let mut open_hexes = HashSet::new();
-        grid::insert_hex_disk(center, grid::core_hex_radius(1), &mut open_hexes);
+        let hq_lv1 = balance.buildings.level(BuildingKind::Hq, 1);
 
         let mut buildings = HashMap::new();
-        buildings.insert(SlotId::Full(center), BuildingKind::Hq);
+        buildings.insert(
+            SlotId::Full(center),
+            Building {
+                kind: BuildingKind::Hq,
+                level: 1,
+                hp: hq_lv1.hp,
+                max_hp: hq_lv1.hp,
+                energy_invested: 0.0,
+                essence_invested: 0.0,
+                repair: None,
+            },
+        );
 
-        Self {
-            open_hexes,
+        let mut grid = Self {
+            open_hexes: HashSet::new(),
             buildings,
-        }
+            ruins: HashMap::new(),
+        };
+        grid.rebuild_open_hexes(balance);
+        grid
     }
 
     /// Возвращает ссылку на множество всех открытых для стройки гексов базы.
@@ -84,9 +123,24 @@ impl BaseGrid {
         &self.open_hexes
     }
 
-    /// Возвращает ссылку на таблицу всех живых модулей базы (`SlotId -> BuildingKind`).
-    pub fn buildings(&self) -> &HashMap<SlotId, BuildingKind> {
+    /// Возвращает ссылку на таблицу всех живых модулей базы (`SlotId -> Building`).
+    pub fn buildings(&self) -> &HashMap<SlotId, Building> {
         &self.buildings
+    }
+
+    /// Возвращает изменяемую ссылку на таблицу модулей (для операций в `building/`).
+    pub(super) fn buildings_mut(&mut self) -> &mut HashMap<SlotId, Building> {
+        &mut self.buildings
+    }
+
+    /// Возвращает ссылку на таблицу активных руин (`SlotId -> remaining_sec`).
+    pub fn ruins(&self) -> &HashMap<SlotId, f32> {
+        &self.ruins
+    }
+
+    /// Возвращает изменяемую ссылку на таблицу руин (для каскада и тика таймеров).
+    pub(super) fn ruins_mut(&mut self) -> &mut HashMap<SlotId, f32> {
+        &mut self.ruins
     }
 
     /// Проверяет, стоит ли живой модуль ровно в указанном слоте.
@@ -94,13 +148,37 @@ impl BaseGrid {
         self.buildings.contains_key(&slot)
     }
 
-    /// Пытается поставить модуль `kind` в слот `slot` по правилам `can_place`.
-    /// Возвращает `true`, если модуль поставлен, или `false`, если размещение запрещено.
-    pub fn place(&mut self, slot: SlotId, kind: BuildingKind) -> bool {
-        if !placement::can_place(self, slot, kind) {
-            return false;
+    /// Проверяет, лежит ли руина ровно в указанном слоте.
+    pub fn has_ruin(&self, slot: SlotId) -> bool {
+        self.ruins.contains_key(&slot)
+    }
+
+    /// Возвращает текущий уровень Ядра в `(0, 0)` (`1..=3`).
+    pub fn hq_level(&self) -> u8 {
+        let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
+        self.buildings.get(&hq_slot).map_or(1, |hq| hq.level)
+    }
+
+    /// Считает количество живых модулей вида `kind` на базе (нужно для формулы цены `1.45^N`).
+    pub fn count_kind(&self, kind: BuildingKind) -> usize {
+        self.buildings
+            .values()
+            .filter(|building| building.kind == kind)
+            .count()
+    }
+
+    /// Пересчитывает множество открытых гексов: диск Ядра (`core_hex_radius`) + диски всех живых Узлов.
+    pub fn rebuild_open_hexes(&mut self, balance: &BalanceConfig) {
+        self.open_hexes.clear();
+        let center = AxialCoord { q: 0, r: 0 };
+        let hq_radius = grid::core_hex_radius(self.hq_level());
+        grid::insert_hex_disk(center, hq_radius, &mut self.open_hexes);
+
+        let node_radius = balance.buildings.node_hex_radius;
+        for (&slot, building) in &self.buildings {
+            if building.kind == BuildingKind::Node {
+                grid::insert_hex_disk(slot.coord(), node_radius, &mut self.open_hexes);
+            }
         }
-        self.buildings.insert(slot, kind);
-        true
     }
 }

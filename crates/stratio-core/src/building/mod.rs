@@ -1,8 +1,12 @@
-//! Модули базы и правила их размещения на аксиальной сетке.
-//! Опирается на docs/architecture.md §6 (6 видов зданий, 3 ромба, правило общего ребра).
+//! Модули базы, правило общего ребра и операции (стройка, апгрейд, ремонт, продажа).
+//! Опирается на docs/architecture.md §6.
 
+mod cascade;
 mod model;
 mod placement;
+mod upgrade;
 
-pub use model::{BaseGrid, BuildingKind, SlotId};
+pub use cascade::{destroy_building, step_ruins};
+pub use model::{BaseGrid, Building, BuildingKind, RepairProgress, SlotId};
 pub use placement::can_place;
+pub use upgrade::{build, can_upgrade, sell, start_repair, step_repairs, upgrade};

@@ -51,6 +51,11 @@ impl PointerTracker {
         }
     }
 
+    /// Возвращает количество удерживаемых сейчас указателей (`0`, `1` или `2`).
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
     /// Регистрирует нажатие мыши, пера или касание пальцем.
     ///
     /// - `pointer_id` — уникальный ID указателя из браузера (`PointerEvent.pointerId`).
