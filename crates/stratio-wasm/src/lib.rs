@@ -17,7 +17,6 @@ use stratio_protocol::ClientMsg;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use camera::CameraMode;
 use input::MoveOutcome;
 use net::NetClient;
 use smoothing::SyncInput;
@@ -80,8 +79,18 @@ impl ClientApp {
             tactics::show_toast(&mut self.s, err);
         }
         if let Some((auto_reinforce, squad_target)) = out.squad_update {
+            let prev_target = self.s.squad_target;
             self.s.auto_reinforce = auto_reinforce;
             self.s.squad_target = squad_target;
+            // Единственный источник правды для `squad_target` — серверный `Snapshot`.
+            match (prev_target, squad_target) {
+                (None, Some(_)) => self.s.camera.focus_drones(),
+                (Some((px, py)), Some((nx, ny))) if (nx - px).hypot(ny - py) > 20.0 => {
+                    self.s.camera.focus_drones();
+                }
+                (_, None) if self.s.camera.is_drones() => self.s.camera.reset_to_base(),
+                _ => {}
+            }
         }
         if out.changed {
             self.s.camera.set_base_origin(self.s.base_origin, out.recenter_camera);
@@ -93,9 +102,6 @@ impl ClientApp {
                 && (tx - self.s.base_origin.0).hypot(ty - self.s.base_origin.1) < 18.0
             {
                 self.s.base_route_target = None;
-            }
-            if self.s.squad_target.is_none() && self.s.camera.is_drones() {
-                self.s.camera.reset_to_base();
             }
             if let InteractionMode::Neutral { selected: Some(slot) } = self.s.mode
                 && !self.s.base.has_building(slot)
@@ -114,7 +120,6 @@ impl ClientApp {
                 shots: &self.s.net.data.hitscan_shots,
                 hex_size: self.s.balance.world.hex_size,
             });
-            tactics::rebuild_vision_cache(&mut self.s);
         }
         out.changed
     }
@@ -141,16 +146,18 @@ impl ClientApp {
             &self.s.net.data.other_bases,
             &self.s.net.data.drones,
         );
+        tactics::rebuild_vision_cache(&mut self.s);
 
         if let Some((dx, dy)) = self.s.hotkeys.move_direction() {
             let step = self.s.balance.world.camera_wasd_speed * dt;
             self.s.camera.pan_by_screen(-dx * step, -dy * step, &self.s.vision_cache);
-        } else if !self.s.camera.step_transfer(dt)
-            && self.s.camera.mode() == CameraMode::Drones
-            && !self.s.gesture.has_active()
-            && let Some((x, y)) = self.s.squad_target
-        {
-            self.s.camera.follow_target(x, y, &self.s.vision_cache);
+        } else {
+            self.s.camera.step_follow(
+                dt,
+                self.s.squad_target,
+                !self.s.gesture.has_active(),
+                &self.s.vision_cache,
+            );
         }
 
         to_js(&views::frame_view(&mut self.s))
@@ -169,9 +176,9 @@ impl ClientApp {
     }
 
     pub fn btn_drones(&mut self) {
-        if let Some((x, y)) = self.s.squad_target {
+        if self.s.squad_target.is_some() {
             self.s.mode = InteractionMode::neutral();
-            self.s.camera.focus_drones(x, y, &self.s.vision_cache);
+            self.s.camera.focus_drones();
         }
     }
 
@@ -182,7 +189,6 @@ impl ClientApp {
 
     pub fn btn_recall_home(&mut self) {
         self.s.mode = InteractionMode::neutral();
-        self.s.squad_target = None;
         self.s.net.send(&ClientMsg::SquadRecallHome);
         self.s.camera.reset_to_base();
     }

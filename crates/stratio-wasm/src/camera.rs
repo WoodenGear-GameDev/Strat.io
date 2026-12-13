@@ -9,12 +9,12 @@ const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 1.85;
 /// Зона нечувствительности камеры в контексте `Дроны` (docs/client_and_controls.md §4).
 const SQUAD_DEADZONE_PX: f32 = 22.0;
-/// Скорость пружинного перелёта камеры `TransferToBase` после Гиперпрыжка базы.
-const FOLLOW_TRANSFER_SPEED: f32 = 8.0;
+/// Скорость плавной пружины камеры (для `TransferToBase` и слежения `Drones`).
+const FOLLOW_SPEED: f32 = 8.0;
 
 /// Три взаимоисключающих режима камеры: перелёт к базе невозможен в режиме `Дроны`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CameraMode {
+enum CameraMode {
     /// Свободная камера в контексте своей базы.
     Base,
     /// Плавный пружинный перелёт камеры к новой позиции базы после Гиперпрыжка.
@@ -54,10 +54,6 @@ impl Camera {
         }
     }
 
-    pub fn mode(&self) -> CameraMode {
-        self.mode
-    }
-
     pub fn is_drones(&self) -> bool {
         self.mode == CameraMode::Drones
     }
@@ -69,47 +65,53 @@ impl Camera {
         }
     }
 
-    /// Шагает пружинный перелёт `TransferToBase`; сам переходит в `Base` при дистанции `<= 2` px.
-    pub fn step_transfer(&mut self, dt_sec: f32) -> bool {
-        if self.mode != CameraMode::TransferToBase {
-            return false;
-        }
-        let dx = self.base_origin.0 - self.x;
-        let dy = self.base_origin.1 - self.y;
-        if dx.hypot(dy) <= 2.0 {
-            self.x = self.base_origin.0;
-            self.y = self.base_origin.1;
-            self.mode = CameraMode::Base;
-            return true;
-        }
-        let alpha = 1.0 - (-FOLLOW_TRANSFER_SPEED * dt_sec).exp();
-        self.x += dx * alpha;
-        self.y += dy * alpha;
-        true
-    }
-
-    /// Переключает камеру в режим `Drones` и фокусирует на `(x, y)` в пределах кругов обзора.
-    pub fn focus_drones(&mut self, x: f32, y: f32, vision: &[VisionArea]) {
+    /// Переключает камеру в режим `Drones`; плавный подлёт к цели выполнит `step_follow`.
+    pub fn focus_drones(&mut self) {
         self.mode = CameraMode::Drones;
-        self.x = x;
-        self.y = y;
-        self.clamp_to_vision(vision);
     }
 
-    /// Мягко подтягивает камеру к `SquadTarget` с зоной нечувствительности `22` CSS-px.
-    pub fn follow_target(&mut self, target_x: f32, target_y: f32, vision: &[VisionArea]) -> bool {
-        let prev = (self.x, self.y);
-        let deadzone_world = SQUAD_DEADZONE_PX / self.zoom;
-        let dx = target_x - self.x;
-        let dy = target_y - self.y;
-        let dist = dx.hypot(dy);
-        if dist > deadzone_world {
-            let move_dist = dist - deadzone_world;
-            self.x += dx / dist * move_dist;
-            self.y += dy / dist * move_dist;
+    /// Единый плавный шаг автоследования камеры (`TransferToBase` после прыжка и `Drones` за целью).
+    pub fn step_follow(
+        &mut self,
+        dt_sec: f32,
+        squad_target: Option<(f32, f32)>,
+        allow_squad_follow: bool,
+        vision: &[VisionArea],
+    ) {
+        let alpha = 1.0 - (-FOLLOW_SPEED * dt_sec).exp();
+        match self.mode {
+            CameraMode::Base => {}
+            CameraMode::TransferToBase => {
+                let dx = self.base_origin.0 - self.x;
+                let dy = self.base_origin.1 - self.y;
+                if dx.hypot(dy) <= 2.0 {
+                    self.x = self.base_origin.0;
+                    self.y = self.base_origin.1;
+                    self.mode = CameraMode::Base;
+                } else {
+                    self.x += dx * alpha;
+                    self.y += dy * alpha;
+                }
+            }
+            CameraMode::Drones => {
+                let (Some((tx, ty)), true) = (squad_target, allow_squad_follow) else {
+                    return;
+                };
+                // Сначала зажимаем целевую точку в обзоре, затем мягко подтягиваем камеру —
+                // без однокадровых телепортов и скачков между кругами обзора разных дронов.
+                let (gx, gy) = clamp_point_to_vision(tx, ty, vision);
+                let deadzone_world = SQUAD_DEADZONE_PX / self.zoom;
+                let dx = gx - self.x;
+                let dy = gy - self.y;
+                let dist = dx.hypot(dy);
+                if dist > deadzone_world {
+                    let move_dist = (dist - deadzone_world) * alpha;
+                    self.x += dx / dist * move_dist;
+                    self.y += dy / dist * move_dist;
+                }
+                self.clamp_to_vision(vision);
+            }
         }
-        self.clamp_to_vision(vision);
-        (self.x - prev.0).hypot(self.y - prev.1) > 0.25
     }
 
     /// Обновляет мировую позицию своей базы; при `recenter == true` сразу переносит туда камеру.
@@ -171,28 +173,34 @@ impl Camera {
 
     /// Ограничивает центр камеры объединением кругов обзора (`allowVisionClamp`).
     fn clamp_to_vision(&mut self, vision: &[VisionArea]) {
-        if vision.is_empty() {
-            return;
-        }
-        let mut best_excess = f32::INFINITY;
-        let mut best_proj = (self.x, self.y);
-
-        for circle in vision {
-            let dx = self.x - circle.x;
-            let dy = self.y - circle.y;
-            let dist = dx.hypot(dy);
-            if dist <= circle.radius {
-                return;
-            }
-            let excess = dist - circle.radius;
-            if excess < best_excess {
-                best_excess = excess;
-                let scale = circle.radius / dist;
-                best_proj = (circle.x + dx * scale, circle.y + dy * scale);
-            }
-        }
-
-        self.x = best_proj.0;
-        self.y = best_proj.1;
+        let (cx, cy) = clamp_point_to_vision(self.x, self.y, vision);
+        self.x = cx;
+        self.y = cy;
     }
+}
+
+/// Проецирует мировую точку `(x, y)` внутрь ближайшего круга обзора (если точка уже внутри — без изменений).
+fn clamp_point_to_vision(x: f32, y: f32, vision: &[VisionArea]) -> (f32, f32) {
+    if vision.is_empty() {
+        return (x, y);
+    }
+    let mut best_excess = f32::INFINITY;
+    let mut best_proj = (x, y);
+
+    for circle in vision {
+        let dx = x - circle.x;
+        let dy = y - circle.y;
+        let dist = dx.hypot(dy);
+        if dist <= circle.radius {
+            return (x, y);
+        }
+        let excess = dist - circle.radius;
+        if excess < best_excess {
+            best_excess = excess;
+            let scale = circle.radius / dist;
+            best_proj = (circle.x + dx * scale, circle.y + dy * scale);
+        }
+    }
+
+    best_proj
 }

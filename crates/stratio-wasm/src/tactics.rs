@@ -93,24 +93,25 @@ impl ClientState {
     }
 }
 
-/// Пересчитывает кэш кругов обзора (Ядро + бонус Турелей, Узлы, свои живые дроны).
+/// Пересчитывает кэш кругов обзора по сглаженным 60 FPS координатам базы, Узлов и своих дронов.
 pub fn rebuild_vision_cache(s: &mut ClientState) {
     let w = &s.balance.world;
+    let origin = s.my_render_origin();
     let turret_bonus = (s.base.count_kind(BuildingKind::Turret) as f32 * w.turret_vision_per_turret)
         .min(w.turret_vision_cap);
     let base_r =
         movement::zone_radius(s.base.hq_level(), &s.balance) + w.base_vision_extra + turret_bonus;
 
     s.vision_cache.clear();
-    s.vision_cache.push(VisionArea { x: s.base_origin.0, y: s.base_origin.1, radius: base_r });
+    s.vision_cache.push(VisionArea { x: origin.0, y: origin.1, radius: base_r });
 
     let node_r = (s.balance.buildings.node_hex_radius as f32 + 0.5) * w.hex_size + w.node_vision_extra;
     for (&slot, b) in s.base.buildings() {
         if b.kind == BuildingKind::Node {
             let (cx, cy) = grid::axial_to_pixel(slot.coord(), w.hex_size);
             s.vision_cache.push(VisionArea {
-                x: s.base_origin.0 + cx,
-                y: s.base_origin.1 + cy,
+                x: origin.0 + cx,
+                y: origin.1 + cy,
                 radius: node_r,
             });
         }
@@ -120,7 +121,8 @@ pub fn rebuild_vision_cache(s: &mut ClientState) {
     let my_id = s.net.my_player_id();
     for d in &s.net.data.drones {
         if Some(d.owner_id) == my_id {
-            s.vision_cache.push(VisionArea { x: d.x, y: d.y, radius: unit_r });
+            let (dx, dy, _) = s.smoother.drone_state(d.id, (d.x, d.y));
+            s.vision_cache.push(VisionArea { x: dx, y: dy, radius: unit_r });
         }
     }
 }
@@ -222,9 +224,9 @@ pub fn find_enemy_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<(u32,
     None
 }
 
+/// Отправляет приказ отряду на сервер; цель и переключение камеры придут из `Snapshot` без гонок.
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
-    s.squad_target = Some((wx, wy));
     if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
         s.net.send(&ClientMsg::SquadOrderEntity {
             target_player_id: enemy_id,
@@ -233,7 +235,6 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     } else {
         s.net.send(&ClientMsg::SquadOrderPoint { x: wx, y: wy });
     }
-    s.camera.focus_drones(wx, wy, &s.vision_cache);
 }
 
 /// Фиксированный слот Ядра своей базы (`(0, 0)`).
