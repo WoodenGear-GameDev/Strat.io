@@ -4,6 +4,7 @@
  * и docs/roadmap.md (Этап A.1 — базовое окно браузера).
  */
 import { Application } from "pixi.js";
+import { mountHud } from "./hud";
 import { mountStage } from "./renderer/stage";
 import { startMockTransport } from "./transport/mock";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
@@ -13,7 +14,8 @@ void bootstrap();
 /** Инициализирует WASM-мост (или `?mock=1` без WASM/сервера) и запускает клиент. */
 async function bootstrap(): Promise<void> {
   if (isMockMode()) {
-    startMockTransport();
+    const mock = startMockTransport();
+    mountHud(document.body, mock.bridge);
     return;
   }
 
