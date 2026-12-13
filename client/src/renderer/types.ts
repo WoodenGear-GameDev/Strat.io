@@ -86,27 +86,73 @@ export interface MinimapView {
   red_fog: Array<{ x: number; y: number }>;
 }
 
+export interface ToolCostView {
+  energy: number;
+  essence: number;
+  can_afford: boolean;
+}
+
+export interface BarracksCardView {
+  paused: boolean;
+  drone_kind: number;
+  level: number;
+}
+
+export interface TurretCardView {
+  mode: number;
+  level: number;
+}
+
+export interface SelectedCardView {
+  title: string;
+  level: number;
+  hp: number;
+  max_hp: number;
+  hp_ratio: number;
+  has_upgrade: boolean;
+  can_upgrade: boolean;
+  upgrade_energy: number;
+  upgrade_essence: number;
+  can_repair: boolean;
+  is_repairing: boolean;
+  can_sell: boolean;
+  sell_energy: number;
+  sell_essence: number;
+  barracks?: BarracksCardView | null;
+  turret?: TurretCardView | null;
+}
+
 export interface UiState {
   context_is_drones: boolean;
   drones_enabled: boolean;
   auto_reinforce: boolean;
   recall_enabled: boolean;
-  has_selected_barracks: boolean;
-  barracks_paused: boolean;
-  barracks_drone_kind: number;
-  barracks_level: number;
-  has_selected_turret: boolean;
-  turret_mode: number;
-  turret_level: number;
+  active_tool_code: number;
   teleport_aim: boolean;
   teleport_cost: number;
-  active_tool_code: number;
+  teleport_confirm_cost?: number | null;
   under_attack: boolean;
   score: number;
   energy: number;
+  energy_cap: number;
+  energy_rate: number;
   essence: number;
+  supply_used: number;
+  supply_cap: number;
   squad_count: number;
   garrison_count: number;
+  hq_level: number;
+  hq_has_upgrade: boolean;
+  hq_can_upgrade: boolean;
+  hq_upgrade_energy: number;
+  hq_upgrade_essence: number;
+  build_costs: ToolCostView[];
+  selected_card?: SelectedCardView | null;
+  toast_text?: string | null;
+  rtt_ms: number;
+  fps: number;
+  server_tick: number;
+  entities_count: number;
   leaderboard_text: string;
   game_over_text?: string | null;
 }

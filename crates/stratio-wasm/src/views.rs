@@ -2,13 +2,12 @@
 //! Напрямую переиспользует `Serialize`-типы `stratio-protocol` (без лишних обёрток и `.free()`).
 
 use serde::Serialize;
-use stratio_core::building::{BuildingKind, SlotId};
+use stratio_core::building::SlotId;
 use stratio_core::drone;
 use stratio_core::grid::{self, Rhombus};
-use stratio_core::movement;
 use stratio_protocol::{HitscanShot, IntruderPing, MeleeHit, RedFogMarker, TopLeaderMarker};
 
-use crate::net::{self, NetSession, TeleportState};
+use crate::net::{self, TeleportState};
 use crate::tactics::{self, ClientState};
 use crate::tools::InteractionMode;
 
@@ -102,33 +101,6 @@ pub struct MinimapView<'a> {
     pub top_leaders: &'a [TopLeaderMarker],
     pub intruder_pings: &'a [IntruderPing],
     pub red_fog: &'a [RedFogMarker],
-}
-
-/// Полная сводка состояния HUD (читается в `main.ts` одним вызовом раз в 120 мс).
-#[derive(Serialize)]
-pub struct UiState {
-    pub context_is_drones: bool,
-    pub drones_enabled: bool,
-    pub auto_reinforce: bool,
-    pub recall_enabled: bool,
-    pub has_selected_barracks: bool,
-    pub barracks_paused: bool,
-    pub barracks_drone_kind: u8,
-    pub barracks_level: u8,
-    pub has_selected_turret: bool,
-    pub turret_mode: u8,
-    pub turret_level: u8,
-    pub teleport_aim: bool,
-    pub teleport_cost: f32,
-    pub active_tool_code: i8,
-    pub under_attack: bool,
-    pub score: u32,
-    pub energy: f32,
-    pub essence: f32,
-    pub squad_count: u32,
-    pub garrison_count: u32,
-    pub leaderboard_text: String,
-    pub game_over_text: Option<String>,
 }
 
 pub fn arena_config(s: &ClientState) -> ArenaConfig {
@@ -238,62 +210,6 @@ pub fn minimap(s: &ClientState) -> MinimapView<'_> {
     }
 }
 
-pub fn ui_state(s: &ClientState) -> UiState {
-    let (squad_count, garrison_count) = tactics::count_my_drones(s);
-    let selected = s.mode.selected_slot().and_then(|slot| s.base.buildings().get(&slot));
-    let barracks = selected.filter(|b| b.kind == BuildingKind::Barracks);
-    let turret = selected.filter(|b| b.kind == BuildingKind::Turret);
-
-    let teleport_cost = if s.mode == InteractionMode::TeleportAim
-        && let Some((sx, sy)) = s.last_cursor
-    {
-        let (wx, wy) = s.camera.screen_to_world(sx, sy);
-        movement::teleport_cost(&s.base, s.base_origin.0, s.base_origin.1, wx, wy, &s.balance)
-    } else {
-        0.0
-    };
-
-    let leaderboard_text = s
-        .net
-        .data
-        .leaderboard
-        .iter()
-        .enumerate()
-        .map(|(i, e)| format!("{}. {} — {} ({} убийств)", i + 1, e.nickname, e.score, e.kills))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    let game_over_text = match &s.net.session {
-        NetSession::GameOver(text) => Some(text.clone()),
-        _ => None,
-    };
-
-    UiState {
-        context_is_drones: s.camera.is_drones(),
-        drones_enabled: s.squad_target.is_some(),
-        auto_reinforce: s.auto_reinforce,
-        recall_enabled: squad_count > 0 || s.squad_target.is_some(),
-        has_selected_barracks: barracks.is_some(),
-        barracks_paused: barracks.and_then(|b| b.barracks_info()).is_some_and(|(p, _)| p),
-        barracks_drone_kind: barracks.and_then(|b| b.barracks_info()).map_or(0, |(_, d)| d.to_u8()),
-        barracks_level: barracks.map_or(1, |b| b.level),
-        has_selected_turret: turret.is_some(),
-        turret_mode: turret.and_then(|b| b.turret_mode()).map_or(0, |m| m.to_u8()),
-        turret_level: turret.map_or(1, |b| b.level),
-        teleport_aim: s.mode == InteractionMode::TeleportAim,
-        teleport_cost,
-        active_tool_code: s.mode.active_tool_code(),
-        under_attack: s.net.data.under_attack,
-        score: s.net.data.score,
-        energy: s.economy.energy,
-        essence: s.economy.essence,
-        squad_count,
-        garrison_count,
-        leaderboard_text,
-        game_over_text,
-    }
-}
-
 pub fn open_hex_centers(s: &ClientState) -> Vec<f32> {
     let hex_size = s.balance.world.hex_size;
     let origin = s.my_render_origin();
@@ -387,21 +303,29 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
             progress: 0.05,
             valid: true,
         }),
-        TeleportState::Idle => {
-            if s.mode != InteractionMode::TeleportAim {
-                return None;
-            }
-            let (sx, sy) = s.last_cursor?;
-            let (wx, wy) = s.camera.screen_to_world(sx, sy);
-            Some(TeleportView {
+        TeleportState::Idle => match s.mode {
+            InteractionMode::TeleportConfirm { x, y } => Some(TeleportView {
                 from_x: origin.0,
                 from_y: origin.1,
-                to_x: wx,
-                to_y: wy,
+                to_x: x,
+                to_y: y,
                 progress: 0.0,
-                valid: tactics::can_teleport_preview(s, wx, wy),
-            })
-        }
+                valid: tactics::can_teleport_preview(s, x, y),
+            }),
+            InteractionMode::TeleportAim => {
+                let (sx, sy) = s.last_cursor?;
+                let (wx, wy) = s.camera.screen_to_world(sx, sy);
+                Some(TeleportView {
+                    from_x: origin.0,
+                    from_y: origin.1,
+                    to_x: wx,
+                    to_y: wy,
+                    progress: 0.0,
+                    valid: tactics::can_teleport_preview(s, wx, wy),
+                })
+            }
+            _ => None,
+        },
     }
 }
 

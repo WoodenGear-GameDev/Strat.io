@@ -8,8 +8,8 @@
 - Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
 ## Сквозная цепочка исполнения
-- Старт: `index.html` → `main.ts` (`ClientApp`, `mountStage`, `connectGameSocket`, `mountMinimap`, тактический HUD `120` мс).
-- Тик/кадр: ввод (`pointer*`/`double_tap`/`key*`/`TeleportAim`/ПКМ) → `ClientApp` (предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `Snapshot`/`MatchLeaderboard`/`GameOver` → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts`.
+- Старт: `index.html` → `main.ts` (`ClientApp`, `mountStage`, `connectGameSocket`, `mountMinimap`, `mountHudPanel` поверх `HudBridge` `120` мс).
+- Тик/кадр: ввод (`pointer*`/`double_tap`/`key*`/`TeleportConfirm`/ПКМ) → `ClientApp` (предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `Snapshot`/`MatchLeaderboard`/`GameOver` → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` + `hud/panel.ts`.
 
 ## Живые файлы в репозитории
 
@@ -35,13 +35,13 @@
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, таймаут `Join`, цикл `20` Гц, единый `handle_client_msg`, лидерборд и `GameOver`. |
 | `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны (Anti-MapHack), `GlobalMarkers` 1 раз/тик, Топ-3, `intruder_ping`, красный туман. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | WASM-контроллер `ClientApp` (`step_frame`, `serde-wasm-bindgen` без `.free()`). |
-| `crates/stratio-wasm/src/{views,tools,tactics,smoothing}.rs` | `FrameView`/DTO, `InteractionMode`/`EditTool`, `ClientState` + тактика, 60 FPS сглаживание в Rust. |
+| `crates/stratio-wasm/src/{views,hud_view,tools,tactics,smoothing}.rs` | `FrameView`/DTO, `UiState`/карточка, `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание. |
 | `crates/stratio-wasm/src/{net,camera}.rs` | `NetClient` (`NetSession`, `TeleportState`, `MatchData`) и `Camera` (`CameraMode`, `allowVisionClamp`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,double_tap,hotkeys}.rs` | `GestureTracker` (клик/пан/кисть/пинч), тач-дабл-тап (`360` мс/`38` px) и `HeldMoveKeys`. |
-| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), канвас, миникарта, HUD и `GameOver`. |
-| `client/src/main.ts`, `client/src/transport/ws.ts` | Инициализация WASM/PixiJS, WebSocket к `stratio-game`, панель HUD `120` мс (без логики в TS). |
+| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), канвас, миникарта (низ-право), DOM-структура HUD и `GameOver`. |
+| `client/src/{main.ts,transport/ws.ts,hud/{bridge,panel}.ts}` | Старт WASM/PixiJS, WebSocket к `stratio-game`, `HudBridge` и привязка DOM (`120` мс, 0 логики в TS). |
 | `client/src/renderer/{stage,drones,fx,fog,minimap,palette,types}.ts` | `GameStage` (1 вызов `step_frame`/кадр), дроны, FX, туман (`destination-out`), миникарта, палитра, DTO-типы. |
 
 ## Текущий статус
-- **Трек A + Фазы 1–2 упрощения завершены:** полный PvP-геймплей, явные конечные автоматы на сервере и в WASM, 60 FPS сглаживание позиций в Rust для пинга `200+` мс, `serde-wasm-bindgen` (0 `.free()` в TS), исправлены все 14 багов аудита.
-- Далее — коммит/пуш Фаз 1–2 и переход к Фазе 3 (V.1 структура HUD → V.2–V.3 визуал арены, модулей, дронов и FX).
+- **Фаза 3 — Шаг V.1 завершён:** перенесена DOM-структура HUD поверх `HudBridge` (верхняя полоса + `Ядро <lvl>` + `DBG`, сворачиваемый Топ, миникарта внизу справа, `#building-card`, `#toast`, `#confirm-bar` для 2-шагового тач-телепорта), вся расчётная логика в `stratio-wasm`.
+- Далее — **Шаг V.2** (визуал арены, базы, 6 зданий и 3 дронов в PixiJS v8) → **Шаг V.3** (FX, дуги и палитра миникарты).

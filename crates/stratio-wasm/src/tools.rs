@@ -26,7 +26,7 @@ pub enum EditTool {
 
 /// Единый взаимоисключающий режим взаимодействия клиента.
 /// Гарантирует, что выделенное здание не может существовать одновременно с инструментом или телепортом.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum InteractionMode {
     /// Нейтральный режим: клики управляют отрядом и выделением своего модуля.
     Neutral { selected: Option<SlotId> },
@@ -34,6 +34,8 @@ pub enum InteractionMode {
     Edit(EditTool),
     /// Прицеливание точки Гиперпрыжка (`T`).
     TeleportAim,
+    /// Точка тач-телепорта зафиксирована — ждём подтверждения в `#confirm-bar`.
+    TeleportConfirm { x: f32, y: f32 },
 }
 
 impl EditTool {
@@ -150,14 +152,14 @@ impl InteractionMode {
     pub fn selected_slot(self) -> Option<SlotId> {
         match self {
             Self::Neutral { selected } => selected,
-            Self::Edit(_) | Self::TeleportAim => None,
+            Self::Edit(_) | Self::TeleportAim | Self::TeleportConfirm { .. } => None,
         }
     }
 
     pub fn edit_tool(self) -> Option<EditTool> {
         match self {
             Self::Edit(tool) => Some(tool),
-            Self::Neutral { .. } | Self::TeleportAim => None,
+            Self::Neutral { .. } | Self::TeleportAim | Self::TeleportConfirm { .. } => None,
         }
     }
 
@@ -165,8 +167,12 @@ impl InteractionMode {
         match self {
             Self::Neutral { .. } => -1,
             Self::Edit(tool) => tool.to_code(),
-            Self::TeleportAim => 8,
+            Self::TeleportAim | Self::TeleportConfirm { .. } => 8,
         }
+    }
+
+    pub fn is_teleport_mode(self) -> bool {
+        matches!(self, Self::TeleportAim | Self::TeleportConfirm { .. })
     }
 }
 

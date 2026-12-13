@@ -61,6 +61,7 @@ pub struct PacketOutcome {
 /// Все данные текущего матча (сбрасываются целиком при переподключении/разрыве).
 #[derive(Default)]
 pub struct MatchData {
+    pub server_tick: u32,
     pub score: u32,
     pub under_attack: bool,
     pub my_has_shield: bool,
@@ -238,6 +239,7 @@ impl NetClient {
             ServerMsg::Snapshot(snap) => {
                 economy.energy = snap.energy;
                 economy.essence = snap.essence;
+                self.data.server_tick = snap.tick;
                 self.data.score = snap.score;
                 self.data.under_attack = snap.under_attack;
                 self.data.drones = snap.drones;

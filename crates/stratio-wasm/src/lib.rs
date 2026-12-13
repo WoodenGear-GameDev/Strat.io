@@ -2,6 +2,7 @@
 //! Делегирует рендер-DTO в `views`, тактику в `tactics`, 60 FPS сглаживание в `smoothing`, сеть в `net`.
 
 mod camera;
+mod hud_view;
 mod input;
 mod net;
 mod smoothing;
@@ -73,6 +74,9 @@ impl ClientApp {
             &mut self.s.base_origin,
             &self.s.balance,
         );
+        if let Some(err) = self.s.net.last_error.clone() {
+            tactics::show_toast(&mut self.s, err);
+        }
         if let Some((auto_reinforce, squad_target)) = out.squad_update {
             self.s.auto_reinforce = auto_reinforce;
             self.s.squad_target = squad_target;
@@ -90,7 +94,7 @@ impl ClientApp {
             {
                 self.s.mode = InteractionMode::neutral();
             }
-            if self.s.mode == InteractionMode::TeleportAim && self.s.net.is_teleport_busy() {
+            if self.s.mode.is_teleport_mode() && self.s.net.is_teleport_busy() {
                 self.s.mode = InteractionMode::neutral();
             }
             self.s.smoother.sync(
@@ -109,7 +113,7 @@ impl ClientApp {
     pub fn arena_config(&self) -> JsValue { to_js(&views::arena_config(&self.s)) }
     pub fn buildings(&self) -> JsValue { to_js(&views::buildings(&self.s)) }
     pub fn minimap(&self) -> JsValue { to_js(&views::minimap(&self.s)) }
-    pub fn ui_state(&self) -> JsValue { to_js(&views::ui_state(&self.s)) }
+    pub fn ui_state(&self) -> JsValue { to_js(&hud_view::build_ui_state(&self.s)) }
     pub fn unit_hex_vertices(&self) -> Vec<f32> { views::unit_hex_vertices() }
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> { views::unit_rhombus_vertices(sector) }
     pub fn open_hex_centers(&self) -> Vec<f32> { views::open_hex_centers(&self.s) }
@@ -119,6 +123,7 @@ impl ClientApp {
     /// Покадровый шаг (60–144 FPS): сглаживание, камера, и единый `FrameView` для PixiJS.
     pub fn step_frame(&mut self, dt_sec: f32) -> JsValue {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
+        tactics::step_hud_timers(&mut self.s, dt);
         let bases_moved = self.s.smoother.step(
             dt,
             self.s.net.my_player_id(),
@@ -173,11 +178,51 @@ impl ClientApp {
     }
 
     pub fn btn_teleport_aim(&mut self) {
-        self.s.mode = if self.s.mode == InteractionMode::TeleportAim || self.s.net.is_teleport_busy() {
+        self.s.mode = if self.s.mode.is_teleport_mode() || self.s.net.is_teleport_busy() {
             InteractionMode::neutral()
         } else {
             InteractionMode::TeleportAim
         };
+    }
+
+    pub fn confirm_teleport(&mut self) -> bool {
+        let InteractionMode::TeleportConfirm { x, y } = self.s.mode else {
+            return false;
+        };
+        let ok = tactics::can_teleport_preview(&self.s, x, y);
+        if ok {
+            self.s.net.send_base_teleport(x, y);
+        }
+        self.s.mode = InteractionMode::neutral();
+        ok
+    }
+
+    pub fn cancel_teleport(&mut self) {
+        if self.s.mode.is_teleport_mode() {
+            self.s.mode = InteractionMode::neutral();
+        }
+    }
+
+    pub fn btn_upgrade_hq(&mut self) -> bool {
+        tactics::apply_to_slot(&mut self.s, tactics::hq_slot(), EditTool::Upgrade)
+    }
+
+    pub fn card_upgrade(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Upgrade)
+        })
+    }
+
+    pub fn card_repair(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Repair)
+        })
+    }
+
+    pub fn card_sell(&mut self) -> bool {
+        self.s.mode.selected_slot().is_some_and(|slot| {
+            tactics::apply_to_slot(&mut self.s, slot, EditTool::Sell)
+        })
     }
 
     pub fn select_tool_code(&mut self, code: i8) {
@@ -188,7 +233,7 @@ impl ClientApp {
     }
 
     pub fn toggle_selected_barracks_pause(&mut self) -> bool { tactics::toggle_barracks_pause(&mut self.s) }
-    pub fn cycle_selected_barracks_drone(&mut self) -> bool { tactics::cycle_barracks_drone(&mut self.s) }
+    pub fn set_selected_barracks_drone(&mut self, kind: u8) -> bool { tactics::set_barracks_drone(&mut self.s, kind) }
     pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool { tactics::set_turret_mode(&mut self.s, mode) }
 
     pub fn focus_minimap_world(&mut self, wx: f32, wy: f32) {
@@ -260,12 +305,27 @@ impl ClientApp {
         let (wx, wy) = self.s.camera.screen_to_world(tap.x, tap.y);
         match self.s.mode {
             InteractionMode::TeleportAim => {
-                let ok = tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy);
-                if ok {
-                    self.s.net.send_base_teleport(wx, wy);
+                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
+                    if tap.is_touch {
+                        self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
+                    } else {
+                        self.s.net.send_base_teleport(wx, wy);
+                        self.s.mode = InteractionMode::neutral();
+                    }
+                    true
+                } else {
+                    self.s.mode = InteractionMode::neutral();
+                    false
                 }
-                self.s.mode = InteractionMode::neutral();
-                ok
+            }
+            InteractionMode::TeleportConfirm { .. } => {
+                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
+                    self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
+                    true
+                } else {
+                    self.s.mode = InteractionMode::neutral();
+                    false
+                }
             }
             InteractionMode::Edit(_) => {
                 self.s.mode = InteractionMode::neutral();
@@ -371,7 +431,22 @@ impl ClientApp {
                 tactics::issue_squad_order(&mut self.s, wx, wy);
                 return true;
             }
-            return tactics::try_select_module_at(&mut self.s, wx, wy);
+            if let Some(slot) = tactics::find_my_building_at(&self.s, wx, wy) {
+                let next_mode = InteractionMode::Neutral { selected: Some(slot) };
+                let changed = self.s.mode != next_mode;
+                self.s.mode = next_mode;
+                return changed;
+            }
+            self.s.mode = InteractionMode::neutral();
+            if let Some((enemy_id, slot)) = tactics::find_enemy_building_at(&self.s, wx, wy) {
+                self.s.net.send(&ClientMsg::SetFocus {
+                    target_player_id: enemy_id,
+                    slot: net::encode_slot(slot),
+                });
+            } else if self.s.base.count_kind(BuildingKind::Engine) > 0 {
+                self.s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
+            }
+            return true;
         }
         if inside_dock {
             tactics::try_select_module_at(&mut self.s, wx, wy)

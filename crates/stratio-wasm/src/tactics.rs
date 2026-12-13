@@ -13,9 +13,14 @@ use crate::camera::Camera;
 use crate::input::{DoubleTapDetector, GestureTracker, HeldMoveKeys};
 use crate::net::{self, NetClient, PendingAction};
 use crate::smoothing::VisualSmoother;
-use crate::tools::InteractionMode;
+use crate::tools::{self, EditTool, InteractionMode};
 
-/// Единое состояние браузерного клиента (общие данные для `lib.rs`, `tactics.rs` и `views.rs`).
+/// Длительность показа тоста ошибки (`ActionError`) в секундах.
+const TOAST_DURATION_SEC: f32 = 2.6;
+/// Коэффициент EMA-сглаживания счётчика FPS для отладочной панели `DBG`.
+const FPS_EMA_ALPHA: f32 = 0.12;
+
+/// Единое состояние браузерного клиента (общие данные для `lib.rs`, `tactics.rs`, `views.rs`, `hud_view.rs`).
 pub struct ClientState {
     pub balance: BalanceConfig,
     pub base: BaseGrid,
@@ -32,6 +37,8 @@ pub struct ClientState {
     pub hotkeys: HeldMoveKeys,
     pub double_tap: DoubleTapDetector,
     pub smoother: VisualSmoother,
+    pub toast: Option<(String, f32)>,
+    pub fps: f32,
 }
 
 impl ClientState {
@@ -56,6 +63,8 @@ impl ClientState {
             hotkeys: HeldMoveKeys::new(),
             double_tap: DoubleTapDetector::new(),
             smoother: VisualSmoother::default(),
+            toast: None,
+            fps: 60.0,
         };
         rebuild_vision_cache(&mut s);
         s
@@ -69,6 +78,7 @@ impl ClientState {
         self.squad_target = None;
         self.auto_reinforce = false;
         self.smoother.clear();
+        self.toast = None;
         self.camera.set_base_origin((0.0, 0.0), true);
         rebuild_vision_cache(self);
     }
@@ -204,22 +214,81 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.camera.focus_drones(wx, wy, &s.vision_cache);
 }
 
-pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
+/// Фиксированный слот Ядра своей базы (`(0, 0)`).
+pub fn hq_slot() -> SlotId {
+    SlotId::Full(grid::AxialCoord { q: 0, r: 0 })
+}
+
+/// Показывает короткий тост в HUD на `TOAST_DURATION_SEC` секунд.
+pub fn show_toast(s: &mut ClientState, message: String) {
+    s.toast = Some((message, TOAST_DURATION_SEC));
+}
+
+/// Обновляет EMA-счётчик FPS и таймер скрытия тоста в каждом кадре (`step_frame`).
+pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
+    if dt > 0.001 {
+        let inst_fps = (1.0 / dt).clamp(1.0, 240.0);
+        s.fps += (inst_fps - s.fps) * FPS_EMA_ALPHA;
+    }
+    if let Some((_, ref mut rem)) = s.toast {
+        *rem -= dt;
+        if *rem <= 0.0 {
+            s.toast = None;
+        }
+    }
+}
+
+/// Считает занятый и максимальный `supply` дронов игрока (по живым дронам и Казармам).
+pub fn count_supply(s: &ClientState) -> (u32, u32) {
+    let my_id = s.net.my_player_id();
+    let mut used: u32 = 0;
+    for d in &s.net.data.drones {
+        if Some(d.owner_id) == my_id {
+            let kind = DroneKind::from_u8(d.kind.to_u8()).unwrap_or(DroneKind::Raider);
+            used += u32::from(s.balance.drones.spec(kind).supply_cost);
+        }
+    }
+    let mut cap: u32 = 0;
+    for b in s.base.buildings().values() {
+        if b.kind == BuildingKind::Barracks {
+            cap += u32::from(s.balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap);
+        }
+    }
+    (used, cap)
+}
+
+/// Ищет свой модуль в мировой точке `(wx, wy)` (сначала полный слот, затем ближайший ромб).
+pub fn find_my_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<SlotId> {
     let origin = s.my_render_origin();
     let (lx, ly) = (wx - origin.0, wy - origin.1);
     let hex_size = s.balance.world.hex_size;
     let coord = grid::pixel_to_axial(lx, ly, hex_size);
     let full = SlotId::Full(coord);
-    let next = if s.base.has_building(full) {
-        Some(full)
-    } else {
-        let rh = SlotId::Rhombus(coord, grid::nearest_rhombus(lx, ly, coord, hex_size));
-        s.base.has_building(rh).then_some(rh)
-    };
+    if s.base.has_building(full) {
+        return Some(full);
+    }
+    let rh = SlotId::Rhombus(coord, grid::nearest_rhombus(lx, ly, coord, hex_size));
+    s.base.has_building(rh).then_some(rh)
+}
+
+pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
+    let next = find_my_building_at(s, wx, wy);
     let next_mode = InteractionMode::Neutral { selected: next };
     let changed = s.mode != next_mode;
     s.mode = next_mode;
     changed
+}
+
+/// Применяет действие редактирования (апгрейд/ремонт/продажа) к конкретному слоту (кнопки карточки и Ядра).
+pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool {
+    let ok = tools::apply_edit(tool, slot, &mut s.base, &mut s.economy, &mut s.net, &s.balance);
+    if ok {
+        if tool == EditTool::Sell {
+            s.mode = InteractionMode::neutral();
+        }
+        rebuild_vision_cache(s);
+    }
+    ok
 }
 
 pub fn toggle_barracks_pause(s: &mut ClientState) -> bool {
@@ -237,19 +306,18 @@ pub fn toggle_barracks_pause(s: &mut ClientState) -> bool {
     }
 }
 
-pub fn cycle_barracks_drone(s: &mut ClientState) -> bool {
+pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
     let Some(slot) = s.mode.selected_slot() else {
         return false;
     };
-    let Some(b) = s.base.buildings().get(&slot) else {
+    let Some((paused, _)) = s.base.buildings().get(&slot).and_then(|b| b.barracks_info()) else {
         return false;
     };
-    let Some((paused, cur)) = b.barracks_info() else {
+    let Some(kind) = DroneKind::from_u8(kind_code) else {
         return false;
     };
-    let next = DroneKind::from_u8((cur.to_u8() + 1) % b.level.min(3)).unwrap_or(DroneKind::Raider);
-    if building::set_barracks_mode(&mut s.base, slot, paused, next, &s.balance).is_ok() {
-        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, paused, next));
+    if building::set_barracks_mode(&mut s.base, slot, paused, kind, &s.balance).is_ok() {
+        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, paused, kind));
         true
     } else {
         false
