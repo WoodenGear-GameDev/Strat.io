@@ -5,6 +5,7 @@
 use crate::config::BalanceConfig;
 use crate::economy::{self, EconomyState};
 
+use super::cascade;
 use super::model::{BaseGrid, Building, BuildingKind, RepairProgress, SlotId};
 use super::placement;
 
@@ -117,6 +118,10 @@ pub fn sell(
     if removed.kind == BuildingKind::Node {
         grid.rebuild_open_hexes(balance);
     }
+
+    // При добровольной продаже отрезанные модули рушатся каскадом без возврата и без руин.
+    // Запускаем каскад ДО начисления возврата, чтобы `energy_cap` уже учитывал отвалившиеся Генераторы.
+    cascade::collapse_disconnected(grid, false, balance);
 
     let hp_ratio = (removed.hp / removed.max_hp).clamp(0.0, 1.0);
     let energy_refund = removed.energy_invested * balance.economy.sell_refund_ratio * hp_ratio;

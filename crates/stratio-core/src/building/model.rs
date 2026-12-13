@@ -61,12 +61,15 @@ pub struct Building {
     pub repair: Option<RepairProgress>,
 }
 
-/// Сетка одной базы: открытые для стройки гексы и живые модули по их слотам.
+/// Сетка одной базы: открытые для стройки гексы, живые модули и временные руины.
 pub struct BaseGrid {
     /// Все гексы, в которых разрешено строительство (диск Ядра + диски живых Узлов).
     open_hexes: HashSet<AxialCoord>,
     /// Живые модули базы, разложенные по слотам (`Map<SlotId, Building>` в Dart).
     buildings: HashMap<SlotId, Building>,
+    /// Руины модулей, уничтоженных врагом: слот → оставшееся время жизни в секундах (`3.0` с).
+    /// Хранятся отдельно от `buildings`, чтобы руина не могла считаться живым модулем ни в экономике, ни в BFS.
+    ruins: HashMap<SlotId, f32>,
 }
 
 impl BuildingKind {
@@ -109,6 +112,7 @@ impl BaseGrid {
         let mut grid = Self {
             open_hexes: HashSet::new(),
             buildings,
+            ruins: HashMap::new(),
         };
         grid.rebuild_open_hexes(balance);
         grid
@@ -124,14 +128,29 @@ impl BaseGrid {
         &self.buildings
     }
 
-    /// Возвращает изменяемую ссылку на таблицу модулей (для операций в `building/upgrade.rs`).
+    /// Возвращает изменяемую ссылку на таблицу модулей (для операций в `building/`).
     pub(super) fn buildings_mut(&mut self) -> &mut HashMap<SlotId, Building> {
         &mut self.buildings
+    }
+
+    /// Возвращает ссылку на таблицу активных руин (`SlotId -> remaining_sec`).
+    pub fn ruins(&self) -> &HashMap<SlotId, f32> {
+        &self.ruins
+    }
+
+    /// Возвращает изменяемую ссылку на таблицу руин (для каскада и тика таймеров).
+    pub(super) fn ruins_mut(&mut self) -> &mut HashMap<SlotId, f32> {
+        &mut self.ruins
     }
 
     /// Проверяет, стоит ли живой модуль ровно в указанном слоте.
     pub fn has_building(&self, slot: SlotId) -> bool {
         self.buildings.contains_key(&slot)
+    }
+
+    /// Проверяет, лежит ли руина ровно в указанном слоте.
+    pub fn has_ruin(&self, slot: SlotId) -> bool {
+        self.ruins.contains_key(&slot)
     }
 
     /// Возвращает текущий уровень Ядра в `(0, 0)` (`1..=3`).

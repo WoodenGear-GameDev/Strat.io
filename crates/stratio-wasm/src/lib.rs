@@ -312,6 +312,7 @@ impl ClientApp {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         self.economy.step_income(&self.base, &self.balance, dt);
         building::step_repairs(&mut self.base, dt);
+        building::step_ruins(&mut self.base, dt);
 
         let Some((dir_x, dir_y)) = self.hotkeys.move_direction() else {
             return false;

@@ -68,58 +68,83 @@ pub fn can_place(grid: &BaseGrid, slot: SlotId, kind: BuildingKind) -> bool {
     }
 
     // 5. Правило общего ребра: касаемся хотя бы одного живого модуля по стороне.
-    has_adjacent_building(grid, slot)
+    !adjacent_live_slots(grid, slot).is_empty()
 }
 
-/// Проверяет, что слот не занят и не конфликтует с другим форматом (`Full`/`Rhombus`) в том же гексе.
+/// Возвращает список всех живых модулей базы, касающихся `slot` по общему ребру.
+///
+/// Используется в двух местах:
+/// - в `can_place` — чтобы убедиться, что новый модуль примыкает хотя бы к одному живому модулю;
+/// - в `cascade::collapse_disconnected` — как рёбра графа для обхода базы в ширину (BFS) от Ядра.
+pub(super) fn adjacent_live_slots(grid: &BaseGrid, slot: SlotId) -> Vec<SlotId> {
+    let mut neighbors = Vec::new();
+
+    match slot {
+        // Целый гекс касается соседей через все 6 своих внешних рёбер.
+        SlotId::Full(coord) => {
+            for &edge in &HEX_EDGES {
+                push_edge_neighbors(grid, coord, edge, &mut neighbors);
+            }
+        }
+
+        // Ромб касается 2 других ромбов внутри своего гекса и 2 соседей через свои 2 внешних ребра.
+        SlotId::Rhombus(coord, rhombus) => {
+            for &other in &ALL_RHOMBUSES {
+                if other != rhombus {
+                    let inner_slot = SlotId::Rhombus(coord, other);
+                    if grid.has_building(inner_slot) {
+                        neighbors.push(inner_slot);
+                    }
+                }
+            }
+
+            let first_edge = (rhombus as usize) * 2;
+            push_edge_neighbors(grid, coord, HEX_EDGES[first_edge], &mut neighbors);
+            push_edge_neighbors(grid, coord, HEX_EDGES[first_edge + 1], &mut neighbors);
+        }
+    }
+
+    neighbors
+}
+
+/// Проверяет, что слот не занят ни живым модулем, ни руиной,
+/// и не конфликтует с другим форматом (`Full`/`Rhombus`) в том же гексе.
 fn is_slot_free(grid: &BaseGrid, slot: SlotId) -> bool {
     let coord = slot.coord();
-    if grid.has_building(SlotId::Full(coord)) {
+    if is_slot_occupied(grid, SlotId::Full(coord)) {
         return false;
     }
 
     match slot {
-        // Целый модуль требует, чтобы в гексе не стояло ни одного ромба-Генератора.
+        // Целый модуль требует, чтобы в гексе не было ни живых ромбов, ни руин ромбов.
         SlotId::Full(_) => ALL_RHOMBUSES
             .iter()
-            .all(|&rhombus| !grid.has_building(SlotId::Rhombus(coord, rhombus))),
-        // Ромб требует лишь, чтобы сам этот сектор был свободен (отсутствие `Full` проверили выше).
-        SlotId::Rhombus(_, rhombus) => !grid.has_building(SlotId::Rhombus(coord, rhombus)),
+            .all(|&rhombus| !is_slot_occupied(grid, SlotId::Rhombus(coord, rhombus))),
+        // Ромб требует лишь, чтобы сам этот сектор не был занят зданием или руиной.
+        SlotId::Rhombus(_, rhombus) => !is_slot_occupied(grid, SlotId::Rhombus(coord, rhombus)),
     }
 }
 
-/// Проверяет, имеет ли слот хотя бы одно общее ребро с уже стоящим живым модулем базы.
-fn has_adjacent_building(grid: &BaseGrid, slot: SlotId) -> bool {
-    match slot {
-        // Целый гекс касается соседей через все 6 своих внешних рёбер.
-        SlotId::Full(coord) => HEX_EDGES
-            .iter()
-            .any(|&edge| touches_across_edge(grid, coord, edge)),
-
-        // Ромб касается 2 других ромбов внутри своего гекса и 2 соседей через свои 2 внешних ребра.
-        SlotId::Rhombus(coord, rhombus) => {
-            let touches_inside_hex = ALL_RHOMBUSES
-                .iter()
-                .any(|&other| other != rhombus && grid.has_building(SlotId::Rhombus(coord, other)));
-
-            if touches_inside_hex {
-                return true;
-            }
-
-            let first_edge = (rhombus as usize) * 2;
-            touches_across_edge(grid, coord, HEX_EDGES[first_edge])
-                || touches_across_edge(grid, coord, HEX_EDGES[first_edge + 1])
-        }
-    }
+/// Возвращает `true`, если в слоте стоит либо живой модуль, либо руина (оба блокируют стройку).
+fn is_slot_occupied(grid: &BaseGrid, slot: SlotId) -> bool {
+    grid.has_building(slot) || grid.has_ruin(slot)
 }
 
-/// Проверяет, стоит ли за ребром `edge` гекса `coord` живой модуль, касающийся этого ребра:
+/// Добавляет в `out` живого соседа за ребром `edge` гекса `coord`, если он есть:
 /// либо целый модуль `Full` в соседнем гексе, либо его прилегающий `opposite_rhombus`.
-fn touches_across_edge(grid: &BaseGrid, coord: AxialCoord, edge: HexEdge) -> bool {
+fn push_edge_neighbors(grid: &BaseGrid, coord: AxialCoord, edge: HexEdge, out: &mut Vec<SlotId>) {
     let neighbor = AxialCoord {
         q: coord.q + edge.dq,
         r: coord.r + edge.dr,
     };
-    grid.has_building(SlotId::Full(neighbor))
-        || grid.has_building(SlotId::Rhombus(neighbor, edge.opposite_rhombus))
+
+    let full_slot = SlotId::Full(neighbor);
+    if grid.has_building(full_slot) {
+        out.push(full_slot);
+    }
+
+    let rhombus_slot = SlotId::Rhombus(neighbor, edge.opposite_rhombus);
+    if grid.has_building(rhombus_slot) {
+        out.push(rhombus_slot);
+    }
 }

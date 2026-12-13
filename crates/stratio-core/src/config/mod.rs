@@ -46,6 +46,8 @@ pub struct BuildingsConfig {
     pub node_cost_mult: f32,
     /// Множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Движка.
     pub engine_cost_mult: f32,
+    /// Сколько секунд руина уничтоженного врагом модуля блокирует слот и разрывает связность базы.
+    pub ruin_sec: f32,
     pub hq: BuildingSpec,
     pub generator: BuildingSpec,
     pub turret: BuildingSpec,

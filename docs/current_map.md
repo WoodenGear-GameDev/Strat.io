@@ -9,7 +9,7 @@
 ## Сквозная цепочка исполнения
 - `node scripts/verify.mjs` → `cargo check --workspace` (`stratio-core`, `stratio-wasm`) → `cargo check wasm32` → `wasm-pack build` (`client/src/wasm-pkg/`) → `tsc --noEmit` + `vite build`.
 - Старт: `index.html` → `main.ts` → `await initWasm()` → `new ClientApp(w, h)` (`BalanceConfig::embedded()`, `BaseGrid`, `EconomyState`, `Camera`, `PointerTracker`, `HotkeyState`) → `mountStage(app, engine)` (`stage.ts`: 3 кольца + круг обзора `455` + Вельцль + 7 открытых гексов, `buildingsLayer`, `hoverContainer`).
-- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, клик-стройка `building::build`) / `key*` (`1–5`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` (`step_income`, `step_repairs`, `WASD`) + `hover_hex()` (`can_place` + `can_afford`) → `applyCamera` + цветное превью.
+- Ввод и кадр: `wheel` / `pointer*` (пан, пинч, клик-стройка `building::build`) / `key*` (`1–5`, `WASD`, `Space`/`Q`/`~`) / `blur` → `ClientApp`; `app.ticker` → `tick_frame(dt <= 0.1)` (`step_income`, `step_repairs`, `step_ruins`, `WASD`) + `hover_hex()` (`can_place` + `can_afford`) → `applyCamera` + цветное превью.
 
 ## Живые файлы в репозитории
 
@@ -19,14 +19,15 @@
 | `Cargo.toml` | Корневой Rust-воркспейс (`crates/stratio-core`, `crates/stratio-wasm`). |
 | `scripts/verify.mjs` | Адаптивный гейт сборки (`cargo check`, `wasm-pack`, `tsc`, `vite build`). |
 | `balance/world.toml` | Параметры мира: `hex_size`, 3 кольца, `zone_base_radius`, `base_vision_extra`, `camera_wasd_speed`. |
-| `balance/buildings.toml` | Характеристики 6 видов модулей × 3 уровня (`cost`, `essence_cost`, `hp`, `energy_cap`, `income_per_sec`, `1.45`). |
+| `balance/buildings.toml` | Характеристики 6 видов модулей × 3 уровня (`cost`, `essence_cost`, `hp`, `energy_cap`, `income_per_sec`, `1.45`, `ruin_sec`). |
 | `balance/economy.toml` | Параметры экономики: `starting_energy`, возвраты продажи (`75%/50%`) и параметры ремонта. |
 | `crates/stratio-core/Cargo.toml` | Общее игровое ядро (`edition = "2024"`, `serde`, `toml`). |
 | `crates/stratio-core/src/lib.rs` | Точка входа `stratio-core`: модули `building`, `config`, `economy`, `grid` и реэкспорт `BalanceConfig`. |
-| `crates/stratio-core/src/building/mod.rs` | Подключает и реэкспортирует `model`, `placement` и `upgrade`. |
-| `crates/stratio-core/src/building/model.rs` | `BuildingKind`, `SlotId`, `Building` (уровень, HP, вложения, ремонт) и `BaseGrid` (`rebuild_open_hexes`). |
-| `crates/stratio-core/src/building/placement.rs` | Статическая таблица `HEX_EDGES`, запрет Узла до Ядра Lv3 и правило общего ребра `can_place`. |
-| `crates/stratio-core/src/building/upgrade.rs` | Операции базы: `build`, `can_upgrade`, `upgrade` (`min(hq_lvl+1, 3)`), `sell` (`75%/50%`), `start_repair`, `step_repairs`. |
+| `crates/stratio-core/src/building/mod.rs` | Подключает и реэкспортирует `cascade`, `model`, `placement` и `upgrade`. |
+| `crates/stratio-core/src/building/cascade.rs` | BFS-каскад от Ядра (`collapse_disconnected`), вражеское разрушение (`destroy_building`) и таймер руин (`step_ruins`). |
+| `crates/stratio-core/src/building/model.rs` | `BuildingKind`, `SlotId`, `Building` (уровень, HP, вложения, ремонт) и `BaseGrid` (`ruins`, `rebuild_open_hexes`). |
+| `crates/stratio-core/src/building/placement.rs` | Таблица `HEX_EDGES`, `adjacent_live_slots`, запрет Узла до Ядра Lv3, блокировка руинами и `can_place`. |
+| `crates/stratio-core/src/building/upgrade.rs` | Операции базы: `build`, `can_upgrade`, `upgrade`, `sell` (с каскадом без руин), `start_repair`, `step_repairs`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит `world.toml`, `buildings.toml` и `economy.toml`. |
 | `crates/stratio-core/src/economy/mod.rs` | `EconomyState` (Энергия до `energy_cap`, Эссенция), пассивный доход и цены (`1.45^N`). |
 | `crates/stratio-core/src/grid/mod.rs` | Подключает и реэкспортирует `axial`, `rhombus` и `welzl`. |
@@ -46,5 +47,5 @@
 | `client/src/renderer/stage.ts` | Сцена PixiJS (`world`, кольца, открытая сетка, `buildingsLayer`, цветное превью) и события к `ClientApp`. |
 
 ## Текущий статус
-- **Микрошаг A.3.4 завершён:** добавлены `balance/buildings.toml`, `balance/economy.toml`, `Building` с уровнями/HP/ремонтом, `EconomyState` (доход до `energy_cap` без оверкапа, `1.45^N`), `build`/`upgrade`/`sell`/`repair` и стыковка с `ClientApp`.
-- Следующий микрошаг — **A.3.5** (BFS-каскад обрушения `grid/cascade.rs` и руины `3.0` с).
+- **Микрошаг A.3.5 завершён:** добавлены BFS-каскад обрушения `building/cascade.rs`, руины `3.0` с (`ruins: HashMap<SlotId, f32>` в `BaseGrid`), блокировка слотов руинами, каскад при `sell` (без возврата и руин), `destroy_building` и тик `step_ruins` в `ClientApp`.
+- Следующий микрошаг — **A.3.6** (инструменты клик/свайп `Стройка`/`Апгрейд`/`Ремонт`/`Продажа` и визуал в песочнице).
