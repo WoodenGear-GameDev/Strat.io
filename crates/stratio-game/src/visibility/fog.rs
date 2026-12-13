@@ -10,9 +10,9 @@ use stratio_core::grid;
 use stratio_core::movement::{self, VisionArea};
 use stratio_core::world::{PlayerBase, WorldState};
 use stratio_protocol::{
-    BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing, LeaderboardEntry,
-    MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, RedFogMarker, RepairSnapshot,
-    RuinSnapshot, TopLeaderMarker, WorldSnapshot,
+    AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
+    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, RedFogMarker,
+    RepairSnapshot, RuinSnapshot, TopLeaderMarker, WorldSnapshot,
 };
 
 /// Деградирует `SquadTarget::Entity` в `SquadTarget::Point(last_x, last_y)`, если целевой враг
@@ -179,6 +179,21 @@ pub fn build_player_snapshot(
         })
         .collect();
 
+    let attractors: Vec<AttractorSnapshot> = world
+        .attractors()
+        .iter()
+        .map(|a| AttractorSnapshot {
+            id: a.id,
+            ring: a.ring,
+            x: a.x,
+            y: a.y,
+            radius: a.radius,
+            hp: a.hp,
+            max_hp: a.max_hp,
+            telegraph_remaining_sec: a.telegraph_remaining_sec,
+        })
+        .collect();
+
     let squad_target = match my_base.squad_target {
         SquadTarget::None => None,
         SquadTarget::Point { x, y } => Some((x, y)),
@@ -196,6 +211,7 @@ pub fn build_player_snapshot(
         under_attack: my_base.last_attacked_sec < 1.0,
         bases: visible_bases,
         drones: visible_drones,
+        attractors,
         hitscan_shots,
         melee_hits,
         top_leaders,

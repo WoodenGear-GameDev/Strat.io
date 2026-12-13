@@ -246,7 +246,12 @@ function bindStageEvents(
     updateHover(hoverContainer, hoverFull, hoverRhombuses, engine);
     drawSquadArcAndReticle(routeLayer, engine.squad_target_arc());
     drawDrones(dronesLayer, engine.drones(), meleeOffsets);
-    fxState.draw(fxLayer, engine.shields_flat(), engine.teleport_preview_flat());
+    fxState.draw(
+      fxLayer,
+      engine.shields_flat(),
+      engine.teleport_preview_flat(),
+      engine.attractors_flat(),
+    );
     drawFogOfWar(fogLayer, mapRadius, engine.vision_circles_flat());
   });
 }

@@ -193,6 +193,32 @@ impl ClientApp {
         views::build_minimap_flat(self.base_origin, &self.squad, &self.net)
     }
 
+    /// Возвращает все Аттракторы плоским массивом по 6 `f32`:
+    /// `[x, y, radius, hp_ratio, telegraph_progress, ring, ...]`.
+    /// `telegraph_progress == 0.0` означает активный маяк; `> 0.0` — идёт 20-секундный телеграф.
+    pub fn attractors_flat(&self) -> Vec<f32> {
+        let total_telegraph = self.balance.pve.attractor.telegraph_sec.max(0.1);
+        let attractors = self.net.attractors();
+        let mut out = Vec::with_capacity(attractors.len() * 6);
+        for a in attractors {
+            let hp_ratio = (a.hp / a.max_hp.max(1.0)).clamp(0.0, 1.0);
+            let telegraph_progress = if a.telegraph_remaining_sec > 0.0 {
+                (1.0 - a.telegraph_remaining_sec / total_telegraph).clamp(0.01, 1.0)
+            } else {
+                0.0
+            };
+            out.extend_from_slice(&[
+                a.x,
+                a.y,
+                a.radius,
+                hp_ratio,
+                telegraph_progress,
+                a.ring as f32,
+            ]);
+        }
+        out
+    }
+
     /// Забирает накопленные `HitscanShot` плоским массивом по 6 `f32`:
     /// `[from_x, from_y, to_x, to_y, weapon_type, owner_color, ...]`.
     pub fn take_hitscan_shots_flat(&mut self) -> Vec<f32> {

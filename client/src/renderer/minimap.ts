@@ -16,6 +16,8 @@ const PLAYER_CSS_COLORS: ReadonlyArray<string> = [
   "#f472b6",
 ];
 
+const ATTRACTOR_CSS_COLORS: ReadonlyArray<string> = ["#38bdf8", "#f59e0b", "#e879f9"];
+
 export interface MinimapHandle {
   draw(): void;
 }
@@ -115,6 +117,34 @@ export function mountMinimap(
       ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+    }
+
+    // 3.5. Аттракторы и их 20-секундные телеграфы (ромб цветом кольца поверх тумана).
+    const attractors = engine.attractors_flat();
+    for (let i = 0; i + 5 < attractors.length; i += 6) {
+      const ax = half + attractors[i] * scale;
+      const ay = half + attractors[i + 1] * scale;
+      const isTelegraph = attractors[i + 4] > 0;
+      const ring = Math.round(attractors[i + 5]);
+      const color = ATTRACTOR_CSS_COLORS[ring] ?? "#38bdf8";
+      const s = isTelegraph ? 4.5 : 5.5;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay - s);
+      ctx.lineTo(ax + s, ay);
+      ctx.lineTo(ax, ay + s);
+      ctx.lineTo(ax - s, ay);
+      ctx.closePath();
+      if (isTelegraph) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = color;
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
     // 4. Своя база (белая точка) и цель отряда (голубой крестик).

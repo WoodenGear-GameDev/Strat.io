@@ -189,6 +189,20 @@ pub struct RedFogMarker {
     pub y: f32,
 }
 
+/// Разрушаемый PvE-Аттрактор (или его 20-секундный телеграф) в сетевом снимке.
+/// Передаётся всем игрокам поверх тумана войны (для глобального телеграфа и миникарты).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct AttractorSnapshot {
+    pub id: u32,
+    pub ring: u8,
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub telegraph_remaining_sec: f32,
+}
+
 /// Снимок мира для одного игрока на конкретном тике сервера (`20` Гц).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorldSnapshot {
@@ -203,6 +217,7 @@ pub struct WorldSnapshot {
     pub under_attack: bool,
     pub bases: Vec<BaseSnapshot>,
     pub drones: Vec<DroneSnapshot>,
+    pub attractors: Vec<AttractorSnapshot>,
     pub hitscan_shots: Vec<HitscanShot>,
     pub melee_hits: Vec<MeleeHit>,
     pub top_leaders: Vec<TopLeaderMarker>,

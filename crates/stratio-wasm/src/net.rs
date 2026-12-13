@@ -10,9 +10,9 @@ use stratio_core::drone::{DroneKind, SquadTarget};
 use stratio_core::economy::EconomyState;
 use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_protocol::{
-    BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, HitscanShot, IntruderPing, LeaderboardEntry,
-    MeleeHit, NetBuildingKind, NetDroneKind, NetSlot, PROTOCOL_VERSION, RedFogMarker, ServerMsg,
-    TopLeaderMarker,
+    AttractorSnapshot, BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, HitscanShot,
+    IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot,
+    PROTOCOL_VERSION, RedFogMarker, ServerMsg, TopLeaderMarker,
 };
 
 use crate::camera::Camera;
@@ -64,6 +64,7 @@ pub struct NetClient {
     pending_tp: Option<(f32, f32)>,
     other_bases: Vec<BaseSnapshot>,
     drones: Vec<DroneSnapshot>,
+    attractors: Vec<AttractorSnapshot>,
     hitscan_shots: Vec<HitscanShot>,
     melee_hits: Vec<MeleeHit>,
     top_leaders: Vec<TopLeaderMarker>,
@@ -92,6 +93,7 @@ impl NetClient {
             pending_tp: None,
             other_bases: Vec::new(),
             drones: Vec::new(),
+            attractors: Vec::new(),
             hitscan_shots: Vec::new(),
             melee_hits: Vec::new(),
             top_leaders: Vec::new(),
@@ -119,6 +121,7 @@ impl NetClient {
         self.game_over = None;
         self.other_bases.clear();
         self.drones.clear();
+        self.attractors.clear();
         self.hitscan_shots.clear();
         self.melee_hits.clear();
         self.top_leaders.clear();
@@ -205,6 +208,10 @@ impl NetClient {
 
     pub fn red_fog(&self) -> &[RedFogMarker] {
         &self.red_fog
+    }
+
+    pub fn attractors(&self) -> &[AttractorSnapshot] {
+        &self.attractors
     }
 
     pub fn leaderboard(&self) -> &[LeaderboardEntry] {
@@ -425,6 +432,7 @@ impl NetClient {
                     None => SquadTarget::None,
                 };
                 self.drones = snap.drones;
+                self.attractors = snap.attractors;
                 self.hitscan_shots.extend(snap.hitscan_shots);
                 self.melee_hits.extend(snap.melee_hits);
                 self.top_leaders = snap.top_leaders;

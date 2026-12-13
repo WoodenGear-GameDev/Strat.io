@@ -17,10 +17,10 @@
 | :--- | :--- |
 | `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 4 крейта воркспейса, адаптивный гейт сборки. |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
-| `balance/{drones,combat}.toml` | 3 типа дронов, давление колец, 3 режима Турели, контактный бой, награды, красный туман. |
-| `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (всё PvP, `MatchLeaderboard`, `GameOver`), `WorldSnapshot`, `postcard`. |
-| `crates/stratio-core/{Cargo.toml,src/lib.rs}` | Чистое ядро (`building`, `combat`, `config`, `drone`, `economy`, `grid`, `movement`, `world`). |
-| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 5 `balance/*.toml`. |
+| `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
+| `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (PvP, `AttractorSnapshot`, `MatchLeaderboard`, `GameOver`), `WorldSnapshot`, `postcard`. |
+| `crates/stratio-core/{Cargo.toml,src/lib.rs}` | Чистое ядро (`attractor`, `building`, `combat`, `config`, `drone`, `economy`, `grid`, `movement`, `pve`, `world`). |
+| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
 | `crates/stratio-core/src/economy/mod.rs` | `EconomyState` (Энергия до `energy_cap`, Эссенция), пассивный доход и `1.45^N`. |
 | `crates/stratio-core/src/building/{mod,model,placement}.rs` | `BuildingKind`, `SlotId`, `Building` (Казарма/Турель), `BaseGrid`, правило общего ребра. |
 | `crates/stratio-core/src/building/{upgrade,cascade}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, BFS-каскад и руины `3.0` с. |
@@ -30,18 +30,20 @@
 | `crates/stratio-core/src/movement/{push,teleport}.rs` | Скольжение баз дисками (`40/50`), щиты (`+18`), Гиперпрыжок (`1.05` с) и `collect_player_vision`. |
 | `crates/stratio-core/src/combat/{mod,los,targeting}.rs` | Raycast LoS, `Shared Breach Target`, самооборона `<= 65` px, приоритет Титана, перевод фокуса к Ядру. |
 | `crates/stratio-core/src/combat/{hitscan,melee,destroy}.rs` | `hitscan` (3 режима Турели + Стрелок), `melee` + отскок, разрушения, награды, `GameOver`, красный туман. |
-| `crates/stratio-core/src/world/{mod,spawn,state}.rs` | Спираль подсолнуха Фогеля, `PlayerBase` и полный 6-фазный цикл тика `WorldState::step_tick`. |
+| `crates/stratio-core/src/pve/{mod,rewards}.rs` | `PveRewardPayout` и общая формула дележа прямых PvE-наград `75% / 25%` (`>= 15%`). |
+| `crates/stratio-core/src/attractor/{mod,model,damage}.rs` | `Attractor` с HP/телеграфом, выбор кольца/точки, PvE-бой Турелей/дронов и выдача наград. |
+| `crates/stratio-core/src/world/{mod,spawn,state}.rs` | Спираль подсолнуха, `PlayerBase`, `RoomAction`, цикл тика и спавн/телеграф Аттракторов. |
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, таймаут `Join`, цикл `20` Гц, команды PvP, `MatchLeaderboard` (`1` Гц) и `GameOver`. |
-| `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны (Anti-MapHack), деградация `Entity`, Топ-3, `intruder_ping`, красный туман. |
+| `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны (Anti-MapHack), деградация `Entity`, Топ-3, `intruder_ping`, красный туман, Аттракторы. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | Тонкий фасад `ClientApp` (без оффлайн-песочницы; связывает `views`, `tools`, `squad`, `camera`, `net`). |
 | `crates/stratio-wasm/src/{views,tools,squad}.rs` | DTO/буферы PixiJS, `ActiveTool` (`TeleportAim`), отряд, выбор врага, режимы Казармы/Турели. |
 | `crates/stratio-wasm/src/{net,camera}.rs` | `NetClient` (`pending_cmds`, `pendingTp`, боевые события) и `Camera` (`follow_transfer`, `allowVisionClamp`). |
 | `crates/stratio-wasm/src/input/{mod,brush,double_tap,pointer,hotkeys}.rs` | `PointerEvent`, свайп-кисть, тач-дабл-тап и хоткеи (`1–5`, `U/R/X/T`, `Q/E/Tab/Space/F/H`). |
 | `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), канвас, миникарта, HUD и `GameOver`. |
 | `client/src/main.ts`, `client/src/transport/ws.ts` | Инициализация WASM/PixiJS, безусловный WebSocket к `stratio-game`, панель HUD `120` мс. |
-| `client/src/renderer/{stage,drones,fx,fog,minimap}.ts` | `stage.ts` (базы + HP), `drones.ts`, `fx.ts` (трассеры/щиты/ТП), `fog.ts` (`cut()`), `minimap.ts`. |
+| `client/src/renderer/{stage,drones,fx,fog,minimap}.ts` | `stage.ts` (базы + HP), `drones.ts`, `fx.ts` (трассеры/щиты/ТП/Аттракторы), `fog.ts`, `minimap.ts` (+ Аттракторы). |
 
 ## Текущий статус
 - **Трек A (Этапы A.1–A.6) завершён:** полный PvP-геймплей (3 режима Турели + `hitscan`, контактный отскок `melee`, щиты `40/15` с, Движки, гравитация колец, Гиперпрыжок + `pendingTp` + `follow_transfer`, смерть Ядра + `GameOver`, серверный + визуальный туман войны, миникарта, лидерборд матча). Оффлайн-песочница удалена.
-- Далее — ревью диффа A.6, коммит/пуш и переход к Треку B (UI + `stratio-meta`) / Треку C (PvE + боты).
+- **Трек C (Этап C.2 завершён):** разрушаемые Аттракторы с HP (`10k/20k/38k`), 20-секундный телеграф, бой, прямые награды `75% / 25%`, отображение на арене и миникарте. Далее — Этап C.3 (Улей, PvP-боты и директор).

@@ -46,6 +46,7 @@
     │   │   ├── movement/           # engine.rs, teleport.rs, push.rs (диски Ядра/Узлов)
     │   │   ├── drone/              # model.rs, spawner.rs, steering.rs
     │   │   ├── combat/             # targeting.rs (Shared Breach + next_focus), los.rs, hitscan.rs, melee.rs
+    │   │   ├── pve/                # (добавляется на Треке C) rewards.rs (общий расчёт PvE-наград 75%/25%)
     │   │   ├── attractor/          # (добавляется на Треке C) model.rs, damage.rs (разрушаемые HP-Аттракторы)
     │   │   └── ai/                 # (добавляется на Треке C) mod.rs (AiState + collect_ai_commands), pvp_bot.rs, hive.rs, director.rs
     │   ├── stratio-protocol/src/   # Общие сетевые контракты и подпись токена
@@ -89,7 +90,7 @@
   1. удаляются `projectile_speed` (переход на чистый `hitscan`);
   2. удаляются параметры `EssenceOrb` (отказ от физических орбов);
   3. задаётся `turret_reconfig_sec = 0.0` (мгновенная смена режима Турели);
-  4. удаляются мёртвые legacy-поля `pve` (`hive_intruder_aggro_range`, `hive_wave_size`, скалярные дубликаты `attractor_hp`, `attractor_trophy_reward`, `attractor_energy_reward`).
+  4. удаляются мёртвые legacy-поля `pve` (`hive_intruder_aggro_range`, `hive_target_nodes`, скалярные дубликаты `attractor_hp`, `attractor_trophy_reward`, `attractor_energy_reward`).
 - **Новые системные поля `balance/world.toml`** (отсутствуют в `balance.json`):
   1. отступ `R_dock` (`welzl_r + 1.5 * hex_size`);
   2. параметры спирали подсолнуха для спавна (`N = 64–128`, `R_min`, `R_max`);

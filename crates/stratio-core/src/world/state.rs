@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use crate::attractor::{self, Attractor};
 use crate::building::{self, BaseGrid, SlotId};
 use crate::combat::{self, GameOverEvent, HitscanShotEvent, MeleeHitEvent, RedFogSpot};
 use crate::config::BalanceConfig;
@@ -70,14 +71,24 @@ impl PlayerBase {
     }
 }
 
+/// Системное действие жизненного цикла комнаты, недоступное обычным игрокам (`docs/architecture.md` §9).
+/// Новые варианты (`SpawnBot`, `DespawnBot`, `SpawnHive`) добавляются Just-In-Time на Этапе C.3.
+pub enum RoomAction {
+    /// Спавнит новый разрушаемый Аттрактор в кольце `ring` (`0..=2`) в точке `(x, y)`.
+    SpawnAttractor { ring: u8, x: f32, y: f32 },
+}
+
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
 pub struct WorldState {
     tick: u32,
     next_player_id: u32,
     next_drone_id: u32,
+    next_attractor_id: u32,
     spawn_anchors: Vec<SpawnPoint>,
     bases: HashMap<u32, PlayerBase>,
     drones: Vec<Drone>,
+    attractors: Vec<Attractor>,
+    attractor_spawn_timer_sec: f32,
     red_fog: Vec<RedFogSpot>,
     last_hitscan_shots: Vec<HitscanShotEvent>,
     last_melee_hits: Vec<MeleeHitEvent>,
@@ -97,9 +108,12 @@ impl WorldState {
             tick: 0,
             next_player_id: 1,
             next_drone_id: 1,
+            next_attractor_id: 1,
             spawn_anchors,
             bases: HashMap::new(),
             drones: Vec::new(),
+            attractors: Vec::new(),
+            attractor_spawn_timer_sec: balance.pve.attractor.initial_delay_sec,
             red_fog: Vec::new(),
             last_hitscan_shots: Vec::new(),
             last_melee_hits: Vec::new(),
@@ -121,6 +135,24 @@ impl WorldState {
 
     pub fn drones(&self) -> &[Drone] {
         &self.drones
+    }
+
+    pub fn attractors(&self) -> &[Attractor] {
+        &self.attractors
+    }
+
+    /// Исполняет системное действие жизненного цикла комнаты (`RoomAction`).
+    pub fn apply_room_action(&mut self, action: RoomAction, balance: &BalanceConfig) {
+        match action {
+            RoomAction::SpawnAttractor { ring, x, y } => {
+                if self.attractors.len() >= balance.pve.attractor.max_active {
+                    return;
+                }
+                let id = self.next_attractor_id;
+                self.next_attractor_id += 1;
+                self.attractors.push(Attractor::new(id, ring, x, y, balance));
+            }
+        }
     }
 
     pub fn red_fog(&self) -> &[RedFogSpot] {
@@ -145,8 +177,9 @@ impl WorldState {
             return None;
         }
 
-        let existing_centers: Vec<(f32, f32)> =
+        let mut existing_centers: Vec<(f32, f32)> =
             self.bases.values().map(|b| (b.x, b.y)).collect();
+        existing_centers.extend(self.attractors.iter().map(|a| (a.x, a.y)));
         let player_id = self.next_player_id;
         self.next_player_id += 1;
 
@@ -374,7 +407,8 @@ impl WorldState {
         self.last_hitscan_shots.clear();
         self.last_melee_hits.clear();
 
-        // Фаза 2: таймеры, экономика, ремонты, руины и спавн Казарм.
+        // Фаза 2: таймеры, экономика, ремонты, руины, спавн Казарм и Аттракторы.
+        self.step_attractors(dt_sec, balance);
         for base in self.bases.values_mut() {
             base.survival_sec += dt_sec;
             base.spawn_shield_sec = (base.spawn_shield_sec - dt_sec).max(0.0);
@@ -411,11 +445,20 @@ impl WorldState {
             .collect();
         movement::push_drones_out_of_shields(&mut self.drones, &shielded, balance);
 
-        // Фаза 4: бой (`hitscan` + контактный `melee`).
-        let (shots, mut hits) = combat::step_hitscan(&mut self.bases, &mut self.drones, dt_sec, balance);
-        let (melee_events, melee_hits) =
+        // Фаза 4: бой (`hitscan` + контактный `melee` + PvE-бой против активных Аттракторов).
+        let (mut shots, mut hits) =
+            combat::step_hitscan(&mut self.bases, &mut self.drones, dt_sec, balance);
+        let (mut melee_events, melee_hits) =
             combat::step_melee(&mut self.bases, &mut self.drones, dt_sec, balance);
         hits.extend(melee_hits);
+        attractor::step_attractor_combat(
+            &mut self.bases,
+            &mut self.drones,
+            &mut self.attractors,
+            &mut shots,
+            &mut melee_events,
+            balance,
+        );
         self.last_hitscan_shots = shots;
         self.last_melee_hits = melee_events;
 
@@ -541,5 +584,51 @@ impl WorldState {
                 movement::carry_patrol_drones(id, old_x, old_y, dx, dy, zr, &mut self.drones);
             }
         }
+    }
+
+    /// Тикает телеграфы существующих Аттракторов и запускает спавн нового, когда слот свободен.
+    fn step_attractors(&mut self, dt_sec: f32, balance: &BalanceConfig) {
+        for attr in &mut self.attractors {
+            attr.step_telegraph(dt_sec);
+        }
+
+        if self.attractors.len() >= balance.pve.attractor.max_active {
+            return;
+        }
+
+        self.attractor_spawn_timer_sec -= dt_sec;
+        if self.attractor_spawn_timer_sec > 0.0 {
+            return;
+        }
+
+        // Подсчитываем число живых баз в каждом из 3 колец и наличие в них Аттрактора.
+        let mut players_in_ring = [0usize; 3];
+        let mut occupied: Vec<(f32, f32)> = Vec::with_capacity(self.bases.len() + self.attractors.len());
+        for base in self.bases.values() {
+            let r = base.x.hypot(base.y);
+            let ring_idx = if r <= balance.world.ring1_radius {
+                0
+            } else if r <= balance.world.ring2_radius {
+                1
+            } else {
+                2
+            };
+            players_in_ring[ring_idx] += 1;
+            occupied.push((base.x, base.y));
+        }
+
+        let mut has_attractor = [false; 3];
+        for attr in &self.attractors {
+            has_attractor[(attr.ring.min(2)) as usize] = true;
+            occupied.push((attr.x, attr.y));
+        }
+
+        let seed = (self.tick as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            ^ (self.next_attractor_id as u64);
+        let ring = attractor::pick_spawn_ring(players_in_ring, has_attractor, seed);
+        let (x, y) = attractor::pick_spawn_position(ring, &occupied, balance, seed ^ 0xA5A5_5A5A);
+
+        self.apply_room_action(RoomAction::SpawnAttractor { ring, x, y }, balance);
+        self.attractor_spawn_timer_sec = balance.pve.attractor.spawn_interval_sec;
     }
 }
