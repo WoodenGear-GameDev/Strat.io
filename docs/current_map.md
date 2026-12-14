@@ -35,7 +35,7 @@
 | `crates/stratio-core/src/pve/{mod,rewards}.rs` | `PveRewardPayout` и общая формула дележа прямых PvE-наград `75% / 25%` (`>= 15%`). |
 | `crates/stratio-core/src/attractor/{mod,model,state,damage}.rs` | `AttractorState` + `Attractor` с HP/телеграфом, выбор кольца/точки, PvE-бой и награды. |
 | `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и спавн/логика Улья. |
-| `crates/stratio-core/src/ai/pvp_bot/{mod,build,tactics,mobility}.rs` | PvP-боты: 7 архетипов, фокус `Base`/`Squad`, стройка/`Sell`, 6 миссий, туман, Турели, Движки/ТП. |
+| `crates/stratio-core/src/ai/pvp_bot/{mod,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: `BotView`, фокус `Base`/`Squad`, резерв, стройка/`Sell`, 6 миссий, режимы Турелей, кайт/ТП. |
 | `crates/stratio-core/src/world/{mod,command,spawn,state}.rs` | `GameCommand`, `RoomAction`, спираль подсолнуха и тонкий контейнер `WorldState`/`PlayerBase`. |
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, `Join`, цикл `20` Гц (+ TPS и Фаза 1 `AiState`), лидерборд и `GameOver`. |
@@ -51,5 +51,5 @@
 | `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,types}.ts` | Арена (`100` px сетка, 3 кольца + `r_eq`), 6 зданий, 3 дрона, FX (+ Аттракторы), туман, миникарта. |
 
 ## Текущий статус
-- **Трек A + Фазы 1–3 + Трек C (C.1–C.3) объединены:** полный PvP-геймплей, явные конечные автоматы, 60 FPS сглаживание, DOM-HUD + визуал прототипа, измерение TPS, Аттракторы с HP (`75%/25%`), 3 аванпоста Улья, директор (`15` участников) и PvP-боты (`7` архетипов, честный туман войны).
-- **Этап B.2.3 завершён:** `stratio-meta` — `POST /internal/heartbeat` (`15` с) и `POST /api/join` (подписанный `HS256` `join_token`).
+- **Трек A + Фазы 1–3 + Трек C (C.1–C.3d):** полный PvP-геймплей, явные FSM, feature-first `WorldState` (`tick.rs`), DOM-HUD, TPS, Аттракторы (`75%/25%`), 3 Улья (фикс `Shooter` + спавн в `hive.rs`), директор (`15`) и чистые PvP-боты (`BotView`, 6 миссий, Турели, кайт/ТП).
+- **Этап B.1 + B.2.3:** модульный DOM-HUD (`hud.css`) поверх `HudBridge` и `stratio-meta` (`heartbeat` `15` с + `POST /api/join`).

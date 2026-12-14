@@ -2,7 +2,7 @@
 //! Опирается на docs/architecture.md §5 и §7.
 
 mod command;
-mod spawn;
+pub(crate) mod spawn;
 mod state;
 
 pub use command::GameCommand;

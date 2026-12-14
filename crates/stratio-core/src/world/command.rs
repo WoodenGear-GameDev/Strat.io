@@ -59,6 +59,7 @@ pub enum GameCommand {
         target_player_id: u32,
         slot: SlotId,
     },
+    ClearFocus,
 }
 
 /// Исполняет одну команду `GameCommand` от имени участника `player_id`.
@@ -124,6 +125,13 @@ pub fn apply_command(
             target_player_id,
             slot,
         } => combat::set_manual_focus(&mut world.bases, player_id, target_player_id, slot),
+        GameCommand::ClearFocus => {
+            let Some(base) = world.bases.get_mut(&player_id) else {
+                return false;
+            };
+            base.combat.manual_focus = None;
+            true
+        }
         GameCommand::Build { slot, kind } => {
             let Some(base) = world.bases.get_mut(&player_id) else {
                 return false;

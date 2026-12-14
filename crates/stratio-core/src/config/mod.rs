@@ -273,7 +273,12 @@ pub struct HiveConfig {
     pub target_barracks: usize,
     pub target_generators: usize,
     pub energy_cap: f32,
+    pub tactic_interval_sec: f32,
     pub regrow_interval_sec: f32,
+    pub regrow_jitter_sec: f32,
+    pub repair_hp_threshold: f32,
+    pub turret_priority_bias_px: f32,
+    pub aggro_base_pad_px: f32,
     /// Пауза регенерации и ремонта Улья после получения урона (в секундах).
     pub combat_pause_sec: f32,
     pub respawn_sec: f32,
@@ -327,6 +332,7 @@ pub struct BotPacingConfig {
     pub combat_ready_exit_hp: f32,
     pub combat_ready_enter_energy: f32,
     pub max_actions_per_focus: u8,
+    pub urgent_return_to_base_sec: f32,
 }
 
 /// Параметры развития базы и энергобаланса PvP-бота (`balance/ai.toml`, секция `[base_build]`).
@@ -337,11 +343,19 @@ pub struct BotMacroConfig {
     pub lv1_reserve_cap_ratio: f32,
     pub lv23_reserve_cap_ratio: f32,
     pub idle_reserve_mult: f32,
+    pub escape_tp_reserve_ratio: f32,
+    pub escape_tp_estimate_dist_px: f32,
+    pub escape_min_preservation: f32,
     pub early_no_reserve_buildings: usize,
     pub barracks_resume_buffer: f32,
     pub barracks_adapt_interval_sec: f32,
+    pub gen_stop_energy_ratio: f32,
+    pub repair_hp_range: [f32; 2],
+    pub hq_lv2_buildings_range: [usize; 2],
+    pub hq_lv3_buildings_range: [usize; 2],
     pub hq_essence_reserve_tech_rush: f32,
     pub hq_essence_reserve_ratio: f32,
+    pub early_shooter_save_ratio: f32,
     pub engine_min_combat_modules: usize,
     pub engine_per_combat_modules: usize,
     pub engine_build_speed_ratio: f32,
@@ -352,7 +366,14 @@ pub struct BotMacroConfig {
 #[derive(Deserialize)]
 pub struct BotTacticsConfig {
     pub memory_ttl_sec: f32,
+    pub drone_power: [f32; 3],
+    pub turret_power: [f32; 3],
+    pub hive_min_defense_power: f32,
+    pub siege_win_ratio_range: [f32; 2],
     pub retreat_scan_radius: f32,
+    pub retreat_power_ratio_range: [f32; 2],
+    pub inner_ring_max_depth_range: [f32; 2],
+    pub hq_finish_focus_hp: f32,
     pub finish_no_retreat_hp: f32,
     pub finish_no_defend_hp: f32,
     pub mission_switch_mult: f32,
@@ -363,6 +384,11 @@ pub struct BotTacticsConfig {
     pub order_antispam_dist: f32,
     pub order_antispam_sec: f32,
     pub beacon_telegraph_lead_sec: f32,
+    pub turret_low_energy_ratio: f32,
+    pub kite_min_speed: f32,
+    pub escape_engine_min_speed: f32,
+    pub escape_hq_hp_range: [f32; 2],
+    pub attack_tp_post_turret_sec: f32,
     pub teleport_jitter_px: f32,
 }
 

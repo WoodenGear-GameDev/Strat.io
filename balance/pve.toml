@@ -31,7 +31,12 @@ target_generators = 8
 energy_cap = 900.0
 
 # Регенерация/ремонт, пауза под огнём, респавн и боевые пороги стража Кольца 1.
+tactic_interval_sec = 0.4
 regrow_interval_sec = 2.5
+regrow_jitter_sec = 0.25
+repair_hp_threshold = 0.85
+turret_priority_bias_px = 200.0
+aggro_base_pad_px = 220.0
 combat_pause_sec = 8.0
 respawn_sec = 25.0
 aggro_range = 650.0
