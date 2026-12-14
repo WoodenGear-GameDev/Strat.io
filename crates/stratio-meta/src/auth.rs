@@ -233,7 +233,7 @@ async fn issue_session(pool: &SqlitePool, account_id: i64) -> Result<String, sql
 }
 
 /// Достаёт значение cookie `stratio_session` из заголовка `Cookie`.
-fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn extract_session_cookie(headers: &HeaderMap) -> Option<String> {
     for header_value in headers.get_all(header::COOKIE) {
         let Ok(cookie_str) = header_value.to_str() else {
             continue;

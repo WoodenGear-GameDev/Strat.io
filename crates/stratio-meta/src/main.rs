@@ -6,6 +6,7 @@
 
 mod auth;
 mod db;
+mod matchmaking;
 
 use axum::Router;
 use axum::extract::State;
@@ -48,7 +49,8 @@ async fn main() {
     let app = Router::new()
         .route("/health", get(health_handler))
         .with_state(pool.clone())
-        .merge(auth::router(pool))
+        .merge(auth::router(pool.clone()))
+        .merge(matchmaking::router(pool))
         .layer(cors);
 
     let listener = tokio::net::TcpListener::bind(&addr)

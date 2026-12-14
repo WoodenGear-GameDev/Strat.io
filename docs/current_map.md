@@ -4,7 +4,7 @@
 
 ## Точка входа
 - Сервер игры: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` временно `true`).
-- Мета-сервер: `cargo run -p stratio-meta` → `http://127.0.0.1:8080` (`GET /health`, `/api/auth/*`).
+- Мета-сервер: `cargo run -p stratio-meta` → `http://127.0.0.1:8080` (`GET /health`, `/api/auth/*`, `/api/join`, `/internal/heartbeat`).
 - Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (подключается к `stratio-game` сразу; опционально `?name=P1&ws=...`).
 - Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
@@ -40,7 +40,7 @@
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, `Join`, цикл `20` Гц (+ TPS и Фаза 1 `AiState`), лидерборд и `GameOver`. |
 | `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны, `GlobalMarkers`, Топ-3/лидерборд (без Ульев), `intruder_ping`, Аттракторы. |
-| `crates/stratio-meta/{Cargo.toml,src/{main,db,auth}.rs}` | Мета-сервер Axum/Tokio: SQLite `WAL`, `GET /health`, CORS, `Argon2id` + cookie-сессии. |
+| `crates/stratio-meta/{Cargo.toml,src/{main,db,auth,matchmaking}.rs}` | Мета-сервер Axum/Tokio: SQLite `WAL`, `GET /health`, CORS, `Argon2id` + cookie, `heartbeat` + `join_token`. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | WASM-контроллер `ClientApp` (`step_frame`, `attractors_flat`, `serde-wasm-bindgen`). |
 | `crates/stratio-wasm/src/{views,hud_view,arena_view}.rs` | `FrameView`/DTO, `UiState`/карточка, периметр `open_hexes`, связи Узлов, перегрев дронов. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание (курс, стволы, тряска). |
@@ -52,4 +52,4 @@
 
 ## Текущий статус
 - **Трек A + Фазы 1–3 + Трек C (C.1–C.3) объединены:** полный PvP-геймплей, явные конечные автоматы, 60 FPS сглаживание, DOM-HUD + визуал прототипа, измерение TPS, Аттракторы с HP (`75%/25%`), 3 аванпоста Улья, директор (`15` участников) и PvP-боты (`7` архетипов, честный туман войны).
-- **Этап B.2.2 завершён:** `stratio-meta` — регистрация/вход/выход/`me` (`Argon2id` + `HttpOnly` cookie) и явный CORS.
+- **Этап B.2.3 завершён:** `stratio-meta` — `POST /internal/heartbeat` (`15` с) и `POST /api/join` (подписанный `HS256` `join_token`).
