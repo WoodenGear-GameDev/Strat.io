@@ -4,7 +4,8 @@
 
 ## Точка входа
 - Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (онлайн-тест: `?dev=1&name=P1`, мок HUD: `?mock=1`).
-- Сервер: `DEV_BYPASS_AUTH=1 cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`).
+- Сервер игры: `DEV_BYPASS_AUTH=1 cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`).
+- Мета-сервер: `cargo run -p stratio-meta` → `http://127.0.0.1:8080` (`GET /health`).
 - Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
 ## Сквозная цепочка исполнения
@@ -15,7 +16,7 @@
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
-| `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 4 крейта воркспейса, адаптивный гейт сборки. |
+| `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 5 крейтов воркспейса, адаптивный гейт сборки. |
 | `balance/world.toml` | `hex_size`, 3 кольца, обзор `455`, `camera_wasd_speed`, `max_players`, спираль спавна. |
 | `balance/{buildings,economy,drones}.toml` | 6 модулей × 3 ур. (Казарма `supply` `3/4/6`), экономика, 3 типа дронов и давление колец. |
 | `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (стройка, Казарма, отряд), `WorldSnapshot`, `DroneSnapshot`, `postcard`. |
@@ -28,6 +29,7 @@
 | `crates/stratio-core/src/world/{mod,spawn,state}.rs` | Спираль подсолнуха Фогеля в Кольце 1, `WorldState`, `PlayerBase`, дроны и `step_tick`. |
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (лимит `4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | `mpsc` + `watch` Drop-oldest, таймаут `Join`, цикл `20` Гц и рассылка `WorldSnapshot`. |
+| `crates/stratio-meta/{Cargo.toml,src/{main,db}.rs}` | Мета-сервер Axum/Tokio: SQLite `WAL` (`accounts`, `sessions` при старте) и `GET /health`. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | Тонкий фасад `ClientApp` для JS/TS (связывает `views`, `tools`, `squad`, `camera`, `net`). |
 | `crates/stratio-wasm/src/{views,tools,squad,net,camera}.rs` | `#[wasm_bindgen]` DTO, `ActiveTool`, `SquadState`, `NetClient`, камеры `База`/`Дроны`. |
 | `crates/stratio-wasm/src/input/{mod,brush,double_tap,pointer,hotkeys}.rs` | Свайп-кисть, тач-дабл-тап, `PointerEvent` (1/2 пальца) и хоткеи ПК. |
@@ -40,4 +42,5 @@
 ## Текущий статус
 - **Этап A.5 завершён:** дроны 3 типов (`balance/drones.toml`), Казарма, полярное руление, давление колец, 4 тактические кнопки, камера `Дроны`, тач-дабл-тап и рендер дронов.
 - **Этап B.1 (B.1.1–B.1.6) завершён:** готовы `HudBridge`, `?mock=1`, `stats`, `toolbar`, `tactical_bar`, `selection`, `leaderboard` и `hud.css`.
-- Следующие шаги — **Этап A.6** (Турель, `hitscan`, Движки, Гиперпрыжок, смерть Ядра) и **Этап B.2** (`stratio-meta`: SQLite без миграций, таблицы + функции записи/чтения).
+- **Этап B.2.1 завершён:** `stratio-meta` (подключение SQLite `WAL`, создание `accounts`/`sessions` при старте, `GET /health`).
+- Следующие шаги — **Этап B.2.2** (запись/чтение БД и auth-роуты) и **Этап A.6** (Турель, `hitscan`, Движки, Гиперпрыжок, смерть Ядра).
