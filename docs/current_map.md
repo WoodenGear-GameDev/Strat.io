@@ -3,13 +3,14 @@
 > Обновляется на Шаге 4 каждого шага (`AGENTS.md` §3). Жёсткий лимит файла — **60 строк**.
 
 ## Точка входа
-- Сервер: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` временно `true`).
+- Сервер игры: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` временно `true`).
+- Мета-сервер: `cargo run -p stratio-meta` → `http://127.0.0.1:8080` (`GET /health`, `/api/auth/*`, `/api/join`, `/internal/heartbeat`).
 - Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (подключается к `stratio-game` сразу; опционально `?name=P1&ws=...`).
 - Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
 
 ## Сквозная цепочка исполнения
 - Старт: `index.html` → `main.ts` (`ClientApp`, `mountStage`, `connectGameSocket`, `mountMinimap`, `mountHudPanel` поверх `HudBridge` `120` мс).
-- Тик/кадр: ввод (`pointer*`/`double_tap`/`key*`/`TeleportConfirm`/ПКМ) → `ClientApp` (предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `Snapshot`/`MatchLeaderboard`/`GameOver` → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` + `hud/panel.ts`.
+- Тик/кадр: ввод (`pointer*`/`double_tap`/`key*`/`TeleportConfirm`/ПКМ) → `ClientApp` (предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `Snapshot`/`MatchLeaderboard`/`GameOver` → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` + `hud/index.ts`.
 
 ## Живые файлы в репозитории
 
@@ -39,6 +40,7 @@
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, `Join`, цикл `20` Гц (+ TPS и Фаза 1 `AiState`), лидерборд и `GameOver`. |
 | `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны, `GlobalMarkers`, Топ-3/лидерборд (без Ульев), `intruder_ping`, Аттракторы. |
+| `crates/stratio-meta/{Cargo.toml,src/{main,db,auth,matchmaking}.rs}` | Мета-сервер Axum/Tokio: SQLite `WAL`, `GET /health`, CORS, `Argon2id` + cookie, `heartbeat` + `join_token`. |
 | `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | WASM-контроллер `ClientApp` (`step_frame`, `attractors_flat`, `serde-wasm-bindgen`). |
 | `crates/stratio-wasm/src/{views,hud_view,arena_view}.rs` | `FrameView`/DTO, `UiState`/карточка, периметр `open_hexes`, связи Узлов, перегрев дронов. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание (курс, стволы, тряска). |
@@ -46,8 +48,9 @@
 | `crates/stratio-wasm/src/input/{mod,gesture,double_tap,hotkeys}.rs` | `GestureTracker` (клик/пан/кисть/пинч), тач-дабл-тап (`360` мс/`38` px) и `HeldMoveKeys`. |
 | `crates/stratio-sim/{Cargo.toml,src/{main,metrics,report,profiler,jsonl}.rs}` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, метрики, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |
 | `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), фон `#121316`, миникарта, DOM-HUD, `GameOver`. |
-| `client/src/{main.ts,transport/ws.ts,hud/{bridge,panel}.ts}` | Старт WASM/PixiJS, WebSocket к `stratio-game`, `HudBridge` и привязка DOM (`120` мс). |
+| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard}.ts}` | Старт WASM/PixiJS, WS к `stratio-game`, стили B.1 (`hud.css`), `HudBridge` и модули DOM-HUD (`120` мс). |
 | `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,types}.ts` | Арена (`100` px сетка, 3 кольца + `r_eq`), 6 зданий, 3 дрона, FX (+ Аттракторы), туман, миникарта. |
 
 ## Текущий статус
 - **Трек A + Фазы 1–3 + Трек C (C.1–C.3d):** полный PvP-геймплей, явные FSM, feature-first `WorldState` (`tick.rs`), DOM-HUD, TPS, Аттракторы (`75%/25%`), 3 Улья (фикс `Shooter` + спавн в `hive.rs`), директор (`15`) и чистые PvP-боты (`BotView`, 6 миссий, Турели, кайт/ТП).
+- **Этап B.1 + B.2.3:** модульный DOM-HUD (`hud.css`) поверх `HudBridge` и `stratio-meta` (`heartbeat` `15` с + `POST /api/join`).
