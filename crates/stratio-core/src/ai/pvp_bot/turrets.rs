@@ -37,7 +37,9 @@ pub fn pick_action(
         .iter()
         .filter_map(|(&slot, b)| {
             let mode = b.turret_mode()?;
-            if b.level < 2 || (in_combat && b.hp < b.max_hp * 0.90) {
+            if b.level < 2
+                || (in_combat && b.hp < b.max_hp * balance.ai.tactics.turret_combat_reconfig_hp)
+            {
                 return None;
             }
             let (lx, ly) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);

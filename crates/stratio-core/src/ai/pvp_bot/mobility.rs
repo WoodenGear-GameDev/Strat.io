@@ -58,7 +58,10 @@ pub fn pick_teleport(
     }
 
     // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, динамический остаток энергии после прыжка).
-    if my_turrets >= 2 && mem.combat_ready && base.combat.last_attacked_sec >= 2.0 {
+    if my_turrets >= 2
+        && mem.combat_ready
+        && base.combat.last_attacked_sec >= balance.ai.tactics.attack_tp_calm_sec
+    {
         let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
         let post_reserve = dynamic_attack_tp_reserve(base, balance);
         for vb in &view.visible_bases {
@@ -153,7 +156,7 @@ pub fn pick_move(
             continue;
         }
         let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
-        if dist > 1500.0 {
+        if dist > balance.ai.tactics.attractor_move_max_dist {
             continue;
         }
         let rival_near = view.visible_bases.iter().any(|vb| {
@@ -306,7 +309,8 @@ fn find_visible_threat(
     if speed >= 120.0 || arch.character.preservation >= 0.40 {
         for d in &view.enemy_drones {
             if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= my_zr + 280.0
-                && (d.kind == DroneKind::Titan || base.combat.last_attacked_sec < 2.0)
+                && (d.kind == DroneKind::Titan
+                    || base.combat.last_attacked_sec < balance.ai.tactics.attack_tp_calm_sec)
             {
                 return Some(d.pos);
             }

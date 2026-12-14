@@ -80,10 +80,14 @@ order_antispam_dist = 110.0
 order_antispam_sec = 3.0
 beacon_telegraph_lead_sec = 15.0
 # Режимы Турелей, кайт на Движках и пороги Гиперпрыжка.
+defense_scan_extra_px = 220.0
 turret_low_energy_ratio = 0.15
+turret_combat_reconfig_hp = 0.90
 kite_min_speed = 55.0
+attractor_move_max_dist = 1500.0
 escape_engine_min_speed = 85.0
 escape_hq_hp_range = [0.42, 0.56]
+attack_tp_calm_sec = 2.0
 attack_tp_post_turret_sec = 5.5
 teleport_jitter_px = 40.0
 

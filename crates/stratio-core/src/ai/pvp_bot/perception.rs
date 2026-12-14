@@ -224,6 +224,8 @@ fn collect_visible_bases(
         let mut defense_power = 0.0_f32;
         let mut hp_sum = 0.0_f32;
         let mut max_hp_sum = 0.0_f32;
+        let mut vis_x_sum = 0.0_f32;
+        let mut vis_y_sum = 0.0_f32;
 
         for (&slot, b) in other.grid.buildings() {
             let (bx, by) = combat::building_world_pos(other, slot, hex_size);
@@ -233,6 +235,8 @@ fn collect_visible_bases(
             let ratio = if b.max_hp > 0.0 { b.hp / b.max_hp } else { 1.0 };
             hp_sum += b.hp;
             max_hp_sum += b.max_hp;
+            vis_x_sum += bx;
+            vis_y_sum += by;
             visible_modules.push(VisibleModule {
                 slot,
                 kind: b.kind,
@@ -255,11 +259,27 @@ fn collect_visible_bases(
             continue;
         }
 
-        // Добавляем вклад видимых защитных дронов этой базы рядом с ней.
-        let def_r = movement::zone_radius(other.grid.hq_level(), balance) + 220.0;
+        // При скрытом центре Ядра не выдаём ни точный `(other.x, other.y)`, ни скрытый `hq_level`.
+        let perceived_pos = if center_visible {
+            Point {
+                x: other.x,
+                y: other.y,
+            }
+        } else {
+            let n = visible_module_count as f32;
+            Point {
+                x: vis_x_sum / n,
+                y: vis_y_sum / n,
+            }
+        };
+        let perceived_hq_level = center_visible.then(|| other.grid.hq_level());
+        let perceived_zr = movement::zone_radius(perceived_hq_level.unwrap_or(1), balance);
+
+        // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
+        let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
         for d in &world.drones.items {
             if d.owner_id == other_id
-                && (d.x - other.x).hypot(d.y - other.y) <= def_r
+                && (d.x - perceived_pos.x).hypot(d.y - perceived_pos.y) <= def_r
                 && is_point_visible(d.x, d.y, vision, pad)
             {
                 defense_power += drone_power(d.kind, balance);
@@ -274,13 +294,10 @@ fn collect_visible_bases(
 
         result.push(VisibleBase {
             id: other_id,
-            pos: Point {
-                x: other.x,
-                y: other.y,
-            },
+            pos: perceived_pos,
             center_visible,
-            hq_level: center_visible.then(|| other.grid.hq_level()),
-            zone_radius: movement::zone_radius(other.grid.hq_level(), balance),
+            hq_level: perceived_hq_level,
+            zone_radius: perceived_zr,
             is_hive: other.is_hive(),
             has_shield: other.combat.has_shield(),
             visible_modules,
