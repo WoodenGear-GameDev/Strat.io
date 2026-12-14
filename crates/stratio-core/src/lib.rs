@@ -13,6 +13,7 @@ pub mod economy;
 pub mod grid;
 pub mod movement;
 pub mod pve;
+pub mod tick;
 pub mod world;
 
 // Реэкспорт, чтобы внешние крейты писали `stratio_core::BalanceConfig`

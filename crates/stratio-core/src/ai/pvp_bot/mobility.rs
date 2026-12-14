@@ -3,13 +3,13 @@
 
 use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::building::{BuildingKind, SlotId, TurretMode};
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone::DroneKind;
 use crate::economy;
 use crate::grid;
-use crate::movement::{self, VisionArea};
-use crate::world::{BaseMotion, GameCommand, PlayerBase, WorldState};
+use crate::movement::{self, BaseMotion, VisionArea};
+use crate::world::{GameCommand, PlayerBase, WorldState};
 
 use super::{BotMemory, tactics};
 
@@ -52,7 +52,7 @@ fn pick_turret_mode_action(
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
-    let in_combat = base.last_attacked_sec < 4.0;
+    let in_combat = base.combat.last_attacked_sec < 4.0;
     let cap = economy::energy_cap(&base.grid, balance).max(1.0);
     let low_energy = in_combat && base.economy.energy < cap * 0.15;
 
@@ -78,7 +78,10 @@ fn pick_turret_mode_action(
     // Энергосбережение: при критически низкой энергии возвращаем дорогие режимы в `Auto` (`0`).
     if low_energy {
         if let Some(&(slot, _, _, _)) = turrets.iter().find(|t| t.2 != 0) {
-            return Some(GameCommand::SetTurretMode { slot, mode: 0 });
+            return Some(GameCommand::SetTurretMode {
+                slot,
+                mode: TurretMode::Autocannon,
+            });
         }
         return None;
     }
@@ -87,7 +90,7 @@ fn pick_turret_mode_action(
     let scan_r = movement::zone_radius(base.grid.hq_level(), balance) + 420.0;
     let mut enemy_swarm = 0usize;
     let mut enemy_titans = 0usize;
-    for d in world.drones() {
+    for d in &world.drones.items {
         if d.owner_id != base.id
             && (d.x - base.x).hypot(d.y - base.y) <= scan_r
             && tactics::is_point_visible(d.x, d.y, vision)
@@ -98,9 +101,9 @@ fn pick_turret_mode_action(
             }
         }
     }
-    let enemy_base_near = world.bases().values().any(|other| {
+    let enemy_base_near = world.bases.values().any(|other| {
         other.id != base.id
-            && !other.has_shield()
+            && !other.combat.has_shield()
             && (other.x - base.x).hypot(other.y - base.y) <= scan_r + 120.0
             && tactics::is_point_visible(other.x, other.y, vision)
     });
@@ -132,7 +135,10 @@ fn pick_turret_mode_action(
             .iter()
             .find(|t| t.1 >= 3 && t.2 != 2 && (!has_auto || t.2 == 0))
         {
-            return Some(GameCommand::SetTurretMode { slot, mode: 2 });
+            return Some(GameCommand::SetTurretMode {
+                slot,
+                mode: TurretMode::Siege,
+            });
         }
     }
     // 2. Нужно больше `Plasma` (`1`): берём `Auto` (не перекидываем `Siege`, пока есть `Auto`).
@@ -141,13 +147,19 @@ fn pick_turret_mode_action(
             .iter()
             .find(|t| t.2 != 1 && (!has_auto || t.2 == 0))
         {
-            return Some(GameCommand::SetTurretMode { slot, mode: 1 });
+            return Some(GameCommand::SetTurretMode {
+                slot,
+                mode: TurretMode::Plasma,
+            });
         }
     }
     // 3. Лишние `Plasma` без роя возвращаем в экономичный `Auto`.
     if cur_plasma > desired_plasma && enemy_swarm == 0 {
         if let Some(&(slot, _, _, _)) = turrets.iter().find(|t| t.2 == 1) {
-            return Some(GameCommand::SetTurretMode { slot, mode: 0 });
+            return Some(GameCommand::SetTurretMode {
+                slot,
+                mode: TurretMode::Autocannon,
+            });
         }
     }
     None
@@ -191,7 +203,7 @@ fn pick_base_move_action(
     }
 
     // 2. Подлёт к Аттрактору (включая телеграф `<= 15` с), если рядом нет более сильной вражеской базы.
-    for attr in world.attractors() {
+    for attr in &world.attractors.items {
         if attr.telegraph_remaining_sec > balance.ai.tactics.beacon_telegraph_lead_sec {
             continue;
         }
@@ -199,7 +211,7 @@ fn pick_base_move_action(
         if dist > 1500.0 {
             continue;
         }
-        let rival_near = world.bases().values().any(|other| {
+        let rival_near = world.bases.values().any(|other| {
             other.id != base.id
                 && !other.is_hive()
                 && (other.x - attr.x).hypot(other.y - attr.y) <= 440.0
@@ -220,8 +232,8 @@ fn pick_base_move_action(
 
     // 3. Сближение с видимой базой врага без щита (не Улей), если своих турелей строго больше.
     let mut best_target: Option<(&PlayerBase, f32)> = None;
-    for other in world.bases().values() {
-        if other.id == base.id || other.is_hive() || other.has_shield() {
+    for other in world.bases.values() {
+        if other.id == base.id || other.is_hive() || other.combat.has_shield() {
             continue;
         }
         if !tactics::is_point_visible(other.x, other.y, vision) {
@@ -268,10 +280,10 @@ fn pick_teleport_action(
 
     // 1. Защитный побег (с приоритетом Движков, если база быстрая `>= 85` и Ядро `> 65%`).
     let panic_hq = hq_ratio < (0.42 + 0.14 * pres);
-    let stronger_base_close = world.bases().values().any(|other| {
+    let stronger_base_close = world.bases.values().any(|other| {
         other.id != base.id
             && !other.is_hive()
-            && !other.has_shield()
+            && !other.combat.has_shield()
             && (other.x - base.x).hypot(other.y - base.y) <= my_zr + 320.0
             && tactics::is_point_visible(other.x, other.y, vision)
             && turret_power(other) > my_t_power * 1.15
@@ -287,10 +299,10 @@ fn pick_teleport_action(
     }
 
     // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, до врага лететь `> 6` с).
-    if my_turrets >= 2 && mem.combat_ready && base.last_attacked_sec >= 2.0 {
+    if my_turrets >= 2 && mem.combat_ready && base.combat.last_attacked_sec >= 2.0 {
         let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
-        for other in world.bases().values() {
-            if other.id == base.id || other.is_hive() || other.has_shield() {
+        for other in world.bases.values() {
+            if other.id == base.id || other.is_hive() || other.combat.has_shield() {
                 continue;
             }
             if !tactics::is_point_visible(other.x, other.y, vision) {
@@ -354,7 +366,7 @@ fn pick_escape_teleport_point(
 
     let mut candidates: Vec<(f32, f32)> = Vec::new();
     // Позиции своих дронов на дистанции `400..900` px.
-    for d in world.drones() {
+    for d in &world.drones.items {
         if d.owner_id == base.id {
             let dist = (d.x - base.x).hypot(d.y - base.y);
             if (400.0..=900.0).contains(&dist) {
@@ -387,7 +399,7 @@ fn pick_escape_teleport_point(
             continue;
         }
         let min_enemy_dist = world
-            .bases()
+            .bases
             .values()
             .filter(|o| o.id != base.id && tactics::is_point_visible(o.x, o.y, vision))
             .map(|o| (tx - o.x).hypot(ty - o.y))
@@ -409,8 +421,8 @@ fn find_base_threat_center(
     balance: &BalanceConfig,
 ) -> Option<(f32, f32)> {
     let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
-    for other in world.bases().values() {
-        if other.id == base.id || other.has_shield() {
+    for other in world.bases.values() {
+        if other.id == base.id || other.combat.has_shield() {
             continue;
         }
         if (other.x - base.x).hypot(other.y - base.y) <= my_zr + 380.0
@@ -421,11 +433,11 @@ fn find_base_threat_center(
         }
     }
     if speed >= 120.0 || arch.character.preservation >= 0.40 {
-        for d in world.drones() {
+        for d in &world.drones.items {
             if d.owner_id != base.id
                 && (d.x - base.x).hypot(d.y - base.y) <= my_zr + 280.0
                 && tactics::is_point_visible(d.x, d.y, vision)
-                && (d.kind == DroneKind::Titan || base.last_attacked_sec < 2.0)
+                && (d.kind == DroneKind::Titan || base.combat.last_attacked_sec < 2.0)
             {
                 return Some((d.x, d.y));
             }
@@ -453,7 +465,7 @@ fn pick_best_kite_point(
             continue;
         }
         let min_other = world
-            .bases()
+            .bases
             .values()
             .filter(|o| o.id != base.id)
             .map(|o| (x - o.x).hypot(y - o.y))
@@ -485,7 +497,7 @@ fn is_clear_of_bases(
     balance: &BalanceConfig,
 ) -> bool {
     let clearance = balance.world.teleport_zone_clearance;
-    for other in world.bases().values() {
+    for other in world.bases.values() {
         if other.id == my_id {
             continue;
         }

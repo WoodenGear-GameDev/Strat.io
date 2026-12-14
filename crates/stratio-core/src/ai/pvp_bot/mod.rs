@@ -82,10 +82,10 @@ pub fn step(
 
     state
         .memories
-        .retain(|id, _| world.bases().get(id).is_some_and(|b| b.is_bot()));
+        .retain(|id, _| world.bases.get(id).is_some_and(|b| b.is_bot()));
 
     let mut bot_ids: Vec<u32> = world
-        .bases()
+        .bases
         .values()
         .filter(|b| b.is_bot())
         .map(|b| b.id)
@@ -94,7 +94,7 @@ pub fn step(
 
     let pacing = &balance.ai.pacing;
     for bot_id in bot_ids {
-        let Some(base) = world.bases().get(&bot_id) else {
+        let Some(base) = world.bases.get(&bot_id) else {
             continue;
         };
         let mem = state.memories.entry(bot_id).or_insert_with(|| {
@@ -133,14 +133,14 @@ pub fn step(
             base.x,
             base.y,
             &base.grid,
-            world.drones(),
+            &world.drones.items,
             balance,
         );
         tactics::update_vision_memory(world, base, &vision, mem, dt_sec, balance);
 
         // Экстренное прерывание паузы: база под огнём, а отряд в поле не в `DefendHome`.
-        let urgent_defend = base.last_attacked_sec < 1.0
-            && !matches!(base.squad_order, SquadOrder::None)
+        let urgent_defend = base.combat.last_attacked_sec < 1.0
+            && !matches!(base.squad.order, SquadOrder::None)
             && mem.mission != SquadMission::DefendHome;
         if urgent_defend {
             mem.focus = FocusArea::Squad;

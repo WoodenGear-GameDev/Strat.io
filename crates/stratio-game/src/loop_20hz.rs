@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use stratio_core::BalanceConfig;
 use stratio_core::ai::{self, AiState};
 use stratio_core::building::{self, ActionError, BuildingKind, TurretMode};
+use stratio_core::combat;
 use stratio_core::drone::DroneKind;
+use stratio_core::movement;
 use stratio_core::world::WorldState;
 use stratio_protocol::{ClientMsg, ErrorCode, ServerMsg};
 use tokio::sync::{mpsc, oneshot};
@@ -78,7 +80,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                 send_game_overs(&mut world, &mut clients);
                 visibility::degrade_hidden_squad_targets(&mut world, &balance);
                 broadcast_snapshots(&world, &clients, &balance);
-                if world.tick() % LEADERBOARD_EVERY_TICKS == 0 {
+                if world.tick % LEADERBOARD_EVERY_TICKS == 0 {
                     broadcast_leaderboard(&world, &clients);
                 }
             }
@@ -134,7 +136,7 @@ fn handle_client_msg(
         ClientMsg::Ping { client_ts_ms } => {
             let pong = ServerMsg::Pong {
                 client_ts_ms,
-                server_tick: world.tick(),
+                server_tick: world.tick,
                 server_tps,
             };
             if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
@@ -144,7 +146,9 @@ fn handle_client_msg(
         }
         ClientMsg::SquadOrderPoint { x, y } => {
             if x.is_finite() && y.is_finite() {
-                world.order_squad_point(player_id, x, y, balance);
+                world
+                    .drones
+                    .order_squad_point(&mut world.bases, player_id, x, y, balance);
             }
             None
         }
@@ -153,21 +157,31 @@ fn handle_client_msg(
             slot,
         } => {
             if let Some(decoded) = visibility::decode_slot(slot) {
-                world.order_squad_entity(player_id, target_player_id, decoded, balance);
+                world.drones.order_squad_entity(
+                    &mut world.bases,
+                    player_id,
+                    target_player_id,
+                    decoded,
+                    balance,
+                );
             }
             None
         }
         ClientMsg::SquadSetAutoReinforce { enabled } => {
-            world.set_auto_reinforce(player_id, enabled);
+            if let Some(base) = world.bases.get_mut(&player_id) {
+                base.squad.auto_reinforce = enabled;
+            }
             None
         }
         ClientMsg::SquadRecallHome => {
-            world.recall_squad_home(player_id);
+            world.drones.recall_squad_home(&mut world.bases, player_id);
             None
         }
         ClientMsg::BaseMove { x, y } => {
-            if x.is_finite() && y.is_finite() {
-                world.set_base_move(player_id, x, y, balance);
+            if x.is_finite() && y.is_finite()
+                && let Some(base) = world.bases.get_mut(&player_id)
+            {
+                movement::set_base_move(base, x, y, balance);
             }
             None
         }
@@ -176,13 +190,20 @@ fn handle_client_msg(
             slot,
         } => {
             if let Some(decoded) = visibility::decode_slot(slot) {
-                world.set_manual_focus(player_id, target_player_id, decoded);
+                combat::set_manual_focus(&mut world.bases, player_id, target_player_id, decoded);
             }
             None
         }
         ClientMsg::BaseTeleport { seq, x, y } => {
             let res = if x.is_finite() && y.is_finite() {
-                world.start_teleport(player_id, x, y, balance)
+                movement::start_teleport(
+                    &mut world.bases,
+                    &world.drones.items,
+                    player_id,
+                    x,
+                    y,
+                    balance,
+                )
             } else {
                 Err(ActionError::InvalidSlot)
             };
@@ -193,7 +214,7 @@ fn handle_client_msg(
                 let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
                 let decoded_kind =
                     BuildingKind::from_u8(kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
-                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
                 building::build(
                     &mut base.grid,
                     &mut base.economy,
@@ -205,17 +226,19 @@ fn handle_client_msg(
             Some((seq, res))
         }
         ClientMsg::Upgrade { seq, slot } => {
-            let res = (|| {
-                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
-                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
-                base.upgrade_module(decoded_slot, balance).map(|_| ())
-            })();
+            let res = visibility::decode_slot(slot)
+                .ok_or(ActionError::InvalidSlot)
+                .and_then(|decoded_slot| {
+                    world
+                        .upgrade_module(player_id, decoded_slot, balance)
+                        .map(|_| ())
+                });
             Some((seq, res))
         }
         ClientMsg::Repair { seq, slot } => {
             let res = (|| {
                 let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
-                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
                 building::start_repair(&mut base.grid, &mut base.economy, decoded_slot, balance)
             })();
             Some((seq, res))
@@ -236,7 +259,7 @@ fn handle_client_msg(
                 let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
                 let decoded_drone =
                     DroneKind::from_u8(drone_kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
-                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
                 building::set_barracks_mode(
                     &mut base.grid,
                     decoded_slot,
@@ -251,7 +274,7 @@ fn handle_client_msg(
             let res = (|| {
                 let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
                 let decoded_mode = TurretMode::from_u8(mode).ok_or(ActionError::InvalidSlot)?;
-                let base = world.base_mut(player_id).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
                 building::set_turret_mode(&mut base.grid, decoded_slot, decoded_mode, balance)
             })();
             Some((seq, res))
@@ -259,7 +282,7 @@ fn handle_client_msg(
     };
 
     if let Some((seq, result)) = sequenced {
-        if let Some(base) = world.base_mut(player_id) {
+        if let Some(base) = world.bases.get_mut(&player_id) {
             base.last_ack_seq = base.last_ack_seq.max(seq);
         }
         if let Err(err) = result {
@@ -276,7 +299,7 @@ fn handle_client_msg(
 }
 
 fn send_game_overs(world: &mut WorldState, clients: &mut HashMap<u32, ClientSender>) {
-    for ev in world.take_game_overs() {
+    for ev in world.combat.take_game_overs() {
         // Удаляем погибшего игрока из `clients`, чтобы не слать ему пустые снапшоты 20 раз/с.
         if let Some(sender) = clients.remove(&ev.player_id) {
             let msg = ServerMsg::GameOver {

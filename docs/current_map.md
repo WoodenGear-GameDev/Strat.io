@@ -20,22 +20,22 @@
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
 | `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (PvP, `AttractorSnapshot`, `MatchLeaderboard`, `GameOver`), `WorldSnapshot`, `postcard`. |
-| `crates/stratio-core/{Cargo.toml,src/lib.rs}` | Чистое ядро (`ai`, `attractor`, `building`, `combat`, `config`, `drone`, `economy`, `grid`, `movement`, `pve`, `world`). |
+| `crates/stratio-core/{Cargo.toml,src/{lib,tick}.rs}` | Чистое ядро (`ai`, `attractor`, `building`, `combat`, `config`, `drone`, `economy`, `grid`, `movement`, `pve`, `world`) и оркестратор `tick.rs`. |
 | `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
 | `crates/stratio-core/src/economy/mod.rs` | `EconomyState` (Энергия до `energy_cap`, Эссенция), пассивный доход и `1.45^N`. |
 | `crates/stratio-core/src/building/{mod,model,placement}.rs` | `BuildingKind`, `SlotId`, `Building` (Казарма/Турель), `BaseGrid`, правило общего ребра. |
 | `crates/stratio-core/src/building/{upgrade,cascade}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, BFS-каскад и руины `3.0` с. |
 | `crates/stratio-core/src/grid/{mod,axial,rhombus,welzl}.rs` | Аксиальная сетка `(q, r)`, 3 фиксированных ромба и окружность Вельцля по `open_hexes`. |
-| `crates/stratio-core/src/drone/{mod,model,spawner,steering}.rs` | 3 типа дронов, спавн по `supply`, полярное руление, тревога гарнизона, отдача и давление колец. |
-| `crates/stratio-core/src/movement/{mod,rings,engine}.rs` | Гравитация масс 3 колец, щит апа Ядра (`15` с), Движки (`clamp_base_target`) и перенос патруля. |
-| `crates/stratio-core/src/movement/{push,teleport}.rs` | Скольжение баз дисками (`40/50`), щиты (`+18`), Гиперпрыжок (`1.05` с) и `collect_player_vision`. |
-| `crates/stratio-core/src/combat/{mod,los,targeting}.rs` | Raycast LoS, самооборона `<= 65` px, приоритет Титана, `retarget_attackers` при потере цели. |
+| `crates/stratio-core/src/drone/{mod,model,state,spawner,steering}.rs` | `SquadState`/`DronesState`, спавн Казарм, полярное руление и поле давления колец. |
+| `crates/stratio-core/src/movement/{mod,rings,engine}.rs` | `BaseMotion`, гравитация 3 колец, Движки (`set_base_move`, `step_base_movements`) и перенос патруля. |
+| `crates/stratio-core/src/movement/{push,teleport}.rs` | Скольжение баз дисками (`40/50`), щиты (`+18`), Гиперпрыжок (`start_teleport`) и обзор. |
+| `crates/stratio-core/src/combat/{mod,state,los,targeting}.rs` | `PlayerCombat`/`CombatState` (`BaseShield`), raycast LoS, самооборона `<= 65` px и приоритеты. |
 | `crates/stratio-core/src/combat/{hitscan,melee,destroy}.rs` | `hitscan`, `melee` + отскок, разрушения, награды (вкл. Улей `5`/`120` через `pve`), `GameOver`. |
 | `crates/stratio-core/src/pve/{mod,rewards}.rs` | `PveRewardPayout` и общая формула дележа прямых PvE-наград `75% / 25%` (`>= 15%`). |
-| `crates/stratio-core/src/attractor/{mod,model,damage}.rs` | `Attractor` с HP/телеграфом, выбор кольца/точки, PvE-бой Турелей/дронов и выдача наград. |
-| `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и логика Улья (оборона, страж, реген). |
+| `crates/stratio-core/src/attractor/{mod,model,state,damage}.rs` | `AttractorState` + `Attractor` с HP/телеграфом, выбор кольца/точки, PvE-бой и награды. |
+| `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и спавн/логика Улья. |
 | `crates/stratio-core/src/ai/pvp_bot/{mod,build,tactics,mobility}.rs` | PvP-боты: 7 архетипов, фокус `Base`/`Squad`, стройка/`Sell`, 6 миссий, туман, Турели, Движки/ТП. |
-| `crates/stratio-core/src/world/{mod,command,spawn,state}.rs` | `GameCommand`, `ParticipantKind`, `BaseShield`/`BaseMotion`, `RoomAction`, спавн Улья, цикл тика. |
+| `crates/stratio-core/src/world/{mod,command,spawn,state}.rs` | `GameCommand`, `RoomAction`, спираль подсолнуха и тонкий контейнер `WorldState`/`PlayerBase`. |
 | `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
 | `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, `Join`, цикл `20` Гц (+ TPS и Фаза 1 `AiState`), лидерборд и `GameOver`. |
 | `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны, `GlobalMarkers`, Топ-3/лидерборд (без Ульев), `intruder_ping`, Аттракторы. |

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use crate::building::{self, BuildingKind, SlotId};
 use crate::config::BalanceConfig;
-use crate::drone::{self, Drone, SquadOrder, SquadTarget};
+use crate::drone::{self, DronesState, SquadOrder, SquadTarget};
 use crate::pve;
 use crate::world::PlayerBase;
 
@@ -36,9 +36,9 @@ pub struct RedFogSpot {
 /// начисляет награды, обновляет красный туман и возвращает список погибших игроков (`GameOverEvent`).
 pub fn resolve_destructions(
     bases: &mut HashMap<u32, PlayerBase>,
-    drones: &mut Vec<Drone>,
-    hits: &[HitAttribution],
+    drones: &mut DronesState,
     red_fog: &mut Vec<RedFogSpot>,
+    hits: &[HitAttribution],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> Vec<GameOverEvent> {
@@ -71,6 +71,7 @@ pub fn resolve_destructions(
                         .is_some_and(|b| b.kind == BuildingKind::Hq)
                 {
                     *victim
+                        .combat
                         .hq_damage_by_player
                         .entry(hit.attacker_id)
                         .or_insert(0.0) += hit.damage;
@@ -81,7 +82,7 @@ pub fn resolve_destructions(
     }
 
     for (idx, killer_id) in drone_killers {
-        if let Some(d) = drones.get(idx)
+        if let Some(d) = drones.items.get(idx)
             && let Some(killer) = bases.get_mut(&killer_id)
         {
             let spec = balance.drones.spec(d.kind);
@@ -93,7 +94,7 @@ pub fn resolve_destructions(
             killer.score += (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round();
         }
     }
-    drones.retain(|d| d.hp > 0.0);
+    drones.items.retain(|d| d.hp > 0.0);
 
     // 3. Находим все здания с `hp <= 0` и разделяем на обычные модули и гибель Ядра.
     let mut dead_hq_players: Vec<(u32, Option<u32>)> = Vec::new();
@@ -166,13 +167,13 @@ pub fn resolve_destructions(
         retarget_attackers(bases, ts.owner_id, Some(ts.slot), next_focus, Some((bx, by)));
     }
 
-    // 5. Смерть Ядра: начисляем награду, снимаем базу и дронов, формируем `GameOverEvent`.
+    // 5. Смерть Ядра: начисляем награду, снимаем базу и дронов, очищаем чужой фокус/приказы.
     let mut game_overs = Vec::new();
     for (victim_id, killer_id) in dead_hq_players {
         let Some(victim) = bases.remove(&victim_id) else {
             continue;
         };
-        drones.retain(|d| d.owner_id != victim_id);
+        drones.remove_player_drones(victim_id);
 
         let killer_name = if victim.is_hive() {
             let hq_max_hp = balance
@@ -181,7 +182,7 @@ pub fn resolve_destructions(
                 .hp;
             let cfg = &balance.pve.hive;
             let payouts = pve::split_pve_reward(
-                &victim.hq_damage_by_player,
+                &victim.combat.hq_damage_by_player,
                 killer_id,
                 hq_max_hp,
                 cfg.hq_energy_reward,
@@ -264,11 +265,11 @@ pub fn retarget_attackers(
     let matches_slot = |slot: SlotId| slot_filter.is_none_or(|target| target == slot);
 
     for base in bases.values_mut() {
-        if let Some(focus) = base.manual_focus
+        if let Some(focus) = base.combat.manual_focus
             && focus.owner_id == victim_id
             && matches_slot(focus.slot)
         {
-            base.manual_focus = next_slot.map(|slot| TargetSlot {
+            base.combat.manual_focus = next_slot.map(|slot| TargetSlot {
                 owner_id: victim_id,
                 slot,
             });
@@ -283,7 +284,7 @@ pub fn retarget_attackers(
                     last_y,
                 },
             had_drones,
-        } = base.squad_order
+        } = base.squad.order
             && target_player_id == victim_id
             && matches_slot(slot)
         {
@@ -297,7 +298,7 @@ pub fn retarget_attackers(
                 },
                 None => SquadTarget::Point { x: fx, y: fy },
             };
-            base.squad_order = SquadOrder::Active {
+            base.squad.order = SquadOrder::Active {
                 target: new_target,
                 had_drones,
             };

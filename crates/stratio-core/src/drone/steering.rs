@@ -93,7 +93,7 @@ pub fn step_drones(
         let welzl_r = base.grid.welzl().radius;
         let spec = balance.drones.spec(drone_copy.kind);
         let current_ring = ring_of_point(drone_copy.x, drone_copy.y, balance);
-        let intruder_tiers = if base.shield.is_ring_pressure_immune() {
+        let intruder_tiers = if base.combat.shield.is_ring_pressure_immune() {
             0
         } else {
             base.grid.hq_level().saturating_sub(current_ring)
@@ -147,13 +147,13 @@ pub fn step_drones(
                 balance,
             ),
             DroneState::Garrison => {
-                let alarm = base.last_attacked_sec <= balance.drones.garrison_alarm_sec;
+                let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
                 let leash = welzl_r + balance.drones.garrison_alarm_extra_radius;
                 let search_r = if alarm { leash } else { spec.aggro_range };
                 combat::pick_aggro_target(
                     &drone_copy,
                     search_r,
-                    base.manual_focus,
+                    base.combat.manual_focus,
                     bases,
                     drones,
                     balance,
@@ -247,7 +247,7 @@ fn resolve_squad_target(
     bases: &HashMap<u32, PlayerBase>,
     hex_size: f32,
 ) -> (Option<(f32, f32)>, Option<TargetSlot>) {
-    match base.squad_order.target() {
+    match base.squad.order.target() {
         None => (None, None),
         Some(SquadTarget::Point { x, y }) => (Some((x, y)), None),
         Some(SquadTarget::Entity {

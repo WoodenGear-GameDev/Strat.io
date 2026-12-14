@@ -7,8 +7,8 @@ use stratio_core::building::{BuildingKind, SlotId};
 use stratio_core::combat;
 use stratio_core::drone::{self, DroneKind, SquadOrder, SquadTarget};
 use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::movement::{self, VisionArea};
-use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
+use stratio_core::movement::{self, BaseMotion, VisionArea};
+use stratio_core::world::{PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
     LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, RedFogMarker,
@@ -37,7 +37,7 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
     let top_leaders = collect_top_leaders(world, balance);
     let intruder_pings = collect_intruder_pings(world, balance);
     let red_fog = world
-        .red_fog()
+        .combat.red_fog
         .iter()
         .map(|spot| RedFogMarker {
             x: spot.x,
@@ -58,7 +58,7 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
     let hex_size = balance.world.hex_size;
     let mut updates: Vec<(u32, SquadOrder)> = Vec::new();
 
-    for (&player_id, base) in world.bases() {
+    for (&player_id, base) in &world.bases {
         let SquadOrder::Active {
             target:
                 SquadTarget::Entity {
@@ -68,12 +68,12 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
                     last_y,
                 },
             had_drones,
-        } = base.squad_order
+        } = base.squad.order
         else {
             continue;
         };
 
-        let Some(target_base) = world.bases().get(&target_player_id) else {
+        let Some(target_base) = world.bases.get(&target_player_id) else {
             updates.push((
                 player_id,
                 SquadOrder::Active {
@@ -105,7 +105,7 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
             base.x,
             base.y,
             &base.grid,
-            world.drones(),
+            &world.drones.items,
             balance,
         );
         let (tx, ty) = combat::building_world_pos(target_base, slot, hex_size);
@@ -132,8 +132,8 @@ pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceCon
     }
 
     for (player_id, new_order) in updates {
-        if let Some(base) = world.base_mut(player_id) {
-            base.squad_order = new_order;
+        if let Some(base) = world.bases.get_mut(&player_id) {
+            base.squad.order = new_order;
         }
     }
 }
@@ -146,7 +146,7 @@ pub fn build_player_snapshot(
     global: &GlobalMarkers,
     balance: &BalanceConfig,
 ) -> Option<WorldSnapshot> {
-    let my_base = world.bases().get(&player_id)?;
+    let my_base = world.bases.get(&player_id)?;
     let pad = balance.world.server_fog_pad;
 
     let vision = movement::collect_player_vision(
@@ -154,13 +154,13 @@ pub fn build_player_snapshot(
         my_base.x,
         my_base.y,
         &my_base.grid,
-        world.drones(),
+        &world.drones.items,
         balance,
     );
 
     // 1. Базы: своя всегда видна; чужая — только если её кэшированный круг Вельцля пересекает обзор.
     let mut visible_bases = Vec::new();
-    for (&other_id, base) in world.bases() {
+    for (&other_id, base) in &world.bases {
         let welzl = base.grid.welzl();
         let visible = other_id == player_id
             || is_circle_visible(base.x + welzl.x, base.y + welzl.y, welzl.radius + pad, &vision);
@@ -171,12 +171,12 @@ pub fn build_player_snapshot(
 
     // 2. Дроны: свои всегда видны; чужие — только внутри кругов обзора.
     let mut visible_drones = Vec::new();
-    for d in world.drones() {
+    for d in &world.drones.items {
         let visible = d.owner_id == player_id || is_circle_visible(d.x, d.y, pad, &vision);
         if !visible {
             continue;
         }
-        let color_id = world.bases().get(&d.owner_id).map_or(0, |b| b.color_id);
+        let color_id = world.bases.get(&d.owner_id).map_or(0, |b| b.color_id);
         let role = if d.state.is_squad() {
             NetDroneRole::Squad
         } else {
@@ -197,7 +197,7 @@ pub fn build_player_snapshot(
 
     // 3. Боевые события (`HitscanShot`, `MeleeHit`) — только если видимы в обзоре.
     let hitscan_shots: Vec<HitscanShot> = world
-        .last_hitscan_shots()
+        .combat.last_hitscan_shots
         .iter()
         .filter(|s| {
             is_circle_visible(s.from_x, s.from_y, pad, &vision)
@@ -214,7 +214,7 @@ pub fn build_player_snapshot(
         .collect();
 
     let melee_hits: Vec<MeleeHit> = world
-        .last_melee_hits()
+        .combat.last_melee_hits
         .iter()
         .filter(|m| is_circle_visible(m.x, m.y, pad, &vision))
         .map(|m| MeleeHit {
@@ -224,7 +224,7 @@ pub fn build_player_snapshot(
         .collect();
 
     let attractors: Vec<AttractorSnapshot> = world
-        .attractors()
+        .attractors.items
         .iter()
         .map(|a| AttractorSnapshot {
             id: a.id,
@@ -238,14 +238,14 @@ pub fn build_player_snapshot(
         })
         .collect();
     Some(WorldSnapshot {
-        tick: world.tick(),
+        tick: world.tick,
         last_ack_seq: my_base.last_ack_seq,
         energy: my_base.economy.energy,
         essence: my_base.economy.essence,
         score: my_base.score.round() as u32,
-        auto_reinforce: my_base.auto_reinforce,
-        squad_target: my_base.squad_order.snapshot_xy(),
-        under_attack: my_base.last_attacked_sec < 1.0,
+        auto_reinforce: my_base.squad.auto_reinforce,
+        squad_target: my_base.squad.order.snapshot_xy(),
+        under_attack: my_base.combat.last_attacked_sec < 1.0,
         bases: visible_bases,
         drones: visible_drones,
         attractors,
@@ -259,7 +259,7 @@ pub fn build_player_snapshot(
 
 /// Собирает таблицу лидеров текущего матча (`~1` Гц, топ-10 по `score`).
 pub fn build_match_leaderboard(world: &WorldState) -> Vec<LeaderboardEntry> {
-    let mut list: Vec<&PlayerBase> = world.bases().values().filter(|b| !b.is_hive()).collect();
+    let mut list: Vec<&PlayerBase> = world.bases.values().filter(|b| !b.is_hive()).collect();
     list.sort_by(|a, b| b.score.total_cmp(&a.score));
     list.into_iter()
         .take(10)
@@ -275,7 +275,7 @@ pub fn build_match_leaderboard(world: &WorldState) -> Vec<LeaderboardEntry> {
 fn collect_top_leaders(world: &WorldState, balance: &BalanceConfig) -> Vec<TopLeaderMarker> {
     let min_score = balance.world.minimap_leader_min_score;
     let mut ranked: Vec<&PlayerBase> = world
-        .bases()
+        .bases
         .values()
         .filter(|b| !b.is_hive() && b.score >= min_score)
         .collect();
@@ -295,11 +295,11 @@ fn collect_top_leaders(world: &WorldState, balance: &BalanceConfig) -> Vec<TopLe
 
 fn collect_intruder_pings(world: &WorldState, balance: &BalanceConfig) -> Vec<IntruderPing> {
     let mut pings = Vec::new();
-    for d in world.drones() {
-        let Some(owner) = world.bases().get(&d.owner_id) else {
+    for d in &world.drones.items {
+        let Some(owner) = world.bases.get(&d.owner_id) else {
             continue;
         };
-        if owner.shield.is_ring_pressure_immune() {
+        if owner.combat.shield.is_ring_pressure_immune() {
             continue;
         }
         let ring = drone::ring_of_point(d.x, d.y, balance);
@@ -352,12 +352,14 @@ fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapsh
         })
         .collect();
 
-    let shield = base.shield.snapshot_info().map(|(remaining_sec, is_upgrade)| {
-        ShieldSnapshot {
+    let shield = base
+        .combat
+        .shield
+        .snapshot_info()
+        .map(|(remaining_sec, is_upgrade)| ShieldSnapshot {
             remaining_sec,
             is_upgrade,
-        }
-    });
+        });
     let teleport = match base.motion {
         BaseMotion::Teleporting {
             target_x,

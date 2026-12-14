@@ -59,7 +59,7 @@ pub fn update_vision_memory(
         // Если последняя известная точка попала в прямой обзор, а базы там уже нет — удаляем мгновенно.
         let spot_visible = is_point_visible(entry.x, entry.y, vision);
         if spot_visible {
-            world.bases().get(&other_id).is_some_and(|b| {
+            world.bases.get(&other_id).is_some_and(|b| {
                 (b.x - entry.x).hypot(b.y - entry.y) <= movement::zone_radius(b.grid.hq_level(), balance) + 60.0
             })
         } else {
@@ -67,7 +67,7 @@ pub fn update_vision_memory(
         }
     });
 
-    for (&other_id, other) in world.bases() {
+    for (&other_id, other) in &world.bases {
         if other_id == base.id {
             continue;
         }
@@ -92,7 +92,7 @@ pub fn update_vision_memory(
                     hp_ratio,
                     turret_count,
                     defense_power,
-                    has_shield: other.has_shield(),
+                    has_shield: other.combat.has_shield(),
                     is_hive: other.is_hive(),
                     age_sec: 0.0,
                 },
@@ -100,7 +100,7 @@ pub fn update_vision_memory(
         } else if let Some(existing) = mem.seen_bases.get_mut(&other_id) {
             // Частичный обзор края: освежаем время, не затирая известное число турелей и оборону.
             existing.age_sec = 0.0;
-            existing.has_shield = other.has_shield();
+            existing.has_shield = other.combat.has_shield();
         } else {
             mem.seen_bases.insert(
                 other_id,
@@ -114,7 +114,7 @@ pub fn update_vision_memory(
                     } else {
                         6.0
                     },
-                    has_shield: other.has_shield(),
+                    has_shield: other.combat.has_shield(),
                     is_hive: other.is_hive(),
                     age_sec: 0.0,
                 },
@@ -134,7 +134,7 @@ pub fn pick_squad_action(
 ) -> Option<GameCommand> {
     let tac = &balance.ai.tactics;
     let ch = &arch.character;
-    let my_drones: Vec<&Drone> = world.drones().iter().filter(|d| d.owner_id == base.id).collect();
+    let my_drones: Vec<&Drone> = world.drones.items.iter().filter(|d| d.owner_id == base.id).collect();
     let squad_drones: Vec<&Drone> = my_drones
         .iter()
         .copied()
@@ -150,7 +150,7 @@ pub fn pick_squad_action(
         if sx.hypot(sy) < min_border - max_depth {
             mem.mission = SquadMission::Rally;
             mem.mission_hold_sec = 2.0;
-            if base.auto_reinforce {
+            if base.squad.auto_reinforce {
                 return Some(GameCommand::SquadSetAutoReinforce { enabled: false });
             }
             return Some(GameCommand::SquadRecallHome);
@@ -174,7 +174,7 @@ pub fn pick_squad_action(
         if enemy_local_power > my_power * retreat_ratio || siege_depleted {
             mem.mission = SquadMission::Rally;
             mem.mission_hold_sec = 2.0;
-            if base.auto_reinforce {
+            if base.squad.auto_reinforce {
                 return Some(GameCommand::SquadSetAutoReinforce { enabled: false });
             }
             return Some(GameCommand::SquadRecallHome);
@@ -182,7 +182,7 @@ pub fn pick_squad_action(
     }
 
     // 3. Выбор лучшей миссии с гистерезисом окон удержания.
-    let emergency_defend = base.last_attacked_sec < 2.0
+    let emergency_defend = base.combat.last_attacked_sec < 2.0
         && finishing_hp.is_none_or(|hp| hp >= tac.finish_no_defend_hp);
     let desired = if emergency_defend {
         (SquadMission::DefendHome, 100.0)
@@ -210,14 +210,14 @@ pub fn pick_squad_action(
 
     // 4. Синхронизация флага `SquadSetAutoReinforce` (с проверкой пересечения запретного нижнего кольца).
     let want_reinforce = should_auto_reinforce(world, base, mem.mission, arch, balance);
-    if base.auto_reinforce != want_reinforce {
+    if base.squad.auto_reinforce != want_reinforce {
         return Some(GameCommand::SquadSetAutoReinforce {
             enabled: want_reinforce,
         });
     }
 
     // 5. Исполнение выбранной миссии (плюс слияние гарнизона при `garrison >= 4`, если `auto_reinforce` выкл.).
-    let need_merge = !base.auto_reinforce
+    let need_merge = !base.squad.auto_reinforce
         && !squad_drones.is_empty()
         && garrison_count >= 4
         && garrison_count >= squad_drones.len();
@@ -254,7 +254,7 @@ fn evaluate_best_mission(
 
     // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа).
     if wave_ready {
-        for attr in world.attractors() {
+        for attr in &world.attractors.items {
             if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
                 continue;
             }
@@ -337,22 +337,22 @@ fn execute_mission(
     let tac = &balance.ai.tactics;
     match mem.mission {
         SquadMission::DefendHome | SquadMission::Rally => {
-            if !matches!(base.squad_order, SquadOrder::None) {
+            if !matches!(base.squad.order, SquadOrder::None) {
                 return Some(GameCommand::SquadRecallHome);
             }
             None
         }
         SquadMission::ContestBeacon { attractor_id } => {
-            let attr = world.attractors().iter().find(|a| a.id == attractor_id)?;
+            let attr = world.attractors.items.iter().find(|a| a.id == attractor_id)?;
             issue_point_order(base, mem, attr.x, attr.y, tac, force_resend)
         }
         SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
             let is_hive = matches!(mem.mission, SquadMission::RaidHive { .. });
-            if let Some(target_base) = world.bases().get(&target_id)
+            if let Some(target_base) = world.bases.get(&target_id)
                 && let Some(slot) = pick_target_module(target_base, arch, is_hive, base, world)
             {
                 let already = matches!(
-                    base.squad_order,
+                    base.squad.order,
                     SquadOrder::Active {
                         target: SquadTarget::Entity {
                             target_player_id,
@@ -393,7 +393,7 @@ fn issue_point_order(
         && let SquadOrder::Active {
             target: SquadTarget::Point { x: cx, y: cy },
             ..
-        } = base.squad_order
+        } = base.squad.order
         && (cx - x).hypot(cy - y) < tac.order_antispam_dist
         && mem.last_order_age_sec < tac.order_antispam_sec
     {
@@ -427,7 +427,7 @@ fn pick_target_module(
     let raiders_majority = {
         let mut raiders = 0usize;
         let mut total = 0usize;
-        for d in world.drones() {
+        for d in &world.drones.items {
             if d.owner_id == me.id {
                 total += 1;
                 if d.kind == DroneKind::Raider {
@@ -500,7 +500,7 @@ fn pick_scout_point(
     };
 
     if arch.character.opportunism >= 0.55
-        && let Some(spot) = world.red_fog().iter().find(|s| {
+        && let Some(spot) = world.combat.red_fog.iter().find(|s| {
             let r = s.x.hypot(s.y);
             r >= min_r && r <= max_r
         })
@@ -510,14 +510,14 @@ fn pick_scout_point(
 
     // Координаты лидера Топ-3 в своём кольце (напрямую, не засоряя `SeenBase`).
     let mut ranked: Vec<&PlayerBase> = world
-        .bases()
+        .bases
         .values()
         .filter(|b| !b.is_hive() && b.id != base.id && b.score >= balance.world.minimap_leader_min_score)
         .collect();
     ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
     for leader in ranked.into_iter().take(3) {
         let r = leader.x.hypot(leader.y);
-        if r >= min_r && r <= max_r && !leader.has_shield() {
+        if r >= min_r && r <= max_r && !leader.combat.has_shield() {
             return (leader.x, leader.y);
         }
     }
@@ -543,10 +543,10 @@ fn should_auto_reinforce(
     }
     let target_pos = match mission {
         SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
-            world.bases().get(&target_id).map(|b| (b.x, b.y))
+            world.bases.get(&target_id).map(|b| (b.x, b.y))
         }
         SquadMission::ContestBeacon { attractor_id } => world
-            .attractors()
+            .attractors.items
             .iter()
             .find(|a| a.id == attractor_id && a.is_active())
             .map(|a| (a.x, a.y)),
@@ -584,9 +584,9 @@ fn is_mission_valid(
     seen_bases: &HashMap<u32, SeenBase>,
 ) -> bool {
     match mission {
-        SquadMission::DefendHome => base.last_attacked_sec < 4.0,
+        SquadMission::DefendHome => base.combat.last_attacked_sec < 4.0,
         SquadMission::ContestBeacon { attractor_id } => {
-            world.attractors().iter().any(|a| a.id == attractor_id)
+            world.attractors.items.iter().any(|a| a.id == attractor_id)
         }
         SquadMission::SiegeBase { target_id } => {
             seen_bases.get(&target_id).is_some_and(|s| !s.has_shield)
@@ -612,7 +612,7 @@ fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 
 fn current_target_hp_ratio(world: &WorldState, mem: &BotMemory) -> Option<f32> {
     match mem.mission {
         SquadMission::ContestBeacon { attractor_id } => world
-            .attractors()
+            .attractors.items
             .iter()
             .find(|a| a.id == attractor_id && a.max_hp > 0.0)
             .map(|a| a.hp / a.max_hp),
@@ -654,7 +654,7 @@ fn estimate_base_defense(
     }
 
     let zr = movement::zone_radius(other.grid.hq_level(), balance) + 220.0;
-    for d in world.drones() {
+    for d in &world.drones.items {
         if d.owner_id == other.id
             && (d.x - other.x).hypot(d.y - other.y) <= zr
             && is_point_visible(d.x, d.y, vision)
@@ -680,7 +680,7 @@ fn visible_enemy_power_near(
     vision: &[VisionArea],
 ) -> f32 {
     let mut total = 0.0_f32;
-    for d in world.drones() {
+    for d in &world.drones.items {
         if d.owner_id != my_id
             && (d.x - x).hypot(d.y - y) <= radius
             && is_point_visible(d.x, d.y, vision)

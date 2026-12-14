@@ -20,7 +20,7 @@ pub fn pick_base_action(
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<(GameCommand, Option<BuildTool>)> {
-    let in_combat = base.last_attacked_sec < balance.pve.hive.combat_pause_sec;
+    let in_combat = base.combat.last_attacked_sec < balance.pve.hive.combat_pause_sec;
     let reserve = compute_energy_reserve(base, arch, in_combat, balance);
     let spendable = (base.economy.energy - reserve).max(0.0);
 

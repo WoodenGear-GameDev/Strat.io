@@ -1,11 +1,127 @@
-//! Движение базы на Движках (`BaseMove`) и перенос патрульных дронов.
-//! Опирается на docs/architecture.md §8: `speed = min(sum(thrust) / max(sum(mass), 1), 155)`.
+//! Движение базы на Движках (`BaseMotion`, `BaseMove`), гравитация колец и перенос патрульных дронов.
+//! Опирается на docs/architecture.md §4, §7 и §8: `speed = min(sum(thrust) / max(sum(mass), 1), 155)`.
+
+use std::collections::HashMap;
 
 use crate::building::{BaseGrid, BuildingKind};
 use crate::config::BalanceConfig;
 use crate::drone::{Drone, DroneState};
+use crate::world::PlayerBase;
 
-use super::rings;
+use super::{push, rings, teleport};
+
+/// Конечный автомат движения базы (исключает конфликт `BaseMove` во время зарядки телепорта).
+#[derive(Clone, Copy, PartialEq)]
+pub enum BaseMotion {
+    Idle,
+    MoveTo {
+        x: f32,
+        y: f32,
+    },
+    Teleporting {
+        target_x: f32,
+        target_y: f32,
+        remaining_sec: f32,
+    },
+}
+
+/// Задаёт точку движения базы на Движках (`BaseMove`), игнорируется во время зарядки телепорта
+/// и зажимается в допустимую область кольца/арены.
+pub fn set_base_move(base: &mut PlayerBase, x: f32, y: f32, balance: &BalanceConfig) {
+    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
+        return;
+    }
+    let (cx, cy) = clamp_base_target(x, y, base.grid.hq_level(), balance);
+    base.motion = BaseMotion::MoveTo { x: cx, y: cy };
+}
+
+/// Двигает все базы комнаты (Движки, гравитация 3 колец, Гиперпрыжок, мягкое скольжение дисками).
+pub fn step_base_movements(
+    bases: &mut HashMap<u32, PlayerBase>,
+    drones: &mut [Drone],
+    dt_sec: f32,
+    balance: &BalanceConfig,
+) {
+    let ids: Vec<u32> = bases.keys().copied().collect();
+
+    // 1. Автомат движения базы (`Teleporting` / `MoveTo` / `Idle`) и гравитация колец.
+    for id in ids {
+        let Some(base) = bases.get_mut(&id) else {
+            continue;
+        };
+        let old_x = base.x;
+        let old_y = base.y;
+        let hq_level = base.grid.hq_level();
+        let zr = rings::zone_radius(hq_level, balance);
+
+        match base.motion {
+            BaseMotion::Teleporting {
+                target_x,
+                target_y,
+                remaining_sec,
+            } => {
+                teleport::pull_patrol_for_teleport(id, base.x, base.y, drones, dt_sec, balance);
+                let next_sec = remaining_sec - dt_sec;
+                if next_sec <= 0.0 {
+                    let dx = target_x - base.x;
+                    let dy = target_y - base.y;
+                    base.x = target_x;
+                    base.y = target_y;
+                    base.motion = BaseMotion::Idle;
+                    base.combat.manual_focus = None;
+                    carry_patrol_drones(id, old_x, old_y, dx, dy, zr, drones);
+                } else {
+                    base.motion = BaseMotion::Teleporting {
+                        target_x,
+                        target_y,
+                        remaining_sec: next_sec,
+                    };
+                }
+                continue;
+            }
+            BaseMotion::MoveTo { x: tx, y: ty } => {
+                let speed = base_move_speed(&base.grid, balance);
+                if speed <= 0.0
+                    || step_base_move(&mut base.x, &mut base.y, tx, ty, speed, dt_sec)
+                {
+                    base.motion = BaseMotion::Idle;
+                }
+            }
+            BaseMotion::Idle => {}
+        }
+
+        // Системный Улей имеет Ядро Lv2, но стоит в Кольце 1 — гравитация колец на него не действует.
+        if !base.is_hive() {
+            rings::step_mass_gravity(&mut base.x, &mut base.y, hq_level, dt_sec, balance);
+        }
+
+        let total_dx = base.x - old_x;
+        let total_dy = base.y - old_y;
+        carry_patrol_drones(id, old_x, old_y, total_dx, total_dy, zr, drones);
+    }
+
+    // 2. Мягкое выталкивание пересекающихся баз по дискам Ядра (`40`) и Узлов (`50`).
+    let mut all_disks: Vec<push::BaseDisk> = Vec::new();
+    for (&id, base) in bases.iter() {
+        all_disks.extend(push::collect_base_disks(
+            id,
+            base.x,
+            base.y,
+            &base.grid,
+            balance,
+        ));
+    }
+    for (id, dx, dy) in push::compute_base_push_deltas(&all_disks, dt_sec, balance) {
+        if let Some(base) = bases.get_mut(&id) {
+            let old_x = base.x;
+            let old_y = base.y;
+            let zr = rings::zone_radius(base.grid.hq_level(), balance);
+            base.x += dx;
+            base.y += dy;
+            carry_patrol_drones(id, old_x, old_y, dx, dy, zr, drones);
+        }
+    }
+}
 
 /// Считает максимальную скорость перемещения базы на её живых Движках (`px/с`).
 pub fn base_move_speed(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
