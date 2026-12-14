@@ -1,7 +1,7 @@
 //! Нанесение урона по Аттрактору и расчёт прямых наград при его разрушении.
 //! Опирается на docs/architecture.md §9: дележ `75% / 25%` выполняется общей функцией `pve::split_pve_reward`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::building::{BuildingKind, ModuleState};
@@ -51,7 +51,7 @@ pub fn compute_attractor_rewards(
 /// Выполняет PvE-бой против активных Аттракторов (свободные Турели, Стрелки, контактный бой
 /// Рейдеров/Титанов с отскоком) и начисляет прямые награды при их разрушении.
 pub fn step_attractor_combat(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     attractors: &mut Vec<Attractor>,
     shots: &mut Vec<HitscanShotEvent>,

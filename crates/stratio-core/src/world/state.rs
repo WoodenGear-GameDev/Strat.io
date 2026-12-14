@@ -2,7 +2,7 @@
 //! Доменные типы и логика вынесены по фичам (`movement`, `drone`, `combat`, `attractor`),
 //! а оркестратор фаз тика живёт в `crate::tick::step_tick`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::ai;
 use crate::attractor::AttractorState;
@@ -18,6 +18,10 @@ use super::spawn::{self, SpawnPoint};
 
 /// Количество цветов палитры игроков (циклически назначаются по `player_id`).
 const PLAYER_COLOR_COUNT: u8 = 8;
+/// Дефолтный сид комнаты для `WorldState::new` (обратная совместимость без явного сида).
+const DEFAULT_WORLD_SEED: u64 = 1;
+/// Доменная соль потока случайности мира (первые 64 бита дробной части числа π).
+const WORLD_SALT: u64 = 0x243F_6A88_85A3_08D3;
 
 /// Тип участника в комнате: живой игрок, PvP-бот или системная база Улья.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -72,33 +76,47 @@ pub enum RoomAction {
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
 pub struct WorldState {
     pub tick: u32,
+    world_seed: u64,
     next_player_id: u32,
     spawn_anchors: Vec<SpawnPoint>,
-    pub bases: HashMap<u32, PlayerBase>,
+    pub bases: BTreeMap<u32, PlayerBase>,
     pub drones: DronesState,
     pub combat: CombatState,
     pub attractors: AttractorState,
 }
 
 impl WorldState {
-    /// Создаёт пустую комнату и предвычисляет якорные точки спирали подсолнуха в Кольце 1.
+    /// Создаёт пустую комнату с дефолтным сидом (`DEFAULT_WORLD_SEED`).
     pub fn new(balance: &BalanceConfig) -> Self {
+        Self::with_seed(balance, DEFAULT_WORLD_SEED)
+    }
+
+    /// Создаёт пустую комнату с заданным детерминированным сидом матча `match_seed`
+    /// и предвычисляет якорные точки спирали подсолнуха в Кольце 1.
+    pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         let w = &balance.world;
         let spawn_anchors =
             spawn::generate_sunflower_points(w.spawn_points_count, w.spawn_min_radius, w.spawn_max_radius);
+        let world_seed = mix_seed(match_seed ^ WORLD_SALT);
         Self {
             tick: 0,
+            world_seed,
             next_player_id: 1,
             spawn_anchors,
-            bases: HashMap::new(),
+            bases: BTreeMap::new(),
             drones: DronesState::new(),
             combat: CombatState::new(),
-            attractors: AttractorState::new(balance),
+            attractors: AttractorState::new(balance, world_seed),
         }
     }
 
     pub(crate) fn next_player_id(&self) -> u32 {
         self.next_player_id
+    }
+
+    /// Возвращает базовый детерминированный сид комнаты для внутренних систем (`ai::hive`).
+    pub(crate) fn world_seed(&self) -> u64 {
+        self.world_seed
     }
 
     /// Исполняет одну игровую команду участника (`GameCommand`) в Фазе 1 тика.
@@ -153,7 +171,10 @@ impl WorldState {
         let player_id = self.next_player_id;
         self.next_player_id += 1;
 
-        let seed = (player_id as u64).wrapping_mul(2654435761) ^ (self.tick as u64);
+        // Упаковываем 32-битный `tick` в верхнюю половину `u64`, а `player_id` — в нижнюю,
+        // чтобы разные пары `(tick, player_id)` не пересекались по битам и не схлопывались при XOR.
+        let event_key = ((self.tick as u64) << 32) | (player_id as u64);
+        let seed = mix_seed(self.world_seed ^ event_key);
         let (x, y) = spawn::pick_spawn_point(
             &self.spawn_anchors,
             &existing_centers,
@@ -232,4 +253,15 @@ impl WorldState {
     pub fn step_tick(&mut self, dt_sec: f32, balance: &BalanceConfig) {
         crate::tick::step_tick(self, dt_sec, balance);
     }
+}
+
+/// Детерминированный 64-битный миксер (`SplitMix64`) с лавинным эффектом.
+/// Превращает последовательные сиды (`1, 2, 3, ...`) в независимые псевдослучайные числа
+/// без обращения к системному времени ОС и без внешних крейтов.
+pub fn mix_seed(mut z: u64) -> u64 {
+    // `wrapping_add` / `wrapping_mul` выполняют арифметику по модулю 2^64 без паники в debug-сборке.
+    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
 }

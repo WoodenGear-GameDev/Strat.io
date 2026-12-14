@@ -2,7 +2,7 @@
 //! авто-перевод фокуса к Ядру, смерть Ядра (`GameOver`) и пятна красного тумана.
 //! Опирается на docs/architecture.md §6–§8.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::building::{self, BuildingKind, SlotId};
 use crate::config::BalanceConfig;
@@ -35,7 +35,7 @@ pub struct RedFogSpot {
 /// Обрабатывает все смертельные попадания тика, удаляет мёртвых дронов, рушит модули,
 /// начисляет награды, обновляет красный туман и возвращает список погибших игроков (`GameOverEvent`).
 pub fn resolve_destructions(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut DronesState,
     red_fog: &mut Vec<RedFogSpot>,
     hits: &[HitAttribution],
@@ -52,7 +52,7 @@ pub fn resolve_destructions(
     }
 
     // 2. Начисляем награды за убитых дронов и удаляем всех дронов с `hp <= 0`.
-    let mut drone_killers: HashMap<usize, u32> = HashMap::new();
+    let mut drone_killers: BTreeMap<usize, u32> = BTreeMap::new();
     let mut building_killers: HashMap<TargetSlot, u32> = HashMap::new();
     for hit in hits {
         match hit.target {
@@ -256,7 +256,7 @@ fn award_hive_module_kill(killer: &mut PlayerBase, kind: BuildingKind, balance: 
 /// Переводит `manual_focus` и `SquadTarget::Entity` всех атакующих после исчезновения
 /// конкретного модуля (`slot_filter = Some(slot)`) или всей базы (`slot_filter = None`).
 pub fn retarget_attackers(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     victim_id: u32,
     slot_filter: Option<SlotId>,
     next_slot: Option<SlotId>,

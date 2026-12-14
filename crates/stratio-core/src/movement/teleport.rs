@@ -1,7 +1,7 @@
 //! Гиперпрыжок базы: формула цены, валидация точки, зарядка `1.05` с и стягивание патруля.
 //! Опирается на docs/architecture.md §7 и §8.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::{ActionError, BaseGrid, BuildingKind};
 use crate::combat::BaseShield;
@@ -25,7 +25,7 @@ pub struct VisionArea {
 /// Пытается запустить зарядку Гиперпрыжка (`1.05` с): проверяет обзор, клиренсы и Энергию,
 /// списывает цену, немедленно сбрасывает щит и переводит `motion` в `BaseMotion::Teleporting`.
 pub fn start_teleport(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     player_id: u32,
     to_x: f32,

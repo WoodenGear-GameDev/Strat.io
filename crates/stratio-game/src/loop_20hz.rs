@@ -2,7 +2,7 @@
 //! Опирается на docs/network_and_meta.md §1, §3 и docs/architecture.md §8.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use stratio_core::BalanceConfig;
 use stratio_core::ai::{self, AiState};
@@ -42,8 +42,9 @@ pub fn spawn_room_loop(balance: BalanceConfig) -> mpsc::Sender<RoomEvent> {
 }
 
 async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>) {
-    let mut world = WorldState::new(&balance);
-    let mut ai = AiState::new(&balance);
+    let match_seed = generate_room_seed();
+    let mut world = WorldState::with_seed(&balance, match_seed);
+    let mut ai = AiState::with_seed(&balance, match_seed);
     let mut clients: HashMap<u32, ClientSender> = HashMap::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -349,4 +350,14 @@ fn broadcast_leaderboard(world: &WorldState, clients: &HashMap<u32, ClientSender
     for sender in clients.values() {
         sender.send_control(bytes.clone());
     }
+}
+
+/// Генерирует уникальный стартовый сид комнаты из системного времени ОС (допустимо в `stratio-game`).
+fn generate_room_seed() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |dur| {
+            let nanos = dur.as_nanos();
+            (nanos as u64) ^ ((nanos >> 64) as u64)
+        })
 }

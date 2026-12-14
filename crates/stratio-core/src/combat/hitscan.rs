@@ -1,7 +1,7 @@
 //! Чистый `hitscan`-бой Турелей (все 3 режима + сплеш Плазмы) и дронов-Стрелков.
 //! Опирается на docs/architecture.md §6 и §8: нет `Projectile`, защита от оверкилла по `hp <= 0`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::{ModuleState, SlotId, TurretMode};
 use crate::config::BalanceConfig;
@@ -54,7 +54,7 @@ struct ReadyTurret {
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
 pub fn step_hitscan(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,
@@ -219,7 +219,7 @@ fn apply_hitscan_damage(
     building_dmg_mult: f32,
     splash_radius: f32,
     splash_dmg_ratio: f32,
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     balance: &BalanceConfig,
     hits: &mut Vec<HitAttribution>,

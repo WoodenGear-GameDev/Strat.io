@@ -1,7 +1,7 @@
 //! Выбор боевой цели по приоритетам и авто-перевод фокуса к Ядру.
 //! Опирается на docs/architecture.md §8.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::{BuildingKind, SlotId};
 use crate::config::BalanceConfig;
@@ -69,7 +69,7 @@ pub fn pick_turret_target(
     turret_x: f32,
     turret_y: f32,
     range: f32,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
@@ -124,7 +124,7 @@ pub fn pick_turret_target(
 pub fn pick_shooter_target(
     drone: &Drone,
     focus_building: Option<TargetSlot>,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
@@ -159,7 +159,7 @@ pub fn pick_aggro_target(
     drone: &Drone,
     search_range: f32,
     focus_building: Option<TargetSlot>,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     balance: &BalanceConfig,
 ) -> Option<(f32, f32)> {
@@ -216,7 +216,7 @@ fn resolve_focused_hit(
     from_x: f32,
     from_y: f32,
     range: f32,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     balance: &BalanceConfig,
 ) -> Option<TargetSlot> {
     if focus.owner_id == owner_id {
@@ -265,7 +265,7 @@ fn find_nearest_enemy_building(
     y: f32,
     max_range: f32,
     titan_priority: bool,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     balance: &BalanceConfig,
 ) -> Option<TargetSlot> {
     let hex_size = balance.world.hex_size;

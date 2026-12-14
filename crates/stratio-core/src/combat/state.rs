@@ -1,7 +1,7 @@
 //! Боевые данные игрока (`BaseShield`, `PlayerCombat`) и событийные буферы комнаты (`CombatState`).
 //! Опирается на docs/architecture.md §6–§9.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::SlotId;
 use crate::world::PlayerBase;
@@ -53,7 +53,7 @@ pub struct PlayerCombat {
     pub shield: BaseShield,
     pub manual_focus: Option<TargetSlot>,
     pub last_attacked_sec: f32,
-    pub hq_damage_by_player: HashMap<u32, f32>,
+    pub hq_damage_by_player: BTreeMap<u32, f32>,
 }
 
 impl PlayerCombat {
@@ -64,7 +64,7 @@ impl PlayerCombat {
             },
             manual_focus: None,
             last_attacked_sec: 999.0,
-            hq_damage_by_player: HashMap::new(),
+            hq_damage_by_player: BTreeMap::new(),
         }
     }
 
@@ -106,7 +106,7 @@ impl CombatState {
 /// Задаёт ручной фокус огня турелям и гарнизону (`SetFocus`).
 /// Возвращает `true`, если цель существует и фокус записан.
 pub fn set_manual_focus(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     player_id: u32,
     target_player_id: u32,
     slot: SlotId,

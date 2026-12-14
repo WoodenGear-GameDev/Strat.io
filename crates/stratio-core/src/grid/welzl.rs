@@ -1,7 +1,7 @@
 //! Минимальная описанная окружность (алгоритм Вельцля) по центрам открытых гексов `open_hexes`.
 //! Опирается на docs/architecture.md §6: используется для `R_dock`, орбиты патруля дронов и broad-phase проверок.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use super::axial::{self, AxialCoord};
 
@@ -29,7 +29,7 @@ struct Point {
 ///
 /// Сначала строит минимальную окружность по центрам гексов, затем прибавляет `hex_size` к радиусу —
 /// так окружность гарантированно накрывает целиком каждый гекс (с запасом ~3% вместо перебора всех 6 углов).
-pub fn open_hexes_enclosing_circle(open_hexes: &HashSet<AxialCoord>, hex_size: f32) -> Circle {
+pub fn open_hexes_enclosing_circle(open_hexes: &BTreeSet<AxialCoord>, hex_size: f32) -> Circle {
     if open_hexes.is_empty() {
         return Circle {
             x: 0.0,

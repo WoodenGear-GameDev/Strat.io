@@ -2,7 +2,7 @@
 //! Опирается на docs/architecture.md §9: до 2 активных Аттракторов, 20-секундный телеграф
 //! и 4-ступенчатый взвешенный выбор кольца по количеству игроков.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::config::BalanceConfig;
@@ -23,7 +23,7 @@ pub struct Attractor {
     /// Сколько секунд осталось до завершения телеграфа (`> 0.0` — неуязвим, `0.0` — активен).
     pub telegraph_remaining_sec: f32,
     /// Накопленный урон каждого участника (`player_id -> урон`) для дележа награды `75% / 25%`.
-    pub damage_by_player: HashMap<u32, f32>,
+    pub damage_by_player: BTreeMap<u32, f32>,
     /// Идентификатор игрока, нанёсшего последний удар (для бонуса `25%` добившему).
     pub last_hitter_id: Option<u32>,
 }
@@ -43,7 +43,7 @@ impl Attractor {
             hp: max_hp,
             max_hp,
             telegraph_remaining_sec: cfg.telegraph_sec,
-            damage_by_player: HashMap::new(),
+            damage_by_player: BTreeMap::new(),
             last_hitter_id: None,
         }
     }

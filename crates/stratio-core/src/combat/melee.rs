@@ -2,7 +2,7 @@
 //! Сервер выдаёт короткий импульс `recoil_vel` (с массой Титана `0.45 / 1.45`)
 //! и компактное событие `MeleeHitEvent { drone_id, dir_u8 }` для резкой клиентской анимации.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::building::BuildingKind;
@@ -25,7 +25,7 @@ pub struct MeleeHitEvent {
 
 /// Выполняет фазу контактного боя Рейдеров и Титанов (удар по дронам и зданиям + отскок).
 pub fn step_melee(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,

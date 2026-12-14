@@ -7,4 +7,4 @@ mod state;
 
 pub use command::GameCommand;
 pub use spawn::{SpawnPoint, generate_sunflower_points, pick_spawn_point};
-pub use state::{ParticipantKind, PlayerBase, RoomAction, WorldState};
+pub use state::{ParticipantKind, PlayerBase, RoomAction, WorldState, mix_seed};

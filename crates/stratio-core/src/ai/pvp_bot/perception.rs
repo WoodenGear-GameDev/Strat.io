@@ -3,7 +3,7 @@
 //! Он фильтрует арену строго через `movement::collect_player_vision` с запасом `server_fog_pad`
 //! (1-в-1 с `stratio-game/src/visibility/fog.rs`) и обновляет личную память `SeenBase`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::{BuildingKind, SlotId};
 use crate::combat;
@@ -102,7 +102,7 @@ pub struct BotView<'a> {
 pub fn build_view<'a>(
     world: &WorldState,
     me: &'a PlayerBase,
-    seen_bases: &mut HashMap<u32, SeenBase>,
+    seen_bases: &mut BTreeMap<u32, SeenBase>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> BotView<'a> {
@@ -348,7 +348,7 @@ fn update_seen_bases(
     visible_bases: &[VisibleBase],
     vision: &[VisionArea],
     pad: f32,
-    seen_bases: &mut HashMap<u32, SeenBase>,
+    seen_bases: &mut BTreeMap<u32, SeenBase>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {

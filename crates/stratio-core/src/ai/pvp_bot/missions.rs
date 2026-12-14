@@ -2,7 +2,7 @@
 //! отзыв из запретного нижнего кольца, автоподкрепление и слияние гарнизона.
 //! Работает строго поверх `&BotView` и `mem.seen_bases` (без доступа к `&WorldState`).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::building::{BuildingKind, SlotId};
@@ -497,7 +497,7 @@ fn segment_enters_inner_circle(ax: f32, ay: f32, bx: f32, by: f32, radius: f32) 
 fn is_mission_valid(
     view: &BotView<'_>,
     mission: SquadMission,
-    seen_bases: &HashMap<u32, SeenBase>,
+    seen_bases: &BTreeMap<u32, SeenBase>,
 ) -> bool {
     match mission {
         SquadMission::DefendHome => view.me.combat.last_attacked_sec < 4.0,

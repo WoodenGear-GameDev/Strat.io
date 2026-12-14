@@ -9,17 +9,20 @@ mod perception;
 mod placement;
 mod turrets;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone::SquadOrder;
 use crate::economy;
 use crate::movement;
-use crate::world::{GameCommand, WorldState};
+use crate::world::{self, GameCommand, WorldState};
 
 use missions::SquadMission;
 use perception::{BotView, SeenBase};
+
+/// Доменная соль потока случайности PvP-ботов (архетипы, фазовый сдвиг, углы разведки, ТП).
+const PVP_BOT_SALT: u64 = 0xD1B5_4A32_D192_ED03;
 
 /// Текущий контур внимания бота (имитация положения камеры игрока).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,7 +52,7 @@ pub struct BotMemory {
     pub focus: FocusArea,
     pub actions_in_focus: u8,
     pub last_build_tool: Option<BuildTool>,
-    pub seen_bases: HashMap<u32, SeenBase>,
+    pub seen_bases: BTreeMap<u32, SeenBase>,
     pub prev_hp_ratio: f32,
     pub hp_loss_per_sec: f32,
     pub combat_ready: bool,
@@ -67,10 +70,10 @@ pub struct PvpBotState {
 }
 
 impl PvpBotState {
-    pub fn new() -> Self {
+    pub fn with_seed(match_seed: u64) -> Self {
         Self {
             memories: HashMap::new(),
-            rng_seed: 0xD1B5_4A32_D192_ED03,
+            rng_seed: world::mix_seed(match_seed ^ PVP_BOT_SALT),
         }
     }
 }
@@ -113,7 +116,7 @@ pub fn step(
             focus: FocusArea::Base,
             actions_in_focus: 0,
             last_build_tool: None,
-            seen_bases: HashMap::new(),
+            seen_bases: BTreeMap::new(),
             prev_hp_ratio: 1.0,
             hp_loss_per_sec: 0.0,
             combat_ready: true,

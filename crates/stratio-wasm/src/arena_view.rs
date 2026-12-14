@@ -1,7 +1,7 @@
 //! Геометрия территории баз, внешних периметров `open_hexes`, линий связи Узлов,
 //! превью новых гексов Узла и расчёт перегрева дронов в внутренних кольцах.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use serde::Serialize;
 use stratio_core::building::BuildingKind;
@@ -67,7 +67,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         .iter()
         .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
         .collect();
-    let my_occupied: HashSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
+    let my_occupied: BTreeSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
     overlays.push(build_one_overlay(
         OverlayMeta {
             player_id: my_id,
@@ -99,7 +99,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
                 _ => {}
             }
         }
-        let mut open = HashSet::new();
+        let mut open = BTreeSet::new();
         grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, grid::core_hex_radius(hq_level), &mut open);
         for &coord in &nodes {
             grid::insert_hex_disk(coord, node_hex_r, &mut open);
@@ -125,7 +125,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
 pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
     let hex_size = s.balance.world.hex_size;
     let origin = s.my_render_origin();
-    let mut disk = HashSet::new();
+    let mut disk = BTreeSet::new();
     grid::insert_hex_disk(center, s.balance.buildings.node_hex_radius, &mut disk);
 
     let mut out = Vec::new();
@@ -175,8 +175,8 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
 
 fn build_one_overlay(
     meta: OverlayMeta<'_>,
-    open_hexes: &HashSet<AxialCoord>,
-    occupied: Option<&HashSet<AxialCoord>>,
+    open_hexes: &BTreeSet<AxialCoord>,
+    occupied: Option<&BTreeSet<AxialCoord>>,
     nodes: &[AxialCoord],
     hex_size: f32,
 ) -> BaseOverlayView {

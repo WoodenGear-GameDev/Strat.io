@@ -1,7 +1,7 @@
 //! Движение базы на Движках (`BaseMotion`, `BaseMove`), гравитация колец и перенос патрульных дронов.
 //! Опирается на docs/architecture.md §4, §7 и §8: `speed = min(sum(thrust) / max(sum(mass), 1), 155)`.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::{BaseGrid, BuildingKind};
 use crate::config::BalanceConfig;
@@ -37,7 +37,7 @@ pub fn set_base_move(base: &mut PlayerBase, x: f32, y: f32, balance: &BalanceCon
 
 /// Двигает все базы комнаты (Движки, гравитация 3 колец, Гиперпрыжок, мягкое скольжение дисками).
 pub fn step_base_movements(
-    bases: &mut HashMap<u32, PlayerBase>,
+    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,

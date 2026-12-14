@@ -2,7 +2,7 @@
 //! Опирается на docs/architecture.md §6: в одном гексе допустимы либо один целый модуль `Full`,
 //! либо до 3 Генераторов в фиксированных ромбах `Rhombus(0..=2)`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::BalanceConfig;
 use crate::drone::DroneKind;
@@ -52,7 +52,7 @@ pub enum ModuleState {
 }
 
 /// Уникальный адрес ячейки на сетке базы: либо целый гекс, либо один из 3 ромбов.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SlotId {
     Full(AxialCoord),
     Rhombus(AxialCoord, Rhombus),
@@ -79,12 +79,13 @@ pub struct Building {
 }
 
 /// Сетка одной базы: открытые гексы, кэш окружности Вельцля, живые модули и временные руины.
+/// Используем `BTreeSet`/`BTreeMap` для строго детерминированного геометрического порядка обхода.
 pub struct BaseGrid {
-    open_hexes: HashSet<AxialCoord>,
+    open_hexes: BTreeSet<AxialCoord>,
     /// Кэшированная окружность Вельцля по `open_hexes` (пересчитывается только при изменении сетки).
     welzl: Circle,
-    buildings: HashMap<SlotId, Building>,
-    ruins: HashMap<SlotId, f32>,
+    buildings: BTreeMap<SlotId, Building>,
+    ruins: BTreeMap<SlotId, f32>,
 }
 
 impl BuildingKind {
@@ -199,27 +200,27 @@ impl BaseGrid {
         let center = AxialCoord { q: 0, r: 0 };
         let hq_hp = balance.buildings.level(BuildingKind::Hq, 1).hp;
 
-        let mut buildings = HashMap::new();
+        let mut buildings = BTreeMap::new();
         buildings.insert(
             SlotId::Full(center),
             Building::new_lv1(BuildingKind::Hq, hq_hp, 0.0, 0.0),
         );
 
         let mut grid_data = Self {
-            open_hexes: HashSet::new(),
+            open_hexes: BTreeSet::new(),
             welzl: Circle {
                 x: 0.0,
                 y: 0.0,
                 radius: 0.0,
             },
             buildings,
-            ruins: HashMap::new(),
+            ruins: BTreeMap::new(),
         };
         grid_data.rebuild_open_hexes(balance);
         grid_data
     }
 
-    pub fn open_hexes(&self) -> &HashSet<AxialCoord> {
+    pub fn open_hexes(&self) -> &BTreeSet<AxialCoord> {
         &self.open_hexes
     }
 
@@ -228,11 +229,11 @@ impl BaseGrid {
         self.welzl
     }
 
-    pub fn buildings(&self) -> &HashMap<SlotId, Building> {
+    pub fn buildings(&self) -> &BTreeMap<SlotId, Building> {
         &self.buildings
     }
 
-    pub(super) fn buildings_mut(&mut self) -> &mut HashMap<SlotId, Building> {
+    pub(super) fn buildings_mut(&mut self) -> &mut BTreeMap<SlotId, Building> {
         &mut self.buildings
     }
 
@@ -240,11 +241,11 @@ impl BaseGrid {
         self.buildings.get_mut(&slot)
     }
 
-    pub fn ruins(&self) -> &HashMap<SlotId, f32> {
+    pub fn ruins(&self) -> &BTreeMap<SlotId, f32> {
         &self.ruins
     }
 
-    pub(super) fn ruins_mut(&mut self) -> &mut HashMap<SlotId, f32> {
+    pub(super) fn ruins_mut(&mut self) -> &mut BTreeMap<SlotId, f32> {
         &mut self.ruins
     }
 

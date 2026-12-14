@@ -9,6 +9,9 @@ mod pvp_bot;
 use crate::config::BalanceConfig;
 use crate::world::{GameCommand, RoomAction, WorldState};
 
+/// Дефолтный сид ИИ для `AiState::new` (обратная совместимость без явного сида).
+const DEFAULT_AI_SEED: u64 = 1;
+
 /// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game`).
 pub struct AiState {
     director: director::DirectorState,
@@ -17,12 +20,17 @@ pub struct AiState {
 }
 
 impl AiState {
-    /// Создаёт начальное состояние ИИ и директора по параметрам `balance/pve.toml` и `balance/ai.toml`.
+    /// Создаёт начальное состояние ИИ и директора с дефолтным сидом (`DEFAULT_AI_SEED`).
     pub fn new(balance: &BalanceConfig) -> Self {
+        Self::with_seed(balance, DEFAULT_AI_SEED)
+    }
+
+    /// Создаёт начальное состояние ИИ и директора с заданным детерминированным сидом матча.
+    pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         Self {
             director: director::DirectorState::new(balance),
-            hive: hive::HiveState::new(),
-            pvp: pvp_bot::PvpBotState::new(),
+            hive: hive::HiveState::with_seed(match_seed),
+            pvp: pvp_bot::PvpBotState::with_seed(match_seed),
         }
     }
 }

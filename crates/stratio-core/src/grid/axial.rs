@@ -2,13 +2,13 @@
 //! Формулы перенесены 1-в-1 из прототипа (`stratio-vibe-prototype/client/src/game/hex.ts`)
 //! и опираются на docs/architecture.md §6: Ядро всегда стоит в `(0, 0)`, база не вращается.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// √3 с полной точностью `f32` — ширина pointy-top гекса равна `√3 * hex_size`.
 const SQRT_3: f32 = 1.732_050_8;
 
 /// Дискретные аксиальные координаты одного гекса на сетке базы (Ядро всегда в `(0, 0)`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AxialCoord {
     /// Горизонтальная ось сетки (вправо: `+1`, влево: `-1`).
     pub q: i32,
@@ -22,7 +22,7 @@ pub fn core_hex_radius(hq_level: u8) -> i32 {
 }
 
 /// Добавляет в `out` все гексы на расстоянии не больше `radius` шагов от `center`.
-pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut HashSet<AxialCoord>) {
+pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut BTreeSet<AxialCoord>) {
     for q in (center.q - radius)..=(center.q + radius) {
         for r in (center.r - radius)..=(center.r + radius) {
             let hex = AxialCoord { q, r };

@@ -11,7 +11,12 @@ use crate::config::BalanceConfig;
 use crate::drone::{DroneKind, SquadOrder, SquadTarget};
 use crate::economy::{self, EconomyState};
 use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
-use crate::world::{GameCommand, ParticipantKind, PlayerBase, WorldState};
+use crate::world::{self, GameCommand, ParticipantKind, PlayerBase, WorldState};
+
+/// Доменная соль потока случайности Ульев (джиттер регенерации, выбор слотов достройки).
+const HIVE_SALT: u64 = 0x517C_C1B7_2722_0A95;
+/// Доменная соль спавна новых баз Улья (отделяет от спавна игроков и Аттракторов).
+const HIVE_SPAWN_SALT: u64 = 0x38D1_3D2C_5F9A_7B1E;
 
 /// Внешняя память системных Ульев (живёт внутри `AiState`, вне `WorldState`).
 pub struct HiveState {
@@ -22,11 +27,11 @@ pub struct HiveState {
 }
 
 impl HiveState {
-    pub fn new() -> Self {
+    pub fn with_seed(match_seed: u64) -> Self {
         Self {
             regrow_timers: HashMap::new(),
             tactic_timer_sec: 0.0,
-            rng_seed: 0x517C_C1B7_2722_0A95,
+            rng_seed: world::mix_seed(match_seed ^ HIVE_SALT),
         }
     }
 }
@@ -34,9 +39,10 @@ impl HiveState {
 /// Спавнит системную базу Улья в Кольце 1 равномерно по кругу, без спавн-щита,
 /// с Ядром `hive.hq_level`, бесплатной стартовой застройкой и энергией `hive.energy_cap * 0.5`.
 pub fn spawn_hive(world: &mut WorldState, slot_index: u8, balance: &BalanceConfig) {
-    let mut seed = (world.next_player_id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
-        ^ (world.tick as u64)
-        ^ ((slot_index as u64) << 8);
+    let event_key = ((world.tick as u64) << 32) | (world.next_player_id() as u64);
+    let mut seed = world::mix_seed(
+        world.world_seed() ^ HIVE_SPAWN_SALT ^ event_key ^ ((slot_index as u64) << 24),
+    );
     let (hx, hy) = pick_hive_spawn_pos(world, slot_index, balance, &mut seed);
 
     let nickname = format!("Улей #{}", slot_index + 1);

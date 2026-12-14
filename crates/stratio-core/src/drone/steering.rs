@@ -1,7 +1,7 @@
 //! Полярное руление дронов, орбита, тревога гарнизона, затухание `recoil_vel`,
 //! расталкивание соседей и поле давления 3 колец (`docs/architecture.md` §4, §7, §8).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::PI;
 
 use crate::combat::{self, TargetSlot};
@@ -61,7 +61,7 @@ pub fn sample_polar_arc(
 /// переходы `DroneState`, полярное руление, боевое сближение, отдача, расталкивание и давление колец.
 pub fn step_drones(
     drones: &mut Vec<Drone>,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -244,7 +244,7 @@ pub fn step_drones(
 
 fn resolve_squad_target(
     base: &PlayerBase,
-    bases: &HashMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     hex_size: f32,
 ) -> (Option<(f32, f32)>, Option<TargetSlot>) {
     match base.squad.order.target() {

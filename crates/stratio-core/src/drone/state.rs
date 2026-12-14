@@ -1,7 +1,7 @@
 //! Состояние отряда игрока (`SquadState`) и хранилище дронов комнаты (`DronesState`).
 //! Опирается на docs/architecture.md §5, §6 и §8.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::building::SlotId;
 use crate::combat;
@@ -48,7 +48,7 @@ impl DronesState {
     /// Задаёт точку цели отряда игрока и переводит всех его дронов в `DroneState::SquadTransit`.
     pub fn order_squad_point(
         &mut self,
-        bases: &mut HashMap<u32, PlayerBase>,
+        bases: &mut BTreeMap<u32, PlayerBase>,
         player_id: u32,
         x: f32,
         y: f32,
@@ -68,7 +68,7 @@ impl DronesState {
     /// Задаёт целью отряда конкретный вражеский модуль `(target_player_id, slot)`.
     pub fn order_squad_entity(
         &mut self,
-        bases: &mut HashMap<u32, PlayerBase>,
+        bases: &mut BTreeMap<u32, PlayerBase>,
         player_id: u32,
         target_player_id: u32,
         slot: SlotId,
@@ -98,7 +98,7 @@ impl DronesState {
     }
 
     /// Отзывает всех дронов игрока обратно в гарнизон и сбрасывает приказ отряда.
-    pub fn recall_squad_home(&mut self, bases: &mut HashMap<u32, PlayerBase>, player_id: u32) {
+    pub fn recall_squad_home(&mut self, bases: &mut BTreeMap<u32, PlayerBase>, player_id: u32) {
         if let Some(base) = bases.get_mut(&player_id) {
             base.squad.order = SquadOrder::None;
         }
@@ -134,7 +134,7 @@ impl DronesState {
     /// Продвигает всех дронов комнаты на шаг `dt_sec`.
     pub fn step_drones(
         &mut self,
-        bases: &HashMap<u32, PlayerBase>,
+        bases: &BTreeMap<u32, PlayerBase>,
         dt_sec: f32,
         balance: &BalanceConfig,
     ) {
@@ -142,7 +142,7 @@ impl DronesState {
     }
 
     /// Автосброс пустого отряда в конце тика (если все дроны отряда погибли и автоподкрепление выкл.).
-    pub fn clear_empty_squad_orders(&self, bases: &mut HashMap<u32, PlayerBase>) {
+    pub fn clear_empty_squad_orders(&self, bases: &mut BTreeMap<u32, PlayerBase>) {
         for base in bases.values_mut() {
             let has_squad = self
                 .items
@@ -160,7 +160,7 @@ impl DronesState {
 
     fn assign_squad_target(
         &mut self,
-        bases: &mut HashMap<u32, PlayerBase>,
+        bases: &mut BTreeMap<u32, PlayerBase>,
         player_id: u32,
         target: SquadTarget,
     ) {

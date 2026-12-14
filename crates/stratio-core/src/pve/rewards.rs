@@ -3,7 +3,7 @@
 //! пропорционально урону среди участников с вкладом `>= 15%` от `max_hp`,
 //! а `25%` уходит добившему (если порог никто не набрал — `100%` добившему).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use crate::config::BalanceConfig;
 
@@ -19,7 +19,7 @@ pub struct PveRewardPayout {
 /// участниками по их вкладу урона `damage_by_player` и автору последнего удара `last_hitter_id`.
 /// Все коэффициенты (`0.75`, `0.25`, порог `0.15`) читаются из `balance.pve`.
 pub fn split_pve_reward(
-    damage_by_player: &HashMap<u32, f32>,
+    damage_by_player: &BTreeMap<u32, f32>,
     last_hitter_id: Option<u32>,
     max_hp: f32,
     total_energy: f32,
@@ -41,7 +41,7 @@ pub fn split_pve_reward(
     }
 
     // 2. Собираем итоговую долю (`0.0..=1.0`) каждого получателя в общую карту `shares`.
-    let mut shares: HashMap<u32, f32> = HashMap::new();
+    let mut shares: BTreeMap<u32, f32> = BTreeMap::new();
     if qualified_sum > 0.0 {
         for (player_id, damage) in qualified {
             let share = (damage / qualified_sum) * pve.damage_share_ratio;
