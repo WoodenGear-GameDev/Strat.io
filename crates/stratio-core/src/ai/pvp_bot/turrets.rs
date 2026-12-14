@@ -29,7 +29,7 @@ pub fn pick_action(
     let base = view.me;
     let plasma_min_lv = balance.combat.turret_mode(TurretMode::Plasma).min_level;
     let siege_min_lv = balance.combat.turret_mode(TurretMode::Siege).min_level;
-    let in_combat = base.combat.last_attacked_sec < 4.0;
+    let in_combat = budget.in_combat;
     let low_energy = in_combat
         && base.economy.energy() < budget.cap * balance.ai.tactics.turret_low_energy_ratio;
 

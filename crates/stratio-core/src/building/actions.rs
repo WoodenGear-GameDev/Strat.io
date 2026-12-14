@@ -50,25 +50,22 @@ pub fn upgrade(
     slot: SlotId,
     balance: &BalanceConfig,
 ) -> Result<BuildingKind, ActionError> {
-    if !can_upgrade(grid, slot) {
+    let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
+    if building.level >= max_allowed_level(building.kind, grid.hq_level()) {
         return Err(ActionError::InvalidSlot);
     }
-    let (kind, next_level) = {
-        let building = &grid.buildings()[&slot];
-        (building.kind, building.level + 1)
-    };
+    let (kind, next_level) = (building.kind, building.level + 1);
     let cost = costs::upgrade_cost(kind, next_level, balance);
     economy.try_spend(cost)?;
 
     let next_spec = balance.buildings.level(kind, next_level);
-    if let Some(building) = grid.buildings_mut().get_mut(&slot) {
-        let hp_gain = (next_spec.hp - building.max_hp).max(0.0);
-        building.level = next_level;
-        building.max_hp = next_spec.hp;
-        building.hp = (building.hp + hp_gain).min(next_spec.hp);
-        building.energy_invested += cost.energy;
-        building.essence_invested += cost.essence;
-    }
+    let building = grid.buildings_mut().get_mut(&slot).expect("слот проверен выше");
+    let hp_gain = (next_spec.hp - building.max_hp).max(0.0);
+    building.level = next_level;
+    building.max_hp = next_spec.hp;
+    building.hp = (building.hp + hp_gain).min(next_spec.hp);
+    building.energy_invested += cost.energy;
+    building.essence_invested += cost.essence;
     if kind == BuildingKind::Hq {
         grid.rebuild_open_hexes(balance);
     }
@@ -84,16 +81,16 @@ pub fn sell(
     slot: SlotId,
     balance: &BalanceConfig,
 ) -> Result<Vec<(SlotId, Building)>, ActionError> {
-    let Some(building) = grid.buildings().get(&slot) else {
-        return Err(ActionError::InvalidSlot);
-    };
-    if building.kind == BuildingKind::Hq {
+    if grid
+        .buildings()
+        .get(&slot)
+        .is_none_or(|b| b.kind == BuildingKind::Hq)
+    {
         return Err(ActionError::InvalidSlot);
     }
 
-    let Some((removed, collapsed)) = destruction::remove_and_collapse(grid, slot, balance) else {
-        return Err(ActionError::InvalidSlot);
-    };
+    let (removed, collapsed) = destruction::remove_and_collapse(grid, slot, balance)
+        .expect("слот проверен выше");
 
     let refund = costs::sell_refund(&removed, balance);
     let cap = costs::energy_cap(grid, balance);

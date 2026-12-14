@@ -5,12 +5,12 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::arena;
-use crate::building::{self, BaseGrid};
+use crate::building;
 use crate::command::GameCommand;
 use crate::config::BalanceConfig;
-use crate::grid::{self, ALL_RHOMBUSES};
+use crate::pve;
 use crate::types::{BuildingKind, DroneKind, SlotId, TargetSlot};
-use crate::world::{self, PlayerBase, SquadOrder, SquadTarget, WorldState};
+use crate::world::{self, PlayerBase, SquadOrder, WorldState};
 
 /// Доменная соль потока случайности Ульев (джиттер регенерации, выбор слотов достройки).
 const HIVE_SALT: u64 = 0x517C_C1B7_2722_0A95;
@@ -136,18 +136,7 @@ fn step_self_defense(
                 },
             ));
         }
-        let already_on_target = matches!(
-            hive.squad.order,
-            SquadOrder::Active {
-                target: SquadTarget::Entity {
-                    target_player_id,
-                    slot: cur_slot,
-                    ..
-                },
-                ..
-            } if target_player_id == target_id && cur_slot == slot
-        );
-        if !already_on_target {
+        if !hive.squad.order.is_targeting_entity(target_id, Some(slot)) {
             commands.push((
                 hive.id,
                 GameCommand::SquadOrderEntity {
@@ -207,14 +196,7 @@ fn step_ring1_guardian(
         if drone_count < cfg.wave_size {
             continue;
         }
-        let already_raiding = matches!(
-            hive.squad.order,
-            SquadOrder::Active {
-                target: SquadTarget::Entity { target_player_id, .. },
-                ..
-            } if target_player_id == violator.id
-        );
-        if already_raiding {
+        if hive.squad.order.is_targeting_entity(violator.id, None) {
             continue;
         }
         if let Some(gen_slot) = closest_generator_slot(violator, hive.x, hive.y, balance.world.hex_size)
@@ -250,10 +232,12 @@ fn step_repair_and_regrow(
     balance: &BalanceConfig,
     commands: &mut Vec<(u32, GameCommand)>,
 ) {
-    // 1. Ремонт повреждённого здания `< 85%` HP (Ядро имеет высший приоритет).
+    // 1. Ремонт повреждённого здания `< 85%` HP (Ядро имеет высший приоритет, с проверкой Энергии).
     let mut repair_target: Option<(SlotId, bool, f32)> = None;
     for (&slot, b) in hive.grid.buildings() {
-        if b.repair.is_some() || b.max_hp <= 0.0 {
+        if b.max_hp <= 0.0
+            || !building::can_start_repair(&hive.grid, &hive.economy, slot, balance)
+        {
             continue;
         }
         let ratio = b.hp / b.max_hp;
@@ -278,18 +262,13 @@ fn step_repair_and_regrow(
     // 2. Достройка/апгрейд (не больше 1 действия за шаг; при нехватке энергии — ждём).
     let cfg = &balance.pve.hive;
     if hive.grid.count_kind(BuildingKind::Turret) < cfg.target_turrets {
-        let cost = building::build_cost(&hive.grid, BuildingKind::Turret, balance);
-        if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_outer_turret_slot(&hive.grid, balance.world.hex_size)
-        {
-            commands.push((
-                hive.id,
-                GameCommand::Build {
-                    slot,
-                    kind: BuildingKind::Turret,
-                },
-            ));
-        }
+        try_hive_build(
+            hive,
+            BuildingKind::Turret,
+            pve::pick_spaced_outer_slot(&hive.grid, BuildingKind::Turret, balance.world.hex_size),
+            balance,
+            commands,
+        );
         return;
     }
 
@@ -297,19 +276,13 @@ fn step_repair_and_regrow(
         .grid
         .buildings()
         .iter()
-        .filter_map(|(&slot, b)| {
-            let (_, drone) = b.barracks_info()?;
-            Some((slot, b.level, drone))
-        })
+        .filter_map(|(&slot, b)| b.barracks_info().map(|(_, drone)| (slot, b.level, drone)))
         .collect();
 
     // Минимальный уровень Казармы для Стрелков читается из баланса (а не хардкодится).
     let shooter_min_lv = balance.drones.spec(DroneKind::Shooter).min_barracks_level;
     if let Some(&(slot, _, _)) = barracks.iter().find(|(_, lv, _)| *lv < shooter_min_lv) {
-        let cost = building::upgrade_cost(BuildingKind::Barracks, shooter_min_lv, balance);
-        if hive.economy.can_afford(cost) {
-            commands.push((hive.id, GameCommand::Upgrade { slot }));
-        }
+        try_hive_upgrade(hive, slot, BuildingKind::Barracks, shooter_min_lv, balance, commands);
         return;
     }
     if barracks.len() >= 2
@@ -327,47 +300,52 @@ fn step_repair_and_regrow(
         return;
     }
     if barracks.len() < cfg.target_barracks {
-        let cost = building::build_cost(&hive.grid, BuildingKind::Barracks, balance);
-        if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_random_full_slot(&hive.grid, BuildingKind::Barracks, rng_seed)
-        {
-            commands.push((
-                hive.id,
-                GameCommand::Build {
-                    slot,
-                    kind: BuildingKind::Barracks,
-                },
-            ));
-        }
+        let slot = pve::pick_random_full_slot(&hive.grid, BuildingKind::Barracks, rng_seed);
+        try_hive_build(hive, BuildingKind::Barracks, slot, balance, commands);
         return;
     }
 
-    let lv1_gen = hive
+    if let Some((&slot, _)) = hive
         .grid
         .buildings()
         .iter()
         .find(|(_, b)| b.kind == BuildingKind::Generator && b.level < 2)
-        .map(|(&slot, _)| slot);
-    if let Some(slot) = lv1_gen {
-        let cost = building::upgrade_cost(BuildingKind::Generator, 2, balance);
-        if hive.economy.can_afford(cost) {
-            commands.push((hive.id, GameCommand::Upgrade { slot }));
-        }
+    {
+        try_hive_upgrade(hive, slot, BuildingKind::Generator, 2, balance, commands);
         return;
     }
     if hive.grid.count_kind(BuildingKind::Generator) < cfg.target_generators {
-        let cost = building::build_cost(&hive.grid, BuildingKind::Generator, balance);
-        if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_random_generator_slot(&hive.grid, rng_seed)
-        {
-            commands.push((
-                hive.id,
-                GameCommand::Build {
-                    slot,
-                    kind: BuildingKind::Generator,
-                },
-            ));
-        }
+        let slot = pve::pick_random_generator_slot(&hive.grid, rng_seed);
+        try_hive_build(hive, BuildingKind::Generator, slot, balance, commands);
+    }
+}
+
+fn try_hive_build(
+    hive: &PlayerBase,
+    kind: BuildingKind,
+    slot: Option<SlotId>,
+    balance: &BalanceConfig,
+    commands: &mut Vec<(u32, GameCommand)>,
+) {
+    let cost = building::build_cost(&hive.grid, kind, balance);
+    if hive.economy.can_afford(cost)
+        && let Some(slot) = slot
+    {
+        commands.push((hive.id, GameCommand::Build { slot, kind }));
+    }
+}
+
+fn try_hive_upgrade(
+    hive: &PlayerBase,
+    slot: SlotId,
+    kind: BuildingKind,
+    target_level: u8,
+    balance: &BalanceConfig,
+    commands: &mut Vec<(u32, GameCommand)>,
+) {
+    let cost = building::upgrade_cost(kind, target_level, balance);
+    if hive.economy.can_afford(cost) {
+        commands.push((hive.id, GameCommand::Upgrade { slot }));
     }
 }
 
@@ -443,71 +421,4 @@ fn closest_generator_slot(
                 .total_cmp(&(bx - from_x).hypot(by - from_y))
         })
         .map(|(&slot, _)| slot)
-}
-
-fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing: Vec<(f32, f32)> = grid
-        .buildings()
-        .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Turret)
-        .map(|(&slot, _)| grid::axial_to_pixel(slot.coord(), hex_size))
-        .collect();
-
-    let mut best_slot: Option<SlotId> = None;
-    let mut best_score = f32::NEG_INFINITY;
-    for &coord in grid.open_hexes() {
-        let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, BuildingKind::Turret) {
-            continue;
-        }
-        let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let min_t = if existing.is_empty() {
-            0.0
-        } else {
-            existing
-                .iter()
-                .map(|&(tx, ty)| (x - tx).hypot(y - ty))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let score = x.hypot(y) + min_t;
-        if score > best_score {
-            best_score = score;
-            best_slot = Some(slot);
-        }
-    }
-    best_slot
-}
-
-fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) -> Option<SlotId> {
-    let mut slots: Vec<SlotId> = grid
-        .open_hexes()
-        .iter()
-        .map(|&c| SlotId::Full(c))
-        .filter(|&slot| building::can_place(grid, slot, kind))
-        .collect();
-    if slots.is_empty() {
-        return None;
-    }
-    slots.sort_by_key(|s| (s.coord().q, s.coord().r));
-    Some(slots[(world::next_u64(seed) as usize) % slots.len()])
-}
-
-fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
-    let mut slots: Vec<SlotId> = Vec::new();
-    for &coord in grid.open_hexes() {
-        for rh in ALL_RHOMBUSES {
-            let slot = SlotId::Rhombus(coord, rh);
-            if building::can_place(grid, slot, BuildingKind::Generator) {
-                slots.push(slot);
-            }
-        }
-    }
-    if slots.is_empty() {
-        return None;
-    }
-    slots.sort_by_key(|s| match *s {
-        SlotId::Rhombus(c, r) => (c.q, c.r, r as u8),
-        SlotId::Full(c) => (c.q, c.r, 255),
-    });
-    Some(slots[(world::next_u64(seed) as usize) % slots.len()])
 }

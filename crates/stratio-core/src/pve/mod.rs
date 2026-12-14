@@ -8,5 +8,7 @@ mod rewards;
 
 pub(crate) use attractor::step_attractors;
 pub(crate) use attractor_combat::step_attractor_combat;
-pub(crate) use hive_spawn::spawn_hive;
+pub(crate) use hive_spawn::{
+    pick_random_full_slot, pick_random_generator_slot, pick_spaced_outer_slot, spawn_hive,
+};
 pub(crate) use rewards::apply_hive_kill_rewards;

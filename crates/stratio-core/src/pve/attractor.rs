@@ -59,27 +59,13 @@ pub(crate) fn step_attractors(
 }
 
 fn pick_spawn_ring(players_in_ring: [usize; 3], has_attractor: [bool; 3], seed: u64) -> u8 {
-    let mut weights = [0usize; 3];
-    for i in 0..3 {
-        if players_in_ring[i] > 0 && !has_attractor[i] {
-            weights[i] = players_in_ring[i];
-        }
-    }
-    if weights.iter().sum::<usize>() > 0 {
-        return pick_weighted_ring(weights, seed);
-    }
-    if players_in_ring.iter().sum::<usize>() > 0 {
-        return pick_weighted_ring(players_in_ring, seed);
-    }
-    for i in 0..3 {
-        if !has_attractor[i] {
-            weights[i] = 1;
-        }
-    }
-    if weights.iter().sum::<usize>() > 0 {
-        return pick_weighted_ring(weights, seed);
-    }
-    pick_weighted_ring([1, 1, 1], seed)
+    let free_with_players = std::array::from_fn(|i| if has_attractor[i] { 0 } else { players_in_ring[i] });
+    let free_rings = std::array::from_fn(|i| usize::from(!has_attractor[i]));
+    let weights = [free_with_players, players_in_ring, free_rings, [1, 1, 1]]
+        .into_iter()
+        .find(|w| w.iter().sum::<usize>() > 0)
+        .unwrap_or([1, 1, 1]);
+    pick_weighted_ring(weights, seed)
 }
 
 fn pick_spawn_position(

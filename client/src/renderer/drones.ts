@@ -4,7 +4,7 @@
  */
 import type { Graphics } from "pixi.js";
 import type { DroneView } from "../wasm-pkg/stratio_wasm";
-import { regularPoly } from "./primitives";
+import { drawHpBar, regularPoly } from "./primitives";
 
 const DRONE_STROKE = 0x090b0e;
 const HP_GOOD = 0x81c995;
@@ -82,11 +82,7 @@ export function drawDrones(
     if (d.hp_ratio < 0.995) {
       const barW = d.kind === 2 ? 28 : 20;
       const barY = y - (d.kind === 2 ? 22 : 16);
-      graphics
-        .rect(x - barW * 0.5, barY, barW, 3)
-        .fill({ color: DRONE_STROKE, alpha: 0.82 })
-        .rect(x - barW * 0.5, barY, barW * Math.max(0, d.hp_ratio), 3)
-        .fill({ color: d.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, alpha: 0.95 });
+      drawHpBar(graphics, x, barY, barW, 3, d.hp_ratio, d.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, DRONE_STROKE, 0.82);
     }
   }
 }

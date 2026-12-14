@@ -180,54 +180,30 @@ pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &Bal
             continue;
         };
 
-        let Some(target_base) = world.bases.get(&target_player_id) else {
-            updates.push((
+        let new_target = if let Some(target_base) = world.bases.get(&target_player_id)
+            && target_base.grid.has_building(slot)
+        {
+            let vision = collect_player_vision(
                 player_id,
-                SquadOrder::Active {
-                    target: SquadTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    had_drones,
-                },
-            ));
-            continue;
-        };
-        if !target_base.grid.has_building(slot) {
-            updates.push((
-                player_id,
-                SquadOrder::Active {
-                    target: SquadTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    had_drones,
-                },
-            ));
-            continue;
-        }
-
-        let vision = collect_player_vision(
-            player_id,
-            base.x,
-            base.y,
-            &base.grid,
-            &world.drones.items,
-            balance,
-        );
-        let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
-        let new_target = if is_circle_visible(tx, ty, pad, &vision) {
-            SquadTarget::Entity {
-                target_player_id,
-                slot,
-                last_x: tx,
-                last_y: ty,
+                base.x,
+                base.y,
+                &base.grid,
+                &world.drones.items,
+                balance,
+            );
+            let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
+            if is_circle_visible(tx, ty, pad, &vision) {
+                SquadTarget::Entity {
+                    target_player_id,
+                    slot,
+                    last_x: tx,
+                    last_y: ty,
+                }
+            } else {
+                SquadTarget::Point { x: last_x, y: last_y }
             }
         } else {
-            SquadTarget::Point {
-                x: last_x,
-                y: last_y,
-            }
+            SquadTarget::Point { x: last_x, y: last_y }
         };
         updates.push((
             player_id,

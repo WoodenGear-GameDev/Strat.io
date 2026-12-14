@@ -14,11 +14,11 @@ const PLAYER_COLORS: ReadonlyArray<number> = [
   0xf472b6, // 7: розовый
 ];
 
-/** Цвета PvE-Аттракторов по индексу кольца (`0` / `1` / `2`) для PixiJS. */
+/** Цвета PvE-Аттракторов по индексу кольца (`0` / `1` / `2`) для PixiJS и 2D Canvas. */
 export const ATTRACTOR_RING_COLORS_HEX: ReadonlyArray<number> = [0x38bdf8, 0xf59e0b, 0xe879f9];
-
-/** Цвета PvE-Аттракторов по индексу кольца (`0` / `1` / `2`) для 2D Canvas миникарты. */
-export const ATTRACTOR_RING_COLORS_CSS: ReadonlyArray<string> = ["#38bdf8", "#f59e0b", "#e879f9"];
+export const ATTRACTOR_RING_COLORS_CSS: ReadonlyArray<string> = ATTRACTOR_RING_COLORS_HEX.map(
+  (hex) => `#${hex.toString(16).padStart(6, "0")}`,
+);
 
 export function playerColorCss(colorId: number): string {
   const hex = PLAYER_COLORS[colorId % PLAYER_COLORS.length] ?? PLAYER_COLORS[0];

@@ -46,7 +46,7 @@ pub struct HoverSnapView {
     pub new_hex_centers: Vec<f32>,
 }
 
-#[derive(Tsify, Serialize)]
+#[derive(Tsify, Serialize, Default)]
 pub struct BuildingView {
     pub kind: u8,
     pub level: u8,
@@ -212,7 +212,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
                 x,
                 y,
                 heading,
-                kind: net::decode_drone_kind(d.kind).to_u8(),
+                kind: d.kind as u8,
                 hp_ratio: hp_ratio(d.hp, d.max_hp),
                 is_mine: Some(d.owner_id) == my_id,
                 overheat: arena_view::drone_overheat(s, d),
@@ -233,7 +233,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
             from_y: sh.from_y,
             to_x: sh.to_x,
             to_y: sh.to_y,
-            weapon_type: net::weapon_type_code(sh.weapon_type),
+            weapon_type: sh.weapon_type as u8,
         })
         .collect();
 
@@ -257,8 +257,8 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         shields: build_shields(s),
         teleport: build_teleport(s),
         vision_circles: build_vision_circles(s),
-        squad_arc: build_squad_arc(s),
-        base_arc: build_base_arc(s),
+        squad_arc: build_arc(s.squad_target, tactics::squad_centroid(s)),
+        base_arc: build_arc(s.base_route_target, s.my_render_origin()),
         hitscan_shots,
         melee_hits,
     }
@@ -321,24 +321,8 @@ pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
     grid::unit_rhombus_vertices(Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0)).to_vec()
 }
 
-fn build_squad_arc(s: &ClientState) -> Vec<f32> {
-    match s.squad_target {
-        None => Vec::new(),
-        Some((tx, ty)) => {
-            let start = tactics::squad_centroid(s);
-            arena::sample_polar_arc(start.0, start.1, tx, ty, 24)
-        }
-    }
-}
-
-fn build_base_arc(s: &ClientState) -> Vec<f32> {
-    match s.base_route_target {
-        None => Vec::new(),
-        Some((tx, ty)) => {
-            let origin = s.my_render_origin();
-            arena::sample_polar_arc(origin.0, origin.1, tx, ty, 24)
-        }
-    }
+fn build_arc(target: Option<(f32, f32)>, start: (f32, f32)) -> Vec<f32> {
+    target.map_or_else(Vec::new, |(tx, ty)| arena::sample_polar_arc(start.0, start.1, tx, ty, 24))
 }
 
 fn build_vision_circles(s: &ClientState) -> Vec<f32> {
@@ -387,38 +371,24 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
     let mut list = Vec::with_capacity(s.base.buildings().len() + s.base.ruins().len());
 
     for (&slot, b) in s.base.buildings() {
-        let key = smoothing::building_key(my_pid, slot);
-        let (hit_flash, shake_x, shake_y) = s.smoother.building_hit(key);
-        let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-        let center_x = origin.0 + cx;
-        let center_y = origin.1 + cy;
-        let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
-        let ratio = hp_ratio(b.hp, b.max_hp);
         let (barracks_paused, barracks_drone) =
             b.barracks_info().map_or((false, 0), |(p, d)| (p, d.to_u8()));
-        list.push(BuildingView {
-            kind: b.kind.to_u8(),
-            level: b.level,
-            is_mine: true,
-            is_selected: selected == Some(slot),
-            is_ruin: false,
-            center_x,
-            center_y,
-            mid_x,
-            mid_y,
-            rhombus: slot_rhombus_code(slot),
-            hp_ratio: ratio,
-            turret_mode: b.turret_mode().map_or(0, |m| m.to_u8()),
-            turret_angle: s.smoother.turret_angle(key),
+        list.push(make_building_view(
+            s,
+            my_pid,
+            origin,
+            slot,
+            b.kind.to_u8(),
+            b.level,
+            true,
+            selected == Some(slot),
+            hp_ratio(b.hp, b.max_hp),
+            b.turret_mode().map_or(0, |m| m.to_u8()),
             barracks_paused,
             barracks_drone,
-            repair_progress: if b.repair.is_some() { ratio.max(0.05) } else { -1.0 },
-            ruin_ratio: 0.0,
-            hit_flash,
-            shake_x,
-            shake_y,
-            hq_upgrade_ready: b.kind == BuildingKind::Hq && hq_ready,
-        });
+            b.repair.is_some(),
+            b.kind == BuildingKind::Hq && hq_ready,
+        ));
     }
     for (&slot, &rem_sec) in s.base.ruins() {
         list.push(ruin_view(origin, slot, hex_size, true, (rem_sec / ruin_max).clamp(0.0, 1.0)));
@@ -428,36 +398,22 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
         let o_origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
         for b in &other.buildings {
             if let Some(slot) = net::decode_slot(b.slot) {
-                let key = smoothing::building_key(other.player_id, slot);
-                let (hit_flash, shake_x, shake_y) = s.smoother.building_hit(key);
-                let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-                let center_x = o_origin.0 + cx;
-                let center_y = o_origin.1 + cy;
-                let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
-                let ratio = hp_ratio(b.hp, b.max_hp);
-                list.push(BuildingView {
-                    kind: net::decode_building_kind(b.kind).to_u8(),
-                    level: b.level,
-                    is_mine: false,
-                    is_selected: false,
-                    is_ruin: false,
-                    center_x,
-                    center_y,
-                    mid_x,
-                    mid_y,
-                    rhombus: slot_rhombus_code(slot),
-                    hp_ratio: ratio,
-                    turret_mode: net::decode_turret_mode(b.turret_mode).to_u8(),
-                    turret_angle: s.smoother.turret_angle(key),
-                    barracks_paused: b.barracks_paused,
-                    barracks_drone: net::decode_drone_kind(b.barracks_drone).to_u8(),
-                    repair_progress: if b.repair.is_some() { ratio.max(0.05) } else { -1.0 },
-                    ruin_ratio: 0.0,
-                    hit_flash,
-                    shake_x,
-                    shake_y,
-                    hq_upgrade_ready: false,
-                });
+                list.push(make_building_view(
+                    s,
+                    other.player_id,
+                    o_origin,
+                    slot,
+                    b.kind as u8,
+                    b.level,
+                    false,
+                    false,
+                    hp_ratio(b.hp, b.max_hp),
+                    b.turret_mode as u8,
+                    b.barracks_paused,
+                    b.barracks_drone as u8,
+                    b.repair.is_some(),
+                    false,
+                ));
             }
         }
         for r in &other.ruins {
@@ -467,6 +423,53 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
         }
     }
     list
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_building_view(
+    s: &ClientState,
+    owner_id: u32,
+    origin: (f32, f32),
+    slot: SlotId,
+    kind: u8,
+    level: u8,
+    is_mine: bool,
+    is_selected: bool,
+    ratio: f32,
+    turret_mode: u8,
+    barracks_paused: bool,
+    barracks_drone: u8,
+    is_repairing: bool,
+    hq_upgrade_ready: bool,
+) -> BuildingView {
+    let hex_size = s.balance.world.hex_size;
+    let key = smoothing::building_key(owner_id, slot);
+    let (hit_flash, shake_x, shake_y) = s.smoother.building_hit(key);
+    let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+    let (center_x, center_y) = (origin.0 + cx, origin.1 + cy);
+    let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
+    BuildingView {
+        kind,
+        level,
+        is_mine,
+        is_selected,
+        center_x,
+        center_y,
+        mid_x,
+        mid_y,
+        rhombus: slot_rhombus_code(slot),
+        hp_ratio: ratio,
+        turret_mode,
+        turret_angle: s.smoother.turret_angle(key),
+        barracks_paused,
+        barracks_drone,
+        repair_progress: if is_repairing { ratio.max(0.05) } else { -1.0 },
+        hit_flash,
+        shake_x,
+        shake_y,
+        hq_upgrade_ready,
+        ..Default::default()
+    }
 }
 
 fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
@@ -500,34 +503,26 @@ fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
 fn build_shields(s: &ClientState) -> Vec<ShieldView> {
     let w = &s.balance.world;
     let extra = w.shield_push_extra_radius;
-    let shield_ratio = |rem: f32, is_upgrade: bool| {
-        let max_sec = if is_upgrade { w.hq_upgrade_shield_sec } else { w.spawn_protection_sec };
-        (rem / max_sec.max(0.1)).clamp(0.0, 1.0)
+    let make = |origin: (f32, f32), zr: f32, is_mine: bool, sh: stratio_protocol::ShieldSnapshot| {
+        let max_sec = if sh.is_upgrade { w.hq_upgrade_shield_sec } else { w.spawn_protection_sec };
+        ShieldView {
+            x: origin.0,
+            y: origin.1,
+            radius: zr + extra,
+            is_mine,
+            is_upgrade: sh.is_upgrade,
+            ratio: (sh.remaining_sec / max_sec.max(0.1)).clamp(0.0, 1.0),
+        }
     };
 
     let mut out = Vec::new();
     if let Some(sh) = s.net.data.my_shield {
-        let origin = s.my_render_origin();
-        out.push(ShieldView {
-            x: origin.0,
-            y: origin.1,
-            radius: s.net.data.my_zone_radius + extra,
-            is_mine: true,
-            is_upgrade: sh.is_upgrade,
-            ratio: shield_ratio(sh.remaining_sec, sh.is_upgrade),
-        });
+        out.push(make(s.my_render_origin(), s.net.data.my_zone_radius, true, sh));
     }
     for other in &s.net.data.other_bases {
         if let Some(sh) = other.shield {
             let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
-            out.push(ShieldView {
-                x: origin.0,
-                y: origin.1,
-                radius: other.zone_radius + extra,
-                is_mine: false,
-                is_upgrade: sh.is_upgrade,
-                ratio: shield_ratio(sh.remaining_sec, sh.is_upgrade),
-            });
+            out.push(make(origin, other.zone_radius, false, sh));
         }
     }
     out
@@ -536,52 +531,30 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
 fn build_teleport(s: &ClientState) -> Option<TeleportView> {
     let origin = s.my_render_origin();
     let charge_sec = s.balance.world.teleport_charge_sec.max(0.1);
-    let zone_radius = s.net.data.my_zone_radius;
-    match s.net.data.teleport {
-        TeleportState::Charging { target_x, target_y, remaining_sec } => Some(TeleportView {
-            from_x: origin.0,
-            from_y: origin.1,
-            to_x: target_x,
-            to_y: target_y,
-            progress: (1.0 - remaining_sec / charge_sec).clamp(0.0, 1.0),
-            valid: true,
-            zone_radius,
-        }),
-        TeleportState::Pending { target_x, target_y, .. } => Some(TeleportView {
-            from_x: origin.0,
-            from_y: origin.1,
-            to_x: target_x,
-            to_y: target_y,
-            progress: 0.05,
-            valid: true,
-            zone_radius,
-        }),
+    let (to_x, to_y, progress, valid) = match s.net.data.teleport {
+        TeleportState::Charging { target_x, target_y, remaining_sec } => {
+            (target_x, target_y, (1.0 - remaining_sec / charge_sec).clamp(0.0, 1.0), true)
+        }
+        TeleportState::Pending { target_x, target_y, .. } => (target_x, target_y, 0.05, true),
         TeleportState::Idle => match s.mode {
-            InteractionMode::TeleportConfirm { x, y } => Some(TeleportView {
-                from_x: origin.0,
-                from_y: origin.1,
-                to_x: x,
-                to_y: y,
-                progress: 0.0,
-                valid: tactics::can_teleport_preview(s, x, y),
-                zone_radius,
-            }),
+            InteractionMode::TeleportConfirm { x, y } => (x, y, 0.0, tactics::can_teleport_preview(s, x, y)),
             InteractionMode::TeleportAim => {
                 let (sx, sy) = s.last_cursor?;
                 let (wx, wy) = s.camera.screen_to_world(sx, sy);
-                Some(TeleportView {
-                    from_x: origin.0,
-                    from_y: origin.1,
-                    to_x: wx,
-                    to_y: wy,
-                    progress: 0.0,
-                    valid: tactics::can_teleport_preview(s, wx, wy),
-                    zone_radius,
-                })
+                (wx, wy, 0.0, tactics::can_teleport_preview(s, wx, wy))
             }
-            _ => None,
+            _ => return None,
         },
-    }
+    };
+    Some(TeleportView {
+        from_x: origin.0,
+        from_y: origin.1,
+        to_x,
+        to_y,
+        progress,
+        valid,
+        zone_radius: s.net.data.my_zone_radius,
+    })
 }
 
 fn ruin_view(
@@ -592,14 +565,11 @@ fn ruin_view(
     ruin_ratio: f32,
 ) -> BuildingView {
     let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-    let center_x = origin.0 + cx;
-    let center_y = origin.1 + cy;
+    let (center_x, center_y) = (origin.0 + cx, origin.1 + cy);
     let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
     BuildingView {
-        kind: 0,
         level: 1,
         is_mine,
-        is_selected: false,
         is_ruin: true,
         center_x,
         center_y,
@@ -607,16 +577,9 @@ fn ruin_view(
         mid_y,
         rhombus: slot_rhombus_code(slot),
         hp_ratio: 1.0,
-        turret_mode: 0,
-        turret_angle: 0.0,
-        barracks_paused: false,
-        barracks_drone: 0,
         repair_progress: -1.0,
         ruin_ratio,
-        hit_flash: 0.0,
-        shake_x: 0.0,
-        shake_y: 0.0,
-        hq_upgrade_ready: false,
+        ..Default::default()
     }
 }
 

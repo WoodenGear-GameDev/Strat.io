@@ -41,8 +41,7 @@ pub(crate) fn spawn_hive(world: &mut WorldState, slot_index: u8, balance: &Balan
     }
     seed_hive_outpost(&mut base.grid, &mut temp_economy, balance, &mut seed);
 
-    base.economy
-        .set_from_snapshot(balance.pve.hive.energy_cap * 0.5, 0.0);
+    base.economy = EconomyState::from_values(balance.pve.hive.energy_cap * 0.5, 0.0);
 }
 
 fn pick_hive_spawn_pos(
@@ -141,18 +140,24 @@ fn seed_hive_outpost(
     }
 
     for _ in 0..hive.target_turrets {
-        let Some(slot) = pick_outer_turret_slot(grid, balance.world.hex_size) else {
+        let Some(slot) = pick_spaced_outer_slot(grid, BuildingKind::Turret, balance.world.hex_size)
+        else {
             break;
         };
         let _ = building::build(grid, temp_economy, slot, BuildingKind::Turret, balance);
     }
 }
 
-fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
+/// Выбирает внешний свободный целый гекс для модуля `kind` с максимальным разносом от уже стоящих того же типа.
+pub(crate) fn pick_spaced_outer_slot(
+    grid: &BaseGrid,
+    kind: BuildingKind,
+    hex_size: f32,
+) -> Option<SlotId> {
     let existing: Vec<(f32, f32)> = grid
         .buildings()
         .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Turret)
+        .filter(|(_, b)| b.kind == kind)
         .map(|(&slot, _)| grid::axial_to_pixel(slot.coord(), hex_size))
         .collect();
 
@@ -160,11 +165,11 @@ fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
     let mut best_score = f32::NEG_INFINITY;
     for &coord in grid.open_hexes() {
         let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, BuildingKind::Turret) {
+        if !building::can_place(grid, slot, kind) {
             continue;
         }
         let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let min_t = if existing.is_empty() {
+        let min_other = if existing.is_empty() {
             0.0
         } else {
             existing
@@ -172,7 +177,7 @@ fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
                 .map(|&(tx, ty)| (x - tx).hypot(y - ty))
                 .fold(f32::INFINITY, f32::min)
         };
-        let score = x.hypot(y) + min_t;
+        let score = x.hypot(y) + min_other;
         if score > best_score {
             best_score = score;
             best_slot = Some(slot);
@@ -181,7 +186,11 @@ fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
     best_slot
 }
 
-fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) -> Option<SlotId> {
+pub(crate) fn pick_random_full_slot(
+    grid: &BaseGrid,
+    kind: BuildingKind,
+    seed: &mut u64,
+) -> Option<SlotId> {
     let mut slots: Vec<SlotId> = grid
         .open_hexes()
         .iter()
@@ -195,7 +204,7 @@ fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) ->
     Some(slots[(world::next_u64(seed) as usize) % slots.len()])
 }
 
-fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
+pub(crate) fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
     let mut slots: Vec<SlotId> = Vec::new();
     for &coord in grid.open_hexes() {
         for rh in ALL_RHOMBUSES {

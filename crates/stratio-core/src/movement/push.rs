@@ -1,5 +1,7 @@
 //! Выталкивание пересекающихся баз по дискам Ядра (`40`) и Узлов (`50`, `docs/architecture.md` §8).
 
+use std::collections::BTreeMap;
+
 use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
@@ -48,13 +50,22 @@ pub fn collect_base_disks(
     disks
 }
 
+/// Минимальный зазор между двумя дисками баз (`50` если хотя бы один Узел, иначе `40`).
+pub(super) fn disk_clearance(a_is_node: bool, b_is_node: bool, balance: &BalanceConfig) -> f32 {
+    if a_is_node || b_is_node {
+        balance.world.teleport_node_clearance
+    } else {
+        balance.world.teleport_zone_clearance
+    }
+}
+
 /// Рассчитывает мягкие сдвиги `(owner_id, dx, dy)` для всех пересекающихся пар дисков разных баз.
 pub(super) fn compute_base_push_deltas(
     all_disks: &[BaseDisk],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> Vec<(u32, f32, f32)> {
-    let mut deltas: Vec<(u32, f32, f32)> = Vec::new();
+    let mut deltas: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
     let strength = balance.world.zone_repulsion_strength * dt_sec;
 
     for i in 0..all_disks.len() {
@@ -63,12 +74,7 @@ pub(super) fn compute_base_push_deltas(
             if a.owner_id == b.owner_id {
                 continue;
             }
-            let clearance = if a.is_node || b.is_node {
-                balance.world.teleport_node_clearance
-            } else {
-                balance.world.teleport_zone_clearance
-            };
-            let min_dist = a.radius + b.radius + clearance;
+            let min_dist = a.radius + b.radius + disk_clearance(a.is_node, b.is_node, balance);
             let dx = b.x - a.x;
             let dy = b.y - a.y;
             let dist = dx.hypot(dy);
@@ -76,28 +82,15 @@ pub(super) fn compute_base_push_deltas(
                 continue;
             }
 
-            let overlap = min_dist - dist;
-            let push = (overlap * 0.5).min(strength);
-            let (nx, ny) = if dist > 1e-3 {
-                (dx / dist, dy / dist)
-            } else {
-                (1.0, 0.0)
-            };
-
-            add_delta(&mut deltas, a.owner_id, -nx * push, -ny * push);
-            add_delta(&mut deltas, b.owner_id, nx * push, ny * push);
+            let push = ((min_dist - dist) * 0.5).min(strength);
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+            let entry_a = deltas.entry(a.owner_id).or_default();
+            entry_a.0 -= nx * push;
+            entry_a.1 -= ny * push;
+            let entry_b = deltas.entry(b.owner_id).or_default();
+            entry_b.0 += nx * push;
+            entry_b.1 += ny * push;
         }
     }
-    deltas
-}
-
-fn add_delta(deltas: &mut Vec<(u32, f32, f32)>, owner_id: u32, dx: f32, dy: f32) {
-    for entry in deltas.iter_mut() {
-        if entry.0 == owner_id {
-            entry.1 += dx;
-            entry.2 += dy;
-            return;
-        }
-    }
-    deltas.push((owner_id, dx, dy));
+    deltas.into_iter().map(|(id, (dx, dy))| (id, dx, dy)).collect()
 }

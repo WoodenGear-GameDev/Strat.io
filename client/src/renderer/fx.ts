@@ -15,7 +15,7 @@ import type {
   TeleportView,
 } from "../wasm-pkg/stratio_wasm";
 import { ATTRACTOR_RING_COLORS_HEX } from "./palette";
-import { drawDashedCircle, drawDashedSegment } from "./primitives";
+import { drawDashedCircle, drawDashedSegment, drawHpBar, drawProgressArc } from "./primitives";
 
 interface Tracer {
   fromX: number;
@@ -66,12 +66,7 @@ export function drawAttractors(g: Graphics, attractors: ReadonlyArray<AttractorV
         .circle(a.x, a.y, a.radius * 0.48)
         .fill({ color: 0xffffff, alpha: 0.85 });
 
-      const barW = a.radius * 2.1;
-      const barY = a.y - a.radius - 12;
-      g.rect(a.x - barW * 0.5, barY, barW, 5)
-        .fill({ color: 0x0f172a, alpha: 0.85 })
-        .rect(a.x - barW * 0.5, barY, barW * Math.max(0, a.hp_ratio), 5)
-        .fill({ color, alpha: 0.95 });
+      drawHpBar(g, a.x, a.y - a.radius - 12, a.radius * 2.1, 5, a.hp_ratio, color, 0x0f172a, 0.85);
     }
   }
 }
@@ -165,10 +160,7 @@ export class FxState {
         .fill({ color, alpha: 0.06 })
         .stroke({ width: 4.6, color: 0x0e1013, alpha: 0.55 });
       if (s.ratio > 0.01) {
-        const start = -Math.PI / 2;
-        g.moveTo(s.x, s.y - s.radius)
-          .arc(s.x, s.y, s.radius, start, start + Math.PI * 2 * s.ratio)
-          .stroke({ width: 3, color, alpha: 0.88 });
+        drawProgressArc(g, s.x, s.y, s.radius, s.ratio, 3, color, 0.88);
       }
     }
 
@@ -194,18 +186,12 @@ export class FxState {
         drawDashedCircle(g, tp.to_x, tp.to_y, ringR, 12, 8, 2.4, color, 0.9);
       } else {
         drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2.2, 0xbaa5e0, 0.72);
-        const start = -Math.PI / 2;
-        const end = start + Math.PI * 2 * tp.progress;
         g.circle(tp.from_x, tp.from_y, ringR).stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
-        g.moveTo(tp.from_x, tp.from_y - ringR)
-          .arc(tp.from_x, tp.from_y, ringR, start, end)
-          .stroke({ width: 3.2, color: 0xbaa5e0, alpha: 0.92 });
+        drawProgressArc(g, tp.from_x, tp.from_y, ringR, tp.progress, 3.2, 0xbaa5e0, 0.92);
         g.circle(tp.to_x, tp.to_y, ringR)
           .fill({ color: 0xbaa5e0, alpha: 0.14 * tp.progress })
           .stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
-        g.moveTo(tp.to_x, tp.to_y - ringR)
-          .arc(tp.to_x, tp.to_y, ringR, start, end)
-          .stroke({ width: 3.2, color: 0xbaa5e0, alpha: 0.92 });
+        drawProgressArc(g, tp.to_x, tp.to_y, ringR, tp.progress, 3.2, 0xbaa5e0, 0.92);
       }
     }
 

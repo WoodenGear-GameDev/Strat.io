@@ -245,12 +245,12 @@ fn is_urgent_home_threat(
         return true;
     }
     let scan_r = arena::zone_radius(view.me.grid.hq_level(), balance) + 320.0;
-    let enemy_near: f32 = view
-        .enemy_drones
-        .iter()
-        .filter(|d| (d.pos.x - view.me.x).hypot(d.pos.y - view.me.y) <= scan_r)
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum();
+    let enemy_near = missions::enemy_power_near(
+        &view.enemy_drones,
+        perception::Point { x: view.me.x, y: view.me.y },
+        scan_r,
+        balance,
+    );
     if enemy_near <= 0.0 {
         return false;
     }

@@ -370,28 +370,11 @@ pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
 }
 
 pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    match kind {
-        NetDroneKind::Raider => DroneKind::Raider,
-        NetDroneKind::Shooter => DroneKind::Shooter,
-        NetDroneKind::Titan => DroneKind::Titan,
-    }
+    DroneKind::from_u8(kind as u8).unwrap_or(DroneKind::Raider)
 }
 
 pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
-    match mode {
-        NetTurretMode::Autocannon => TurretMode::Autocannon,
-        NetTurretMode::Plasma => TurretMode::Plasma,
-        NetTurretMode::Siege => TurretMode::Siege,
-    }
-}
-
-pub fn weapon_type_code(weapon: NetWeaponType) -> u8 {
-    match weapon {
-        NetWeaponType::Autocannon => 0,
-        NetWeaponType::Plasma => 1,
-        NetWeaponType::Siege => 2,
-        NetWeaponType::Shooter => 3,
-    }
+    TurretMode::from_u8(mode as u8).unwrap_or(TurretMode::Autocannon)
 }
 
 pub fn is_turret_weapon(weapon: NetWeaponType) -> bool {

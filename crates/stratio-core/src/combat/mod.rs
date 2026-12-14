@@ -11,6 +11,8 @@ pub(crate) use destroy::{
     HiveHqKill, HiveModuleKill, resolve_destructions, retarget_attackers,
 };
 pub use hitscan::HitAttribution;
-pub(crate) use hitscan::{apply_turret_splash, step_hitscan, turret_damage_source};
-pub(crate) use melee::{encode_dir_u8, step_melee};
+pub(crate) use hitscan::{
+    apply_turret_splash, emit_damage_dealt, step_hitscan, turret_damage_source,
+};
+pub(crate) use melee::{apply_melee_static_recoil, melee_damage_source, step_melee};
 pub(crate) use shields::push_drones_out_of_shields;

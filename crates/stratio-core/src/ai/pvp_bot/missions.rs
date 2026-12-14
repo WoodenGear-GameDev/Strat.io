@@ -277,17 +277,7 @@ fn execute_mission(
             if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id)
                 && let Some(slot) = pick_visible_target_module(vb, view, arch, is_hive, balance)
             {
-                let already = matches!(
-                    base.squad.order,
-                    SquadOrder::Active {
-                        target: SquadTarget::Entity {
-                            target_player_id,
-                            slot: cur_slot,
-                            ..
-                        },
-                        ..
-                    } if target_player_id == target_id && cur_slot == slot
-                );
+                let already = base.squad.order.is_targeting_entity(target_id, Some(slot));
                 if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
                     return None;
                 }
@@ -544,7 +534,7 @@ fn current_target_hp_ratio(view: &BotView<'_>, mem: &BotMemory) -> Option<f32> {
     }
 }
 
-fn enemy_power_near(
+pub(super) fn enemy_power_near(
     enemies: &[VisibleDrone],
     center: Point,
     radius: f32,

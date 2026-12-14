@@ -88,7 +88,7 @@ impl WorldState {
             spawn_anchors,
             bases: BTreeMap::new(),
             drones: DronesState::new(),
-            combat: CombatState::new(),
+            combat: CombatState::default(),
             attractors: AttractorState::new(balance, world_seed),
         }
     }
@@ -149,7 +149,7 @@ impl WorldState {
                 grid: BaseGrid::new(balance),
                 economy: EconomyState::new(balance),
                 motion: BaseMotion::Idle,
-                squad: SquadState::new(),
+                squad: SquadState::default(),
                 combat: PlayerCombat::new(balance.world.spawn_protection_sec),
                 score: 0.0,
                 kills: 0,
@@ -163,10 +163,7 @@ impl WorldState {
 
 /// Детерминированный 64-битный миксер (`SplitMix64`) с лавинным эффектом.
 pub fn mix_seed(mut z: u64) -> u64 {
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
+    next_u64(&mut z)
 }
 
 /// Один шаг детерминированного ГПСЧ `SplitMix64` (единый для `pve` и `ai`, вместо 3 копий).

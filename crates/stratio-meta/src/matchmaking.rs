@@ -5,7 +5,7 @@
 //!   убеждается в живости ноды (`<= 15` с) и наличии мест, затем подписывает `JoinToken` (`HS256`, `60` с).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -14,10 +14,13 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+#[cfg(debug_assertions)]
+use stratio_protocol::DEFAULT_DEV_SECRET;
 use stratio_protocol::{HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims};
 use tokio::sync::RwLock;
 
-use crate::{auth, db};
+use crate::auth::{self, error_response};
+use crate::db;
 
 /// Адрес WebSocket игровой ноды по умолчанию для локальной разработки.
 const DEFAULT_GAME_WS_URL: &str = "ws://127.0.0.1:8081/ws";
@@ -34,10 +37,6 @@ const NICKNAME_MAX_LEN: usize = 24;
 const DEFAULT_GUEST_NICKNAME: &str = "Guest";
 /// Идентификатор единственной игровой комнаты на старте.
 const DEFAULT_ROOM_ID: u32 = 0;
-
-/// Временный секрет только для локальной debug-сборки, если `INTERNAL_SECRET` не задан.
-#[cfg(debug_assertions)]
-const DEFAULT_DEV_SECRET: &str = "stratio-dev-internal-secret";
 
 /// Текущее состояние единственной игровой ноды в оперативной памяти.
 struct NodeStatus {
@@ -65,12 +64,6 @@ struct JoinPayload {
 struct JoinResponse {
     ws_url: String,
     join_token: String,
-}
-
-/// Компактный JSON-ответ об ошибке для маршрутов матчмейкинга.
-#[derive(Serialize)]
-struct ErrorBody {
-    error: &'static str,
 }
 
 /// Инициализирует состояние единственной игровой ноды и возвращает роутер матчмейкинга.
@@ -156,7 +149,7 @@ async fn join_handler(
         account_id,
         nickname,
         room_id: DEFAULT_ROOM_ID,
-        exp: current_unix_secs() + JOIN_TOKEN_TTL_SECS,
+        exp: (auth::current_unix_secs() as u64) + JOIN_TOKEN_TTL_SECS,
     };
 
     let Ok(join_token) = stratio_protocol::sign_join_token(&claims, &state.internal_secret) else {
@@ -232,17 +225,4 @@ fn load_internal_secret() -> String {
         .ok()
         .filter(|secret| !secret.trim().is_empty())
         .expect("INTERNAL_SECRET обязателен в release-сборке")
-}
-
-/// Текущее время Unix в секундах для вычисления `exp` токена.
-fn current_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
-/// Собирает компактный JSON-ответ с HTTP-статусом ошибки.
-fn error_response(status: StatusCode, error: &'static str) -> Response {
-    (status, Json(ErrorBody { error })).into_response()
 }

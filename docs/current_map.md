@@ -10,7 +10,7 @@
 
 ## Сквозная цепочка исполнения
 - Старт: `index.html` → `main.ts` (`ClientApp`, `mountStage`, `connectGameSocket`, `mountMinimap`, `mountHudPanel` поверх `HudBridge` `120` мс).
-- Тик/кадр: ввод (`gesture`/`controls`) → `ClientApp` (`step_frame` за 1 вызов, предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` Фаза 1 `command::apply_command` + `tick` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` (read-only) + `hud/index.ts`.
+- Тик/кадр: ввод (`gesture`/`controls`) → `ClientApp` (`step_frame` за 1 вызов, предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` Фаза 1 `command::apply_command` + `tick` `20` Гц → `visibility.rs` → `outbound.rs`) → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` (read-only) + `hud/index.ts`.
 
 ## Живые файлы в репозитории
 
@@ -35,8 +35,7 @@
 | `crates/stratio-core/src/pve/{mod,attractor,attractor_combat,hive_spawn,rewards}.rs` | Аттракторы с HP/телеграфом, PvE-бой, спавн Улья, общая формула наград `75% / 25%`. |
 | `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и логика Улья. |
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
-| `crates/stratio-game/src/{main,outbound,ws,loop_20hz}.rs` | Игровая нода Axum/Tokio: `join_token`, drop-oldest, буфер команд до Фазы 1, `20` Гц, `GameOver`. |
-| `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны поверх `core::vision`, Топ-3/лидерборд, `intruder_ping`, скрытие `teleport.target`. |
+| `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
 | `crates/stratio-wasm/src/{lib,state,net,camera,views,hud_view,arena_view}.rs` | WASM `ClientApp` (1 вызов `step_frame`), `tsify-next` кодген TS-типов, `NetClient`, `Camera`. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |

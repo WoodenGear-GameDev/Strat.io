@@ -44,11 +44,7 @@ pub(crate) fn push_drones_out_of_shields(
                 continue;
             }
 
-            let (nx, ny) = if dist > 1e-3 {
-                (dx / dist, dy / dist)
-            } else {
-                (1.0, 0.0)
-            };
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
             d.x = base.x + nx * (min_dist + 1.0);
             d.y = base.y + ny * (min_dist + 1.0);
 
@@ -60,12 +56,7 @@ pub(crate) fn push_drones_out_of_shields(
 
             // Повторный кламп, чтобы щит у края Кольца 3 не вытолкнул дрона за арену.
             let max_r = (map_radius - dr).max(1.0);
-            let r = d.x.hypot(d.y);
-            if r > max_r {
-                let scale = max_r / r;
-                d.x *= scale;
-                d.y *= scale;
-            }
+            (d.x, d.y) = arena::clamp_to_radius(d.x, d.y, max_r);
         }
     }
 }

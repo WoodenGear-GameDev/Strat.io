@@ -137,16 +137,17 @@ pub(crate) fn clear_empty_squad_orders(
     bases: &mut BTreeMap<u32, PlayerBase>,
 ) {
     for base in bases.values_mut() {
+        let SquadOrder::Active { had_drones, .. } = &mut base.squad.order else {
+            continue;
+        };
         let has_squad = drones
             .items
             .iter()
             .any(|d| d.owner_id == base.id && d.state.is_squad());
-        if let SquadOrder::Active { had_drones, .. } = &mut base.squad.order {
-            if has_squad {
-                *had_drones = true;
-            } else if !base.squad.auto_reinforce && *had_drones {
-                base.squad.order = SquadOrder::None;
-            }
+        if has_squad {
+            *had_drones = true;
+        } else if !base.squad.auto_reinforce && *had_drones {
+            base.squad.order = SquadOrder::None;
         }
     }
 }

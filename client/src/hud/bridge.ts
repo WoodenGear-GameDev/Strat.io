@@ -37,70 +37,39 @@ export function createWasmHudActions(
   flushOutgoing: () => void,
   syncNow: () => void,
 ): HudActions {
-  const afterMutation = (changed: boolean): void => {
-    if (!changed) {
-      return;
+  const act = (fn: () => void, flush = false) => () => {
+    fn();
+    if (flush) {
+      flushOutgoing();
     }
-    flushOutgoing();
     syncNow();
+  };
+  const mut = (fn: () => boolean) => () => {
+    if (fn()) {
+      flushOutgoing();
+      syncNow();
+    }
   };
 
   return {
-    onBase: () => {
-      engine.btn_base();
-      flushOutgoing();
-      syncNow();
-    },
-    onDrones: () => {
-      engine.btn_drones();
-      syncNow();
-    },
-    onToggleAutoReinforce: () => {
-      engine.btn_toggle_auto_reinforce();
-      flushOutgoing();
-      syncNow();
-    },
-    onRecallHome: () => {
-      engine.btn_recall_home();
-      flushOutgoing();
-      syncNow();
-    },
-    onTeleportAim: () => {
-      engine.btn_teleport_aim();
-      syncNow();
-    },
-    onConfirmTeleport: () => {
-      afterMutation(engine.confirm_teleport());
-    },
-    onCancelTeleport: () => {
-      engine.cancel_teleport();
-      syncNow();
-    },
+    onBase: act(() => engine.btn_base(), true),
+    onDrones: act(() => engine.btn_drones()),
+    onToggleAutoReinforce: act(() => engine.btn_toggle_auto_reinforce(), true),
+    onRecallHome: act(() => engine.btn_recall_home(), true),
+    onTeleportAim: act(() => engine.btn_teleport_aim()),
+    onConfirmTeleport: mut(() => engine.confirm_teleport()),
+    onCancelTeleport: act(() => engine.cancel_teleport()),
     onSelectTool: (code) => {
       engine.select_tool_code(code);
       syncNow();
     },
-    onUpgradeHq: () => {
-      afterMutation(engine.btn_upgrade_hq());
-    },
-    onCardUpgrade: () => {
-      afterMutation(engine.card_upgrade());
-    },
-    onCardRepair: () => {
-      afterMutation(engine.card_repair());
-    },
-    onCardSell: () => {
-      afterMutation(engine.card_sell());
-    },
-    onToggleBarracksPause: () => {
-      afterMutation(engine.toggle_selected_barracks_pause());
-    },
-    onSetBarracksDrone: (kind) => {
-      afterMutation(engine.set_selected_barracks_drone(kind));
-    },
-    onSetTurretMode: (mode) => {
-      afterMutation(engine.set_selected_turret_mode(mode));
-    },
+    onUpgradeHq: mut(() => engine.btn_upgrade_hq()),
+    onCardUpgrade: mut(() => engine.card_upgrade()),
+    onCardRepair: mut(() => engine.card_repair()),
+    onCardSell: mut(() => engine.card_sell()),
+    onToggleBarracksPause: mut(() => engine.toggle_selected_barracks_pause()),
+    onSetBarracksDrone: (kind) => mut(() => engine.set_selected_barracks_drone(kind))(),
+    onSetTurretMode: (mode) => mut(() => engine.set_selected_turret_mode(mode))(),
     onRespawn: () => window.location.reload(),
   };
 }

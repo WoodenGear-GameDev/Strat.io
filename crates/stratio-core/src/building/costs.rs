@@ -8,7 +8,7 @@ use crate::types::{BuildingKind, SlotId};
 use super::model::{BaseGrid, Building};
 
 /// Минимальный объём ремонта (HP), ниже которого микро-ремонт не запускается.
-pub const MIN_REPAIR_HEAL_HP: f32 = 0.5;
+const MIN_REPAIR_HEAL_HP: f32 = 0.5;
 
 /// Суммарный базовый лимит Энергии `energy_cap` по всем живым модулям базы.
 pub fn energy_cap(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {

@@ -44,7 +44,7 @@ pub fn pick_action(
     let free_full_hexes = placement::count_free_full_hexes(&base.grid);
 
     let income = building::income_per_sec(&base.grid, balance);
-    let expected_drain = estimate_energy_drain(base, balance);
+    let expected_drain = estimate_energy_drain(base, budget, balance);
     let target_income = expected_drain * (1.05 + 0.35 * ch.greed);
 
     // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
@@ -67,7 +67,6 @@ pub fn pick_action(
         && !has_lv2_barracks
         && gen_count >= balance.pve.hive.greedy_lv1_gen_limit
         && barracks_count >= 1
-        && combat_count >= 1
     {
         let lv2_cost = building::upgrade_cost(BuildingKind::Barracks, 2, balance).energy;
         spendable >= lv2_cost * cfg.early_shooter_save_ratio && spendable < lv2_cost
@@ -260,14 +259,11 @@ pub fn pick_action(
 }
 
 /// Оценивает ожидаемое потребление энергии по реалистичному `duty cycle`.
-fn estimate_energy_drain(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
+fn estimate_energy_drain(base: &PlayerBase, budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
     let cfg = &balance.ai.base_build;
-    let mut drain = 0.0_f32;
+    let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
     for b in base.grid.buildings().values() {
-        if let Some(mode) = b.turret_mode() {
-            let stats = balance.combat.turret_level_stats(mode, b.level);
-            drain += stats.shot_cost * stats.fire_rate * cfg.turret_duty_cycle;
-        } else if let Some((paused, drone_kind)) = b.barracks_info()
+        if let Some((paused, drone_kind)) = b.barracks_info()
             && !paused
         {
             let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);

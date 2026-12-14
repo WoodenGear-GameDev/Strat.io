@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 /// Имя HTTP-заголовка для межсерверной авторизации внутренних маршрутов (`/internal/*`).
 pub const INTERNAL_SECRET_HEADER: &str = "x-internal-secret";
 
+/// Общий временный dev-секрет для `stratio-meta` и `stratio-game` (только в debug-сборке).
+#[cfg(debug_assertions)]
+pub const DEFAULT_DEV_SECRET: &str = "stratio-dev-internal-secret";
+
 /// Тело `POST /internal/heartbeat` от игровой ноды `stratio-game` к `stratio-meta`.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct HeartbeatPayload {

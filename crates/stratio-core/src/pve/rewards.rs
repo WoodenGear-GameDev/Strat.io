@@ -8,16 +8,10 @@ use crate::config::BalanceConfig;
 use crate::types::BuildingKind;
 use crate::world::PlayerBase;
 
-/// Итоговая прямая награда одного участника за уничтожение PvE-цели.
-pub(super) struct PveRewardPayout {
-    pub player_id: u32,
-    pub energy: f32,
-    pub essence: f32,
-    pub score: f32,
-}
-
-/// Делит суммарную PvE-награду (`75%` пропорционально урону `>= 15%` max HP, `25%` добившему).
-pub(super) fn split_pve_reward(
+/// Делит и сразу начисляет PvE-награду (`75%` пропорционально урону `>= 15%` max HP, `25%` добившему).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn distribute_pve_reward(
+    bases: &mut BTreeMap<u32, PlayerBase>,
     damage_by_player: &BTreeMap<u32, f32>,
     last_hitter_id: Option<u32>,
     max_hp: f32,
@@ -25,24 +19,22 @@ pub(super) fn split_pve_reward(
     total_essence: f32,
     total_score: f32,
     balance: &BalanceConfig,
-) -> Vec<PveRewardPayout> {
+) {
     let pve = &balance.pve;
     let min_damage = max_hp.max(1.0) * pve.min_damage_share_threshold;
-
-    let mut qualified_sum = 0.0f32;
-    let mut qualified: Vec<(u32, f32)> = Vec::new();
-    for (&player_id, &damage) in damage_by_player {
-        if damage >= min_damage {
-            qualified.push((player_id, damage));
-            qualified_sum += damage;
-        }
-    }
+    let qualified_sum: f32 = damage_by_player
+        .values()
+        .copied()
+        .filter(|&d| d >= min_damage)
+        .sum();
 
     let mut shares: BTreeMap<u32, f32> = BTreeMap::new();
     if qualified_sum > 0.0 {
-        for (player_id, damage) in qualified {
-            let share = (damage / qualified_sum) * pve.damage_share_ratio;
-            *shares.entry(player_id).or_insert(0.0) += share;
+        for (&player_id, &damage) in damage_by_player {
+            if damage >= min_damage {
+                *shares.entry(player_id).or_insert(0.0) +=
+                    (damage / qualified_sum) * pve.damage_share_ratio;
+            }
         }
         if let Some(killer_id) = last_hitter_id {
             *shares.entry(killer_id).or_insert(0.0) += pve.last_hit_share_ratio;
@@ -51,17 +43,14 @@ pub(super) fn split_pve_reward(
         shares.insert(killer_id, 1.0);
     }
 
-    let mut payouts: Vec<PveRewardPayout> = shares
-        .into_iter()
-        .map(|(player_id, share)| PveRewardPayout {
-            player_id,
-            energy: total_energy * share,
-            essence: total_essence * share,
-            score: total_score * share,
-        })
-        .collect();
-    payouts.sort_by_key(|p| p.player_id);
-    payouts
+    for (player_id, share) in shares {
+        if let Some(recipient) = bases.get_mut(&player_id) {
+            let cap = building::effective_energy_cap(&recipient.grid, recipient.is_hive(), balance);
+            recipient.economy.add_energy(total_energy * share, cap);
+            recipient.economy.add_essence(total_essence * share);
+            recipient.score += total_score * share;
+        }
+    }
 }
 
 /// Начисляет PvE-награды за разрушенные в этом тике модули и Ядра Улья (вызывается из `tick.rs`).
@@ -84,7 +73,8 @@ pub(crate) fn apply_hive_kill_rewards(
 
     for kill in hq_kills {
         let hq_max_hp = balance.buildings.level(BuildingKind::Hq, kill.hq_level).hp;
-        let payouts = split_pve_reward(
+        distribute_pve_reward(
+            bases,
             &kill.damage_by_player,
             kill.killer_id,
             hq_max_hp,
@@ -93,15 +83,6 @@ pub(crate) fn apply_hive_kill_rewards(
             cfg.hq_score_reward,
             balance,
         );
-        for payout in payouts {
-            if let Some(recipient) = bases.get_mut(&payout.player_id) {
-                let cap =
-                    building::effective_energy_cap(&recipient.grid, recipient.is_hive(), balance);
-                recipient.economy.add_energy(payout.energy, cap);
-                recipient.economy.add_essence(payout.essence);
-                recipient.score += payout.score;
-            }
-        }
         if let Some(kid) = kill.killer_id
             && let Some(killer) = bases.get_mut(&kid)
         {

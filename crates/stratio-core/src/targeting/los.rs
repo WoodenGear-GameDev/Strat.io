@@ -45,19 +45,6 @@ pub(super) fn first_hit_building_on_ray(
     }
 
     let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, target_slot, hex_size);
-    let welzl = target_base.grid.welzl();
-    if !segment_hits_circle(
-        from_x,
-        from_y,
-        tx,
-        ty,
-        target_base.x + welzl.x,
-        target_base.y + welzl.y,
-        welzl.radius,
-    ) {
-        return Some(target_slot);
-    }
-
     let mut best_slot = target_slot;
     let mut best_dist_sq = (tx - from_x).powi(2) + (ty - from_y).powi(2);
 

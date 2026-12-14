@@ -16,22 +16,24 @@ pub enum NetSlot {
 }
 
 /// Вид модуля базы на проводе (соответствует 6 видам из docs/architecture.md §6).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum NetBuildingKind {
-    Hq,
-    Generator,
-    Turret,
-    Barracks,
-    Node,
-    Engine,
+    Hq = 0,
+    Generator = 1,
+    Turret = 2,
+    Barracks = 3,
+    Node = 4,
+    Engine = 5,
 }
 
 /// Тип дрона на проводе (Рейдер / Стрелок / Титан).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum NetDroneKind {
-    Raider,
-    Shooter,
-    Titan,
+    Raider = 0,
+    Shooter = 1,
+    Titan = 2,
 }
 
 /// Роль дрона на проводе (гарнизон базы или активный отряд).
@@ -42,20 +44,22 @@ pub enum NetDroneRole {
 }
 
 /// Режим стрельбы Турели на проводе (Автопушка / Плазма Lv2+ / Осадная Lv3).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum NetTurretMode {
-    Autocannon,
-    Plasma,
-    Siege,
+    Autocannon = 0,
+    Plasma = 1,
+    Siege = 2,
 }
 
 /// Тип оружия для трассера `hitscan`-выстрела на клиенте.
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum NetWeaponType {
-    Autocannon,
-    Plasma,
-    Siege,
-    Shooter,
+    Autocannon = 0,
+    Plasma = 1,
+    Siege = 2,
+    Shooter = 3,
 }
 
 /// Короткий код отказа сервера в ответ на вход или действие игрока.

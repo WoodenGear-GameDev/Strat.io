@@ -93,3 +93,39 @@ export function regularPoly(cx: number, cy: number, r: number, sides: number, of
   }
   return out;
 }
+
+/** Рисует прогресс-дугу от вершины (`-π/2`) по часовой стрелке на долю `ratio` (`0..1`). */
+export function drawProgressArc(
+  g: Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  ratio: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  const start = -Math.PI / 2;
+  g.moveTo(cx, cy - radius)
+    .arc(cx, cy, radius, start, start + Math.PI * 2 * ratio)
+    .stroke({ width, color, alpha });
+}
+
+/** Рисует полоску HP по центру `(cx, y)` с фоновой подложкой и заливкой `ratio`. */
+export function drawHpBar(
+  g: Graphics,
+  cx: number,
+  y: number,
+  width: number,
+  height: number,
+  ratio: number,
+  fillColor: number,
+  bgColor = 0x0e1013,
+  bgAlpha = 0.85,
+): void {
+  const x = cx - width * 0.5;
+  g.rect(x, y, width, height)
+    .fill({ color: bgColor, alpha: bgAlpha })
+    .rect(x, y, width * Math.max(0, ratio), height)
+    .fill({ color: fillColor, alpha: 0.95 });
+}

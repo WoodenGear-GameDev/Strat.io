@@ -201,95 +201,7 @@ fn apply_buffered_client_msg(
         return;
     }
 
-    let (seq_opt, cmd_res): (Option<u32>, Result<Option<GameCommand>, ActionError>) = match msg {
-        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => (None, Ok(None)),
-        ClientMsg::Build { seq, slot, kind } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| {
-                    Some(GameCommand::Build {
-                        slot: s,
-                        kind: visibility::decode_building_kind(kind),
-                    })
-                })
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::Upgrade { seq, slot } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| Some(GameCommand::Upgrade { slot: s }))
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::Repair { seq, slot } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| Some(GameCommand::Repair { slot: s }))
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::Sell { seq, slot } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| Some(GameCommand::Sell { slot: s }))
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::SetBarracksMode {
-            seq,
-            slot,
-            paused,
-            drone_kind,
-        } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| {
-                    Some(GameCommand::SetBarracksMode {
-                        slot: s,
-                        paused,
-                        drone_kind: visibility::decode_drone_kind(drone_kind),
-                    })
-                })
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::SetTurretMode { seq, slot, mode } => (
-            Some(seq),
-            visibility::decode_slot(slot)
-                .map(|s| {
-                    Some(GameCommand::SetTurretMode {
-                        slot: s,
-                        mode: visibility::decode_turret_mode(mode),
-                    })
-                })
-                .ok_or(ActionError::InvalidSlot),
-        ),
-        ClientMsg::BaseTeleport { seq, x, y } => {
-            (Some(seq), Ok(Some(GameCommand::BaseTeleport { x, y })))
-        }
-        ClientMsg::SquadOrderPoint { x, y } => (None, Ok(Some(GameCommand::SquadOrderPoint { x, y }))),
-        ClientMsg::SquadOrderEntity {
-            target_player_id,
-            slot,
-        } => (
-            None,
-            Ok(visibility::decode_slot(slot).map(|s| GameCommand::SquadOrderEntity {
-                target_player_id,
-                slot: s,
-            })),
-        ),
-        ClientMsg::SquadSetAutoReinforce { enabled } => {
-            (None, Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })))
-        }
-        ClientMsg::SquadRecallHome => (None, Ok(Some(GameCommand::SquadRecallHome))),
-        ClientMsg::BaseMove { x, y } => (None, Ok(Some(GameCommand::BaseMove { x, y }))),
-        ClientMsg::SetFocus {
-            target_player_id,
-            slot,
-        } => (
-            None,
-            Ok(visibility::decode_slot(slot).map(|s| GameCommand::SetFocus {
-                target_player_id,
-                slot: s,
-            })),
-        ),
-    };
+    let (seq_opt, cmd_res) = decode_client_msg(msg);
 
     let exec_result = match cmd_res {
         Ok(Some(cmd)) => command::apply_command(world, player_id, cmd, balance),
@@ -311,6 +223,78 @@ fn apply_buffered_client_msg(
                 session.sender.send_control(bytes);
             }
         }
+    }
+}
+
+fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>, ActionError>) {
+    let slot_req = |s| visibility::decode_slot(s).ok_or(ActionError::InvalidSlot);
+    match msg {
+        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => (None, Ok(None)),
+        ClientMsg::Build { seq, slot, kind } => (
+            Some(seq),
+            slot_req(slot).map(|slot| {
+                Some(GameCommand::Build {
+                    slot,
+                    kind: visibility::decode_building_kind(kind),
+                })
+            }),
+        ),
+        ClientMsg::Upgrade { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Upgrade { slot }))),
+        ClientMsg::Repair { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Repair { slot }))),
+        ClientMsg::Sell { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Sell { slot }))),
+        ClientMsg::SetBarracksMode {
+            seq,
+            slot,
+            paused,
+            drone_kind,
+        } => (
+            Some(seq),
+            slot_req(slot).map(|slot| {
+                Some(GameCommand::SetBarracksMode {
+                    slot,
+                    paused,
+                    drone_kind: visibility::decode_drone_kind(drone_kind),
+                })
+            }),
+        ),
+        ClientMsg::SetTurretMode { seq, slot, mode } => (
+            Some(seq),
+            slot_req(slot).map(|slot| {
+                Some(GameCommand::SetTurretMode {
+                    slot,
+                    mode: visibility::decode_turret_mode(mode),
+                })
+            }),
+        ),
+        ClientMsg::BaseTeleport { seq, x, y } => {
+            (Some(seq), Ok(Some(GameCommand::BaseTeleport { x, y })))
+        }
+        ClientMsg::SquadOrderPoint { x, y } => (None, Ok(Some(GameCommand::SquadOrderPoint { x, y }))),
+        ClientMsg::SquadOrderEntity {
+            target_player_id,
+            slot,
+        } => (
+            None,
+            Ok(visibility::decode_slot(slot).map(|slot| GameCommand::SquadOrderEntity {
+                target_player_id,
+                slot,
+            })),
+        ),
+        ClientMsg::SquadSetAutoReinforce { enabled } => {
+            (None, Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })))
+        }
+        ClientMsg::SquadRecallHome => (None, Ok(Some(GameCommand::SquadRecallHome))),
+        ClientMsg::BaseMove { x, y } => (None, Ok(Some(GameCommand::BaseMove { x, y }))),
+        ClientMsg::SetFocus {
+            target_player_id,
+            slot,
+        } => (
+            None,
+            Ok(visibility::decode_slot(slot).map(|slot| GameCommand::SetFocus {
+                target_player_id,
+                slot,
+            })),
+        ),
     }
 }
 

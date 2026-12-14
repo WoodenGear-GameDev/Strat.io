@@ -18,6 +18,7 @@ use stratio_protocol::{
 
 /// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
 pub struct GlobalMarkers {
+    pub attractors: Vec<AttractorSnapshot>,
     pub top_leaders: Vec<TopLeaderMarker>,
     pub intruder_pings: Vec<IntruderPing>,
     pub red_fog: Vec<RedFogMarker>,
@@ -47,24 +48,31 @@ pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
 
 /// Типобезопасное преобразование сетевого типа дрона в доменный `DroneKind`.
 pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    match kind {
-        NetDroneKind::Raider => DroneKind::Raider,
-        NetDroneKind::Shooter => DroneKind::Shooter,
-        NetDroneKind::Titan => DroneKind::Titan,
-    }
+    DroneKind::from_u8(kind as u8).unwrap_or(DroneKind::Raider)
 }
 
 /// Типобезопасное преобразование сетевого режима Турели в доменный `TurretMode`.
 pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
-    match mode {
-        NetTurretMode::Autocannon => TurretMode::Autocannon,
-        NetTurretMode::Plasma => TurretMode::Plasma,
-        NetTurretMode::Siege => TurretMode::Siege,
-    }
+    TurretMode::from_u8(mode as u8).unwrap_or(TurretMode::Autocannon)
 }
 
-/// Собирает глобальные маркеры (Топ-3, `intruder_ping`, красный туман) один раз за тик.
+/// Собирает глобальные маркеры (Аттракторы, Топ-3, `intruder_ping`, красный туман) один раз за тик.
 pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> GlobalMarkers {
+    let attractors = world
+        .attractors
+        .items
+        .iter()
+        .map(|a| AttractorSnapshot {
+            id: a.id,
+            ring: a.ring,
+            x: a.x,
+            y: a.y,
+            radius: a.radius,
+            hp: a.hp,
+            max_hp: a.max_hp,
+            telegraph_remaining_sec: a.telegraph_remaining_sec,
+        })
+        .collect();
     let top_leaders = vision::collect_top_leaders(world, balance)
         .into_iter()
         .map(|p| TopLeaderMarker {
@@ -92,6 +100,7 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
         })
         .collect();
     GlobalMarkers {
+        attractors,
         top_leaders,
         intruder_pings,
         red_fog,
@@ -192,22 +201,6 @@ pub fn build_player_snapshot(
         })
         .collect();
 
-    let attractors: Vec<AttractorSnapshot> = world
-        .attractors
-        .items
-        .iter()
-        .map(|a| AttractorSnapshot {
-            id: a.id,
-            ring: a.ring,
-            x: a.x,
-            y: a.y,
-            radius: a.radius,
-            hp: a.hp,
-            max_hp: a.max_hp,
-            telegraph_remaining_sec: a.telegraph_remaining_sec,
-        })
-        .collect();
-
     Some(WorldSnapshot {
         tick: world.tick,
         last_ack_seq,
@@ -219,7 +212,7 @@ pub fn build_player_snapshot(
         under_attack: my_base.combat.last_attacked_sec < 1.0,
         bases: visible_bases,
         drones: visible_drones,
-        attractors,
+        attractors: global.attractors.clone(),
         hitscan_shots,
         melee_hits,
         top_leaders: global.top_leaders.clone(),

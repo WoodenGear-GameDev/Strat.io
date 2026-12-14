@@ -24,33 +24,36 @@ pub enum ParticipantKind {
 }
 
 /// Вид модуля базы (6 типов из docs/architecture.md §6).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BuildingKind {
-    Hq,
-    Generator,
-    Turret,
-    Barracks,
-    Node,
-    Engine,
+    Hq = 0,
+    Generator = 1,
+    Turret = 2,
+    Barracks = 3,
+    Node = 4,
+    Engine = 5,
 }
 
 /// Режим стрельбы Турели (переключается мгновенно за `0` с).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TurretMode {
-    Autocannon,
-    Plasma,
-    Siege,
+    Autocannon = 0,
+    Plasma = 1,
+    Siege = 2,
 }
 
 /// Тип дрона, производимого Казармой (docs/architecture.md §6).
+#[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DroneKind {
     /// Быстрый дешёвый ближний дрон (Казарма Lv1+, `supply = 1`).
-    Raider,
+    Raider = 0,
     /// Дальнобойный дрон (Казарма Lv2+, `supply = 2`).
-    Shooter,
+    Shooter = 1,
     /// Тяжёлый осадный дрон (Казарма Lv3, `supply = 3`).
-    Titan,
+    Titan = 2,
 }
 
 /// Уникальный адрес ячейки на сетке базы: либо целый гекс, либо один из 3 ромбов.
@@ -74,36 +77,13 @@ impl BuildingKind {
     }
 
     pub fn to_u8(self) -> u8 {
-        match self {
-            Self::Hq => 0,
-            Self::Generator => 1,
-            Self::Turret => 2,
-            Self::Barracks => 3,
-            Self::Node => 4,
-            Self::Engine => 5,
-        }
-    }
-
-    pub fn from_u8(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Hq),
-            1 => Some(Self::Generator),
-            2 => Some(Self::Turret),
-            3 => Some(Self::Barracks),
-            4 => Some(Self::Node),
-            5 => Some(Self::Engine),
-            _ => None,
-        }
+        self as u8
     }
 }
 
 impl TurretMode {
     pub fn to_u8(self) -> u8 {
-        match self {
-            Self::Autocannon => 0,
-            Self::Plasma => 1,
-            Self::Siege => 2,
-        }
+        self as u8
     }
 
     pub fn from_u8(code: u8) -> Option<Self> {
@@ -118,11 +98,7 @@ impl TurretMode {
 
 impl DroneKind {
     pub fn to_u8(self) -> u8 {
-        match self {
-            Self::Raider => 0,
-            Self::Shooter => 1,
-            Self::Titan => 2,
-        }
+        self as u8
     }
 
     pub fn from_u8(code: u8) -> Option<Self> {

@@ -19,38 +19,15 @@ pub const HEX_EDGE_OFFSETS: [(i32, i32); 6] = [
     (1, -1),
 ];
 
-/// Описание одного из 6 внешних рёбер pointy-top гекса:
-/// куда нужно шагнуть `(dq, dr)`, чтобы попасть в соседний гекс через это ребро,
-/// и какой именно ромб соседнего гекса прилегает к этому ребру с обратной стороны.
-#[derive(Clone, Copy)]
-struct HexEdge {
-    /// Сдвиг по оси `q` к соседнему гексу через это ребро.
-    dq: i32,
-    /// Сдвиг по оси `r` к соседнему гексу через это ребро.
-    dr: i32,
-    /// Ромб соседнего гекса, которому принадлежит противоположное ребро `(edge + 3) % 6`.
-    opposite_rhombus: Rhombus,
-}
-
-/// Статическая таблица 6 внешних рёбер гекса по часовой стрелке (от ребра `v0 → v1` до `v5 → v0`).
-///
-/// Рёбра разбиты по парам на 3 фиксированных ромба текущего гекса:
-/// - `Sector0` владеет рёбрами `0` и `1`;
-/// - `Sector1` владеет рёбрами `2` и `3`;
-/// - `Sector2` владеет рёбрами `4` и `5`.
-const HEX_EDGES: [HexEdge; 6] = [
-    // Ребро 0 (право, `v0 → v1`): у соседа `(q + 1, r)` это левое ребро `3` (`Sector1`).
-    HexEdge { dq: 1, dr: 0, opposite_rhombus: Rhombus::Sector1 },
-    // Ребро 1 (право-низ, `v1 → v2`): у соседа `(q, r + 1)` это лево-верхнее ребро `4` (`Sector2`).
-    HexEdge { dq: 0, dr: 1, opposite_rhombus: Rhombus::Sector2 },
-    // Ребро 2 (лево-низ, `v2 → v3`): у соседа `(q - 1, r + 1)` это право-верхнее ребро `5` (`Sector2`).
-    HexEdge { dq: -1, dr: 1, opposite_rhombus: Rhombus::Sector2 },
-    // Ребро 3 (лево, `v3 → v4`): у соседа `(q - 1, r)` это правое ребро `0` (`Sector0`).
-    HexEdge { dq: -1, dr: 0, opposite_rhombus: Rhombus::Sector0 },
-    // Ребро 4 (лево-верх, `v4 → v5`): у соседа `(q, r - 1)` это право-нижнее ребро `1` (`Sector0`).
-    HexEdge { dq: 0, dr: -1, opposite_rhombus: Rhombus::Sector0 },
-    // Ребро 5 (право-верх, `v5 → v0`): у соседа `(q + 1, r - 1)` это лево-нижнее ребро `2` (`Sector1`).
-    HexEdge { dq: 1, dr: -1, opposite_rhombus: Rhombus::Sector1 },
+/// Противоположный ромб соседнего гекса для каждого из 6 рёбер `HEX_EDGE_OFFSETS` (`(edge + 3) % 6`).
+/// Рёбра разбиты по парам: `Sector0` (0, 1), `Sector1` (2, 3), `Sector2` (4, 5).
+const OPPOSITE_RHOMBUSES: [Rhombus; 6] = [
+    Rhombus::Sector1,
+    Rhombus::Sector2,
+    Rhombus::Sector2,
+    Rhombus::Sector0,
+    Rhombus::Sector0,
+    Rhombus::Sector1,
 ];
 
 /// Проверяет, можно ли построить модуль `kind` в слот `slot` на базе `grid`.
@@ -94,8 +71,8 @@ pub fn adjacent_live_slots(grid: &BaseGrid, slot: SlotId) -> Vec<SlotId> {
     match slot {
         // Целый гекс касается соседей через все 6 своих внешних рёбер.
         SlotId::Full(coord) => {
-            for &edge in &HEX_EDGES {
-                push_edge_neighbors(grid, coord, edge, &mut neighbors);
+            for edge_idx in 0..6 {
+                push_edge_neighbors(grid, coord, edge_idx, &mut neighbors);
             }
         }
 
@@ -111,8 +88,8 @@ pub fn adjacent_live_slots(grid: &BaseGrid, slot: SlotId) -> Vec<SlotId> {
             }
 
             let first_edge = (rhombus as usize) * 2;
-            push_edge_neighbors(grid, coord, HEX_EDGES[first_edge], &mut neighbors);
-            push_edge_neighbors(grid, coord, HEX_EDGES[first_edge + 1], &mut neighbors);
+            push_edge_neighbors(grid, coord, first_edge, &mut neighbors);
+            push_edge_neighbors(grid, coord, first_edge + 1, &mut neighbors);
         }
     }
 
@@ -142,12 +119,13 @@ fn is_slot_occupied(grid: &BaseGrid, slot: SlotId) -> bool {
     grid.has_building(slot) || grid.has_ruin(slot)
 }
 
-/// Добавляет в `out` живого соседа за ребром `edge` гекса `coord`, если он есть:
-/// либо целый модуль `Full` в соседнем гексе, либо его прилегающий `opposite_rhombus`.
-fn push_edge_neighbors(grid: &BaseGrid, coord: AxialCoord, edge: HexEdge, out: &mut Vec<SlotId>) {
+/// Добавляет в `out` живого соседа за ребром `edge_idx` гекса `coord`, если он есть:
+/// либо целый модуль `Full` в соседнем гексе, либо его прилегающий противоположный ромб.
+fn push_edge_neighbors(grid: &BaseGrid, coord: AxialCoord, edge_idx: usize, out: &mut Vec<SlotId>) {
+    let (dq, dr) = HEX_EDGE_OFFSETS[edge_idx];
     let neighbor = AxialCoord {
-        q: coord.q + edge.dq,
-        r: coord.r + edge.dr,
+        q: coord.q + dq,
+        r: coord.r + dr,
     };
 
     let full_slot = SlotId::Full(neighbor);
@@ -155,7 +133,7 @@ fn push_edge_neighbors(grid: &BaseGrid, coord: AxialCoord, edge: HexEdge, out: &
         out.push(full_slot);
     }
 
-    let rhombus_slot = SlotId::Rhombus(neighbor, edge.opposite_rhombus);
+    let rhombus_slot = SlotId::Rhombus(neighbor, OPPOSITE_RHOMBUSES[edge_idx]);
     if grid.has_building(rhombus_slot) {
         out.push(rhombus_slot);
     }

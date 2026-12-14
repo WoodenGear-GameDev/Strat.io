@@ -72,6 +72,7 @@ pub(crate) fn pick_turret_target(
     let urgent_zone_r = zr + balance.combat.urgent_defense_range;
     let urgent_turret_r = balance.combat.urgent_defense_range;
     let mut best_urgent: Option<(usize, f32)> = None;
+    let mut best_any: Option<(usize, f32)> = None;
 
     for (idx, d) in drones.iter().enumerate() {
         if d.owner_id == owner_id || d.hp <= 0.0 {
@@ -81,6 +82,9 @@ pub(crate) fn pick_turret_target(
         if dist_turret > range {
             continue;
         }
+        if best_any.is_none_or(|(_, best_d)| dist_turret < best_d) {
+            best_any = Some((idx, dist_turret));
+        }
         let dist_zone = (d.x - owner_base.x).hypot(d.y - owner_base.y);
         if (dist_turret <= urgent_turret_r || dist_zone <= urgent_zone_r)
             && best_urgent.is_none_or(|(_, best_d)| dist_turret < best_d)
@@ -88,18 +92,11 @@ pub(crate) fn pick_turret_target(
             best_urgent = Some((idx, dist_turret));
         }
     }
-    if let Some((idx, _)) = best_urgent {
+    if let Some((idx, _)) = best_urgent.or(best_any) {
         return Some(CombatTarget::DroneIndex(idx));
     }
 
-    if let Some(idx) = find_nearest_enemy_drone(owner_id, turret_x, turret_y, range, drones) {
-        return Some(CombatTarget::DroneIndex(idx));
-    }
-
-    let target =
-        find_nearest_enemy_building(owner_id, turret_x, turret_y, range, false, bases, balance)?;
-    let hit = resolve_focused_hit(owner_id, target, turret_x, turret_y, range, bases, balance)?;
-    Some(CombatTarget::Building(hit))
+    pick_nearest_hitscan_building(owner_id, turret_x, turret_y, range, bases, balance)
 }
 
 /// Выбирает цель для дрона-Стрелка (`hitscan`): при фокусе на здании игнорирует вражеских юнитов.
@@ -121,18 +118,20 @@ pub(crate) fn pick_shooter_target(
         return Some(CombatTarget::DroneIndex(idx));
     }
 
-    let target = find_nearest_enemy_building(
-        drone.owner_id,
-        drone.x,
-        drone.y,
-        range,
-        false,
-        bases,
-        balance,
-    )?;
-    let hit =
-        resolve_focused_hit(drone.owner_id, target, drone.x, drone.y, range, bases, balance)?;
-    Some(CombatTarget::Building(hit))
+    pick_nearest_hitscan_building(drone.owner_id, drone.x, drone.y, range, bases, balance)
+}
+
+fn pick_nearest_hitscan_building(
+    owner_id: u32,
+    from_x: f32,
+    from_y: f32,
+    range: f32,
+    bases: &BTreeMap<u32, PlayerBase>,
+    balance: &BalanceConfig,
+) -> Option<CombatTarget> {
+    let target = find_nearest_enemy_building(owner_id, from_x, from_y, range, false, bases, balance)?;
+    resolve_focused_hit(owner_id, target, from_x, from_y, range, bases, balance)
+        .map(CombatTarget::Building)
 }
 
 /// Выбирает цель погони для дрона в пределах `search_range` (для Титана — осадный приоритет).

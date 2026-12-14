@@ -5,7 +5,7 @@
  */
 import type { Graphics } from "pixi.js";
 import type { BuildingView } from "../wasm-pkg/stratio_wasm";
-import { regularPoly, scalePoly } from "./primitives";
+import { drawHpBar, drawProgressArc, regularPoly, scalePoly } from "./primitives";
 
 const BODY_STROKE = 0x0e1013;
 const LEVEL_GOLD = 0xe8c584;
@@ -44,8 +44,7 @@ export function drawBuildings(
       continue;
     }
 
-    const bodyScale = BODY_SCALE;
-    const bodyPoly = scalePoly(verts, ox, oy, hexSize, midX, midY, bodyScale);
+    const bodyPoly = scalePoly(verts, ox, oy, hexSize, midX, midY, BODY_SCALE);
     const fill = (b.is_mine ? MY_BODY_COLORS : ENEMY_BODY_COLORS)[b.kind] ?? MY_BODY_COLORS[0];
 
     // Слой 1: корпус модуля.
@@ -55,7 +54,7 @@ export function drawBuildings(
 
     // Слой 2: вложенные золотые контуры для уровней Lv2 (1) и Lv3 (2).
     for (let lvl = 1; lvl < b.level; lvl += 1) {
-      const innerScale = isRhombus ? bodyScale - 0.16 * lvl : (hexSize * bodyScale - 5 * lvl) / hexSize;
+      const innerScale = isRhombus ? BODY_SCALE - 0.16 * lvl : (hexSize * BODY_SCALE - 5 * lvl) / hexSize;
       if (innerScale > 0.2) {
         const innerPoly = scalePoly(verts, ox, oy, hexSize, midX, midY, innerScale);
         g.poly(innerPoly).stroke({ width: 1.3, color: LEVEL_GOLD, alpha: 0.92 });
@@ -86,21 +85,14 @@ export function drawBuildings(
     if (b.repair_progress >= 0) {
       const arcR = isRhombus ? 11 : 21;
       g.circle(midX, midY, arcR).stroke({ width: 3, color: 0x0e1014, alpha: 0.65 });
-      const start = -Math.PI / 2;
-      const end = start + Math.PI * 2 * Math.max(0.05, b.repair_progress);
-      g.moveTo(midX, midY - arcR)
-        .arc(midX, midY, arcR, start, end)
-        .stroke({ width: 2.6, color: HP_GOOD, alpha: 0.95 });
+      drawProgressArc(g, midX, midY, arcR, Math.max(0.05, b.repair_progress), 2.6, HP_GOOD, 0.95);
     }
 
     // Полоска HP (только для повреждённых модулей).
     if (b.hp_ratio < 0.995) {
       const barW = isRhombus ? 22 : 32;
       const barY = midY - (isRhombus ? 13 : hexSize * 0.62);
-      g.rect(midX - barW * 0.5, barY, barW, 4)
-        .fill({ color: 0x0e1013, alpha: 0.85 })
-        .rect(midX - barW * 0.5, barY, barW * Math.max(0, b.hp_ratio), 4)
-        .fill({ color: b.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, alpha: 0.95 });
+      drawHpBar(g, midX, barY, barW, 4, b.hp_ratio, b.hp_ratio > 0.4 ? HP_GOOD : HP_LOW);
     }
   }
 }
@@ -277,11 +269,7 @@ function drawRuin(
 
   // На своих руинах — оранжевая дуга обратного отсчёта блокировки слота (`3.0` с).
   if (isMine && ruinRatio > 0.01) {
-    const arcR = isRhombus ? 12.5 : 21;
-    const start = -Math.PI / 2;
-    g.moveTo(midX, midY - arcR)
-      .arc(midX, midY, arcR, start, start + Math.PI * 2 * ruinRatio)
-      .stroke({ width: 2.4, color: RUIN_ORANGE, alpha: 0.9 });
+    drawProgressArc(g, midX, midY, isRhombus ? 12.5 : 21, ruinRatio, 2.4, RUIN_ORANGE, 0.9);
   }
 }
 

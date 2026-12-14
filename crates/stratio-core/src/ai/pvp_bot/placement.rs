@@ -3,6 +3,7 @@
 
 use crate::building::{self, BaseGrid};
 use crate::grid::{self, ALL_RHOMBUSES};
+use crate::pve;
 use crate::types::{BuildingKind, SlotId};
 
 use super::perception::{BotView, Point};
@@ -41,14 +42,12 @@ pub fn pick_packed_generator_slot(grid: &BaseGrid, hex_size: f32) -> Option<Slot
 
 /// Ставит Турель на внешний периметр базы с разносом от уже стоящих Турелей.
 pub fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing = collect_kind_positions(grid, BuildingKind::Turret, hex_size);
-    pick_spaced_outer_slot(grid, BuildingKind::Turret, &existing, hex_size)
+    pve::pick_spaced_outer_slot(grid, BuildingKind::Turret, hex_size)
 }
 
 /// Ставит Узел на внешний гекс с разносом от уже стоящих Узлов.
 pub fn pick_outer_node_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing = collect_kind_positions(grid, BuildingKind::Node, hex_size);
-    pick_spaced_outer_slot(grid, BuildingKind::Node, &existing, hex_size)
+    pve::pick_spaced_outer_slot(grid, BuildingKind::Node, hex_size)
 }
 
 /// Ставит Движок во внутреннее защищённое кольцо, по возможности с тыла от ближайшей видимой угрозы.
@@ -140,46 +139,6 @@ pub fn pick_safe_sell_slot_for_full_hex(grid: &BaseGrid) -> Option<SlotId> {
             _ => 10.0,
         } + (b.level as f32) * 2.0;
         let score = -keep_cost;
-        if best.as_ref().is_none_or(|prev| score > prev.score) {
-            best = Some(SlotCandidate { slot, score });
-        }
-    }
-    best.map(|cand| cand.slot)
-}
-
-fn collect_kind_positions(grid: &BaseGrid, kind: BuildingKind, hex_size: f32) -> Vec<Point> {
-    grid.buildings()
-        .iter()
-        .filter(|(_, b)| b.kind == kind)
-        .map(|(&slot, _)| {
-            let (x, y) = grid::axial_to_pixel(slot.coord(), hex_size);
-            Point { x, y }
-        })
-        .collect()
-}
-
-fn pick_spaced_outer_slot(
-    grid: &BaseGrid,
-    kind: BuildingKind,
-    existing: &[Point],
-    hex_size: f32,
-) -> Option<SlotId> {
-    let mut best: Option<SlotCandidate> = None;
-    for &coord in grid.open_hexes() {
-        let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, kind) {
-            continue;
-        }
-        let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let min_other = if existing.is_empty() {
-            0.0
-        } else {
-            existing
-                .iter()
-                .map(|pt| (x - pt.x).hypot(y - pt.y))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let score = x.hypot(y) + min_other;
         if best.as_ref().is_none_or(|prev| score > prev.score) {
             best = Some(SlotCandidate { slot, score });
         }

@@ -118,6 +118,26 @@ pub fn shortest_angle_diff(from: f32, to: f32) -> f32 {
     diff
 }
 
+/// Безопасная нормализация вектора `(dx, dy)` с длиной `dist`: при `dist <= 1e-3` возвращает `(1, 0)`.
+pub(crate) fn safe_unit_dir(dx: f32, dy: f32, dist: f32) -> (f32, f32) {
+    if dist > 1e-3 {
+        (dx / dist, dy / dist)
+    } else {
+        (1.0, 0.0)
+    }
+}
+
+/// Ограничивает мировую точку `(x, y)` кругом радиуса `max_r` от центра арены.
+pub(crate) fn clamp_to_radius(x: f32, y: f32, max_r: f32) -> (f32, f32) {
+    let r = x.hypot(y);
+    if r > max_r && r > 1e-4 {
+        let scale = max_r / r;
+        (x * scale, y * scale)
+    } else {
+        (x, y)
+    }
+}
+
 fn polar_lerp(from_x: f32, from_y: f32, to_x: f32, to_y: f32, t: f32) -> (f32, f32) {
     let r1 = from_x.hypot(from_y);
     let r2 = to_x.hypot(to_y);

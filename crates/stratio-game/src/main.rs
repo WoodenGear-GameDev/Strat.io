@@ -23,10 +23,6 @@ use loop_20hz::RoomEvent;
 /// Дефолтный адрес локальной игровой ноды (docs/network_and_meta.md §5).
 const DEFAULT_ADDR: &str = "127.0.0.1:8081";
 
-/// Временный dev-секрет (совпадает с `stratio-meta` в debug-сборке).
-#[cfg(debug_assertions)]
-const DEFAULT_DEV_SECRET: &str = "stratio-dev-internal-secret";
-
 /// Общее состояние HTTP/WS-роутера Axum (дёшево клонируется на каждый запрос).
 #[derive(Clone)]
 struct AppState {
@@ -96,7 +92,7 @@ fn load_internal_secret(dev_bypass_auth: bool) -> Option<Arc<str>> {
     #[cfg(debug_assertions)]
     {
         let _ = dev_bypass_auth;
-        Some(Arc::from(DEFAULT_DEV_SECRET))
+        Some(Arc::from(stratio_protocol::DEFAULT_DEV_SECRET))
     }
     #[cfg(not(debug_assertions))]
     {

@@ -56,8 +56,9 @@ pub enum SquadTarget {
 }
 
 /// Приказ отряда владельца (`had_drones` защищает свежевыданный приказ от немедленного сброса).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Default)]
 pub enum SquadOrder {
+    #[default]
     None,
     Active {
         target: SquadTarget,
@@ -83,6 +84,21 @@ impl SquadOrder {
             SquadTarget::Entity { last_x, last_y, .. } => Some((last_x, last_y)),
         }
     }
+
+    /// Проверяет, нацелен ли отряд на сущность `target_id` (и опционально конкретный `slot`).
+    pub(crate) fn is_targeting_entity(self, target_id: u32, slot: Option<SlotId>) -> bool {
+        matches!(
+            self,
+            Self::Active {
+                target: SquadTarget::Entity {
+                    target_player_id,
+                    slot: cur_slot,
+                    ..
+                },
+                ..
+            } if target_player_id == target_id && slot.is_none_or(|s| s == cur_slot)
+        )
+    }
 }
 
 /// Один живой дрон на арене.
@@ -106,19 +122,10 @@ pub struct Drone {
 }
 
 /// Данные отряда уровня одного игрока (хранятся прямо в `PlayerBase`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct SquadState {
     pub order: SquadOrder,
     pub auto_reinforce: bool,
-}
-
-impl SquadState {
-    pub fn new() -> Self {
-        Self {
-            order: SquadOrder::None,
-            auto_reinforce: false,
-        }
-    }
 }
 
 /// Хранилище дронов комнаты (`WorldState.drones`).
@@ -287,6 +294,7 @@ impl PlayerCombat {
 }
 
 /// Боевые буферы уровня всей комнаты (`WorldState.combat`).
+#[derive(Default)]
 pub struct CombatState {
     pub red_fog: Vec<RedFogSpot>,
     pub last_hitscan_shots: Vec<HitscanShotEvent>,
@@ -295,15 +303,6 @@ pub struct CombatState {
 }
 
 impl CombatState {
-    pub fn new() -> Self {
-        Self {
-            red_fog: Vec::new(),
-            last_hitscan_shots: Vec::new(),
-            last_melee_hits: Vec::new(),
-            last_game_overs: Vec::new(),
-        }
-    }
-
     pub(crate) fn begin_tick(&mut self) {
         self.last_hitscan_shots.clear();
         self.last_melee_hits.clear();

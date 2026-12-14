@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 use stratio_core::arena;
+use stratio_core::building;
 use stratio_core::grid::{self, AxialCoord};
 use stratio_core::types::BuildingKind;
 use stratio_protocol::DroneSnapshot;
@@ -12,16 +13,6 @@ use tsify_next::Tsify;
 
 use crate::net;
 use crate::state::ClientState;
-
-/// Смещения 6 соседей для каждого ребра `i` (`v[i] -> v[(i+1)%6]`) pointy-top гекса.
-const HEX_EDGE_NEIGHBORS: [(i32, i32); 6] = [
-    (1, 0),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (0, -1),
-    (1, -1),
-];
 
 /// Внешняя территория, сетка, связи Узлов и подпись одной видимой базы.
 #[derive(Tsify, Serialize)]
@@ -190,7 +181,7 @@ fn build_one_overlay(
         if cy - hex_size < min_top_y {
             min_top_y = cy - hex_size;
         }
-        for (edge_idx, &(dq, dr)) in HEX_EDGE_NEIGHBORS.iter().enumerate() {
+        for (edge_idx, &(dq, dr)) in building::HEX_EDGE_OFFSETS.iter().enumerate() {
             let neighbor = AxialCoord { q: coord.q + dq, r: coord.r + dr };
             if !open_hexes.contains(&neighbor) {
                 let (v0x, v0y) = grid::unit_hex_vertex(edge_idx);

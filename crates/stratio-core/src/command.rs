@@ -79,18 +79,12 @@ pub fn apply_command(
 ) -> Result<(), ActionError> {
     match cmd {
         GameCommand::Build { slot, kind } => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
+            let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
             building::build(&mut base.grid, &mut base.economy, slot, kind, balance)
         }
         GameCommand::Upgrade { slot } => apply_upgrade(world, player_id, slot, balance),
         GameCommand::Repair { slot } => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
+            let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
             building::start_repair(&mut base.grid, &mut base.economy, slot, balance)
         }
         GameCommand::Sell { slot } => apply_sell(world, player_id, slot, balance),
@@ -99,34 +93,19 @@ pub fn apply_command(
             paused,
             drone_kind,
         } => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
+            let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
             building::set_barracks_mode(&mut base.grid, slot, paused, drone_kind, balance)
         }
         GameCommand::SetTurretMode { slot, mode } => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
+            let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
             building::set_turret_mode(&mut base.grid, slot, mode, balance)
         }
         GameCommand::SquadOrderPoint { x, y } => {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(ActionError::InvalidSlot);
-            }
+            ensure_finite(x, y)?;
             if !world.bases.contains_key(&player_id) {
                 return Err(ActionError::InvalidSlot);
             }
-            drone::order_squad_point(
-                &mut world.drones,
-                &mut world.bases,
-                player_id,
-                x,
-                y,
-                balance,
-            );
+            drone::order_squad_point(&mut world.drones, &mut world.bases, player_id, x, y, balance);
             Ok(())
         }
         GameCommand::SquadOrderEntity {
@@ -134,18 +113,16 @@ pub fn apply_command(
             slot,
         } => {
             ensure_target_slot_visible(world, player_id, target_player_id, slot, balance)?;
-            if drone::order_squad_entity(
+            drone::order_squad_entity(
                 &mut world.drones,
                 &mut world.bases,
                 player_id,
                 target_player_id,
                 slot,
                 balance,
-            ) {
-                Ok(())
-            } else {
-                Err(ActionError::InvalidSlot)
-            }
+            )
+            .then_some(())
+            .ok_or(ActionError::InvalidSlot)
         }
         GameCommand::SquadRecallHome => {
             if !world.bases.contains_key(&player_id) {
@@ -155,49 +132,37 @@ pub fn apply_command(
             Ok(())
         }
         GameCommand::SquadSetAutoReinforce { enabled } => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
-            base.squad.auto_reinforce = enabled;
+            world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?.squad.auto_reinforce =
+                enabled;
             Ok(())
         }
         GameCommand::BaseMove { x, y } => {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(ActionError::InvalidSlot);
-            }
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
+            ensure_finite(x, y)?;
+            let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
             movement::set_base_move(base, x, y, balance);
             Ok(())
         }
         GameCommand::BaseTeleport { x, y } => {
-            if !x.is_finite() || !y.is_finite() {
-                return Err(ActionError::InvalidSlot);
-            }
-            movement::start_teleport(
-                &mut world.bases,
-                &world.drones.items,
-                player_id,
-                x,
-                y,
-                balance,
-            )
+            ensure_finite(x, y)?;
+            movement::start_teleport(&mut world.bases, &world.drones.items, player_id, x, y, balance)
         }
         GameCommand::SetFocus {
             target_player_id,
             slot,
         } => apply_set_focus(world, player_id, target_player_id, slot, balance),
         GameCommand::ClearFocus => {
-            let base = world
-                .bases
-                .get_mut(&player_id)
-                .ok_or(ActionError::InvalidSlot)?;
-            base.combat.manual_focus = None;
+            world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?.combat.manual_focus =
+                None;
             Ok(())
         }
+    }
+}
+
+fn ensure_finite(x: f32, y: f32) -> Result<(), ActionError> {
+    if x.is_finite() && y.is_finite() {
+        Ok(())
+    } else {
+        Err(ActionError::InvalidSlot)
     }
 }
 
@@ -205,7 +170,7 @@ pub fn apply_command(
 /// и переводит/сбрасывает фокус и приказы всех, кто на него целился.
 pub fn remove_player(world: &mut WorldState, player_id: u32) {
     world.bases.remove(&player_id);
-    world.drones.items.retain(|d| d.owner_id != player_id);
+    world.drones.remove_player_drones(player_id);
     combat::retarget_attackers(&mut world.bases, player_id, None, None, None);
 }
 

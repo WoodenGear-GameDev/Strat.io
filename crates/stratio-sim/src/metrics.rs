@@ -29,11 +29,8 @@ pub struct ArchetypeMetrics {
     /// Нанесённый урон по 6 источникам: `[Raider, Shooter, Titan, Autocannon, Plasma, Siege]`.
     pub damage_by_source: [f64; 6],
     pub lv3_ticks: u64,
-    pub lv3_turrets_sum: u64,
-    pub lv3_barracks_sum: u64,
-    pub lv3_gens_sum: u64,
-    pub lv3_nodes_sum: u64,
-    pub lv3_engines_sum: u64,
+    /// Сумма модулей на Lv3: `[Turrets, Barracks, Generators, Nodes, Engines]`.
+    pub lv3_buildings_sum: [u64; 5],
     pub speed_sum: f64,
     /// Строка матрицы убийств: сколько раз этот архетип убил HQ архетипа `j`.
     pub kill_matrix: Vec<u32>,
@@ -106,11 +103,7 @@ impl ArchetypeMetrics {
             top3_ticks: 0,
             damage_by_source: [0.0; 6],
             lv3_ticks: 0,
-            lv3_turrets_sum: 0,
-            lv3_barracks_sum: 0,
-            lv3_gens_sum: 0,
-            lv3_nodes_sum: 0,
-            lv3_engines_sum: 0,
+            lv3_buildings_sum: [0; 5],
             speed_sum: 0.0,
             kill_matrix: vec![0; archetype_count],
         }
@@ -343,11 +336,16 @@ impl MetricsTracker {
 
             if hq_lv >= 3 {
                 am.lv3_ticks += 1;
-                am.lv3_turrets_sum += base.grid.count_kind(BuildingKind::Turret) as u64;
-                am.lv3_barracks_sum += base.grid.count_kind(BuildingKind::Barracks) as u64;
-                am.lv3_gens_sum += base.grid.count_kind(BuildingKind::Generator) as u64;
-                am.lv3_nodes_sum += base.grid.count_kind(BuildingKind::Node) as u64;
-                am.lv3_engines_sum += base.grid.count_kind(BuildingKind::Engine) as u64;
+                let kinds = [
+                    BuildingKind::Turret,
+                    BuildingKind::Barracks,
+                    BuildingKind::Generator,
+                    BuildingKind::Node,
+                    BuildingKind::Engine,
+                ];
+                for (idx, kind) in kinds.into_iter().enumerate() {
+                    am.lv3_buildings_sum[idx] += base.grid.count_kind(kind) as u64;
+                }
             }
             live_scores.push((base_id, arch_idx, base.score));
         }
@@ -421,7 +419,7 @@ impl MetricsTracker {
     }
 }
 
-fn damage_source_index(source: DamageSource) -> usize {
+pub(crate) fn damage_source_index(source: DamageSource) -> usize {
     match source {
         DamageSource::Raider => 0,
         DamageSource::Shooter => 1,

@@ -290,32 +290,31 @@ pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool 
 }
 
 pub fn toggle_barracks_pause(s: &mut ClientState) -> bool {
+    update_barracks(s, |paused, kind| Some((!paused, kind)))
+}
+
+pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
+    let Some(kind) = DroneKind::from_u8(kind_code) else {
+        return false;
+    };
+    update_barracks(s, |paused, _| Some((paused, kind)))
+}
+
+fn update_barracks(
+    s: &mut ClientState,
+    next_fn: impl FnOnce(bool, DroneKind) -> Option<(bool, DroneKind)>,
+) -> bool {
     let Some(slot) = s.mode.selected_slot() else {
         return false;
     };
     let Some((paused, kind)) = s.base.buildings().get(&slot).and_then(|b| b.barracks_info()) else {
         return false;
     };
-    if building::set_barracks_mode(&mut s.base, slot, !paused, kind, &s.balance).is_ok() {
-        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, !paused, kind));
-        true
-    } else {
-        false
-    }
-}
-
-pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
-    let Some(slot) = s.mode.selected_slot() else {
+    let Some((next_paused, next_kind)) = next_fn(paused, kind) else {
         return false;
     };
-    let Some((paused, _)) = s.base.buildings().get(&slot).and_then(|b| b.barracks_info()) else {
-        return false;
-    };
-    let Some(kind) = DroneKind::from_u8(kind_code) else {
-        return false;
-    };
-    if building::set_barracks_mode(&mut s.base, slot, paused, kind, &s.balance).is_ok() {
-        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, paused, kind));
+    if building::set_barracks_mode(&mut s.base, slot, next_paused, next_kind, &s.balance).is_ok() {
+        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, next_paused, next_kind));
         true
     } else {
         false

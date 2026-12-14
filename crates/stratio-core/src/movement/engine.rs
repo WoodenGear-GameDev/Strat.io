@@ -43,8 +43,7 @@ pub(crate) fn step_base_movements(
     }
 
     // Запоминаем стартовые координаты каждой базы, чтобы перенести патруль ровно один раз в конце.
-    let old_positions: BTreeMap<u32, (f32, f32)> =
-        bases.iter().map(|(&id, b)| (id, (b.x, b.y))).collect();
+    let old_positions: Vec<(f32, f32)> = bases.values().map(|b| (b.x, b.y)).collect();
 
     // 1. Автомат `Teleporting` / `MoveTo` (по полярной дуге).
     for (&id, base) in bases.iter_mut() {
@@ -104,20 +103,16 @@ pub(crate) fn step_base_movements(
     }
 
     // 3. Гравитация 3 колец + финальный зажим внутри арены (после пуша!) + один перенос патруля.
-    for (&id, base) in bases.iter_mut() {
+    for ((&id, base), (old_x, old_y)) in bases.iter_mut().zip(old_positions) {
         let hq_level = base.grid.hq_level();
         if !base.is_hive() && !matches!(base.motion, BaseMotion::Teleporting { .. }) {
             step_mass_gravity(&mut base.x, &mut base.y, hq_level, dt_sec, balance);
-        } else {
-            clamp_to_arena(&mut base.x, &mut base.y, hq_level, balance);
         }
+        let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(1.0);
+        (base.x, base.y) = arena::clamp_to_radius(base.x, base.y, max_r);
 
-        if let Some(&(old_x, old_y)) = old_positions.get(&id) {
-            let dx = base.x - old_x;
-            let dy = base.y - old_y;
-            let zr = arena::zone_radius(hq_level, balance);
-            carry_patrol_drones(id, old_x, old_y, dx, dy, zr, drones);
-        }
+        let zr = arena::zone_radius(hq_level, balance);
+        carry_patrol_drones(id, old_x, old_y, base.x - old_x, base.y - old_y, zr, drones);
     }
 }
 
@@ -154,25 +149,9 @@ fn step_mass_gravity(
         let step = (balance.world.gravity_pull_strength * dt_sec)
             .min(balance.world.max_base_speed * dt_sec)
             .min(target_min_r - r);
-        let (dir_x, dir_y) = if r > 1e-3 {
-            (*x / r, *y / r)
-        } else {
-            (1.0, 0.0)
-        };
+        let (dir_x, dir_y) = arena::safe_unit_dir(*x, *y, r);
         *x += dir_x * step;
         *y += dir_y * step;
-    }
-
-    clamp_to_arena(x, y, hq_level, balance);
-}
-
-fn clamp_to_arena(x: &mut f32, y: &mut f32, hq_level: u8, balance: &BalanceConfig) {
-    let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(1.0);
-    let new_r = x.hypot(*y);
-    if new_r > max_r {
-        let scale = max_r / new_r;
-        *x *= scale;
-        *y *= scale;
     }
 }
 
@@ -190,17 +169,10 @@ fn clamp_base_target(x: f32, y: f32, hq_level: u8, balance: &BalanceConfig) -> (
     let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(min_r + 1.0);
     let r = x.hypot(y);
     if r < min_r {
-        if r > 1e-3 {
-            let scale = min_r / r;
-            (x * scale, y * scale)
-        } else {
-            (min_r, 0.0)
-        }
-    } else if r > max_r {
-        let scale = max_r / r;
-        (x * scale, y * scale)
+        let (dx, dy) = arena::safe_unit_dir(x, y, r);
+        (dx * min_r, dy * min_r)
     } else {
-        (x, y)
+        arena::clamp_to_radius(x, y, max_r)
     }
 }
 

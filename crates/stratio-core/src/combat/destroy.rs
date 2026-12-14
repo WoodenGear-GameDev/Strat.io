@@ -144,54 +144,44 @@ pub(crate) fn resolve_destructions(
         let (bx, by) = arena::slot_world_pos(victim_x, victim_y, ts.slot, balance.world.hex_size);
         let cascade_lost = building::destroy_building(&mut victim.grid, ts.slot, balance);
 
+        let next_focus =
+            targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
+        let ring_mult = ring_bonus_mult(bx, by, balance);
+        let all_lost = std::iter::once((ts.slot, removed_info, false))
+            .chain(cascade_lost.into_iter().map(|(s, b)| (s, b, true)))
+            .collect::<Vec<_>>();
+
         if let Some(ev) = core_events.as_deref_mut() {
-            ev.push(CoreEvent::ModuleDestroyed {
-                owner_id: ts.owner_id,
-                kind: removed_info.kind,
-                via_cascade: false,
-            });
-            for &(_, lost) in &cascade_lost {
+            for &(_, info, via_cascade) in &all_lost {
                 ev.push(CoreEvent::ModuleDestroyed {
                     owner_id: ts.owner_id,
-                    kind: lost.kind,
-                    via_cascade: true,
+                    kind: info.kind,
+                    via_cascade,
                 });
             }
         }
 
-        let next_focus =
-            targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
-        let ring_mult = ring_bonus_mult(bx, by, balance);
-
         if let Some(kid) = killer_id {
             if victim_is_hive {
-                hive_module_kills.push(HiveModuleKill {
-                    killer_id: kid,
-                    kind: removed_info.kind,
-                });
-                for &(_, lost) in &cascade_lost {
+                for &(_, info, _) in &all_lost {
                     hive_module_kills.push(HiveModuleKill {
                         killer_id: kid,
-                        kind: lost.kind,
+                        kind: info.kind,
                     });
                 }
             } else if let Some(killer) = bases.get_mut(&kid) {
-                award_module_kill(
-                    killer,
-                    removed_info.kind,
-                    removed_info.energy_invested,
-                    removed_info.essence_invested,
-                    1.0,
-                    ring_mult,
-                    balance,
-                );
-                for &(_, lost) in &cascade_lost {
+                for &(_, info, via_cascade) in &all_lost {
+                    let mult = if via_cascade {
+                        balance.combat.cascade_kill_reward_mult
+                    } else {
+                        1.0
+                    };
                     award_module_kill(
                         killer,
-                        lost.kind,
-                        lost.energy_invested,
-                        lost.essence_invested,
-                        balance.combat.cascade_kill_reward_mult,
+                        info.kind,
+                        info.energy_invested,
+                        info.essence_invested,
+                        mult,
                         ring_mult,
                         balance,
                     );
@@ -199,8 +189,7 @@ pub(crate) fn resolve_destructions(
             }
         }
 
-        retarget_attackers(bases, ts.owner_id, Some(ts.slot), next_focus, Some((bx, by)));
-        for (lost_slot, _) in cascade_lost {
+        for &(lost_slot, _, _) in &all_lost {
             let lost_pos =
                 arena::slot_world_pos(victim_x, victim_y, lost_slot, balance.world.hex_size);
             retarget_attackers(

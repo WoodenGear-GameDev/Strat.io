@@ -8,8 +8,9 @@ use std::f32::consts::TAU;
 use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
+use crate::grid::AxialCoord;
 use crate::movement::{self, BaseDisk};
-use crate::types::{BuildingKind, DroneKind};
+use crate::types::{BuildingKind, DroneKind, SlotId};
 use crate::world::{self, BaseMotion, PlayerBase};
 
 use super::memory::{self, BotMemory, EnergyBudget};
@@ -66,7 +67,7 @@ pub fn pick_teleport(
         && base.combat.last_attacked_sec >= balance.ai.tactics.attack_tp_calm_sec
     {
         let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
-        let post_reserve = dynamic_attack_tp_reserve(base, budget, balance);
+        let post_reserve = dynamic_attack_tp_reserve(budget, balance);
         for vb in &view.visible_bases {
             if vb.is_hive || vb.has_shield {
                 continue;
@@ -91,19 +92,8 @@ pub fn pick_teleport(
                     + angle.sin() * stand_off
                     + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
             };
-            let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
-            if base.economy.energy() >= cost + post_reserve
-                && movement::can_teleport_to(
-                    base.id,
-                    &base.grid,
-                    pt.x,
-                    pt.y,
-                    &view.vision,
-                    &known_disks,
-                    balance,
-                )
-            {
-                return Some(GameCommand::BaseTeleport { x: pt.x, y: pt.y });
+            if let Some(cmd) = try_teleport_cmd(view, pt, post_reserve, &known_disks, balance) {
+                return Some(cmd);
             }
         }
     }
@@ -121,21 +111,8 @@ pub fn pick_teleport(
             x: target_r * angle.cos(),
             y: target_r * angle.sin(),
         };
-        let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
-        let post_reserve = dynamic_attack_tp_reserve(base, budget, balance);
-        if base.economy.energy() >= cost + post_reserve
-            && movement::can_teleport_to(
-                base.id,
-                &base.grid,
-                pt.x,
-                pt.y,
-                &view.vision,
-                &known_disks,
-                balance,
-            )
-        {
-            return Some(GameCommand::BaseTeleport { x: pt.x, y: pt.y });
-        }
+        let post_reserve = dynamic_attack_tp_reserve(budget, balance);
+        return try_teleport_cmd(view, pt, post_reserve, &known_disks, balance);
     }
     None
 }
@@ -233,21 +210,33 @@ pub fn pick_move(
     None
 }
 
+/// Проверяет бюджет и валидность точки `pt` для `BaseTeleport`.
+fn try_teleport_cmd(
+    view: &BotView<'_>,
+    pt: Point,
+    reserve: f32,
+    known_disks: &[BaseDisk],
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
+    let base = view.me;
+    let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
+    (base.economy.energy() >= cost + reserve
+        && movement::can_teleport_to(
+            base.id,
+            &base.grid,
+            pt.x,
+            pt.y,
+            &view.vision,
+            known_disks,
+            balance,
+        ))
+    .then_some(GameCommand::BaseTeleport { x: pt.x, y: pt.y })
+}
+
 /// Динамический остаток энергии после атакующего ТП: `attack_tp_post_turret_sec` огня турелей
 /// плюс `50%` оценочной цены защитного побега на `Lv2+`.
-fn dynamic_attack_tp_reserve(
-    base: &PlayerBase,
-    budget: &EnergyBudget,
-    balance: &BalanceConfig,
-) -> f32 {
-    let turret_part = budget.turret_eps * balance.ai.tactics.attack_tp_post_turret_sec;
-    let escape_part = if base.grid.hq_level() >= 2 {
-        let est_dist = balance.ai.base_build.escape_tp_estimate_dist_px;
-        movement::teleport_cost(&base.grid, base.x, base.y, base.x + est_dist, base.y, balance) * 0.5
-    } else {
-        0.0
-    };
-    turret_part + escape_part
+fn dynamic_attack_tp_reserve(budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
+    budget.turret_eps * balance.ai.tactics.attack_tp_post_turret_sec + budget.escape_tp_cost * 0.5
 }
 
 /// Выбирает безопасную точку побега через единую `movement::can_teleport_to`
@@ -287,22 +276,10 @@ fn pick_escape_point(
             x: cand.x + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
             y: cand.y + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
         };
-        if !movement::can_teleport_to(
-            base.id,
-            &base.grid,
-            pt.x,
-            pt.y,
-            &view.vision,
-            known_disks,
-            balance,
-        ) {
+        if try_teleport_cmd(view, pt, 0.0, known_disks, balance).is_none() {
             continue;
         }
-        let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
-        if base.economy.energy() < cost {
-            continue;
-        }
-        let min_enemy_dist = min_dist_to_known_bases(view, mem, pt);
+        let min_enemy_dist = min_dist_to_known_bases(mem, pt);
         if best
             .as_ref()
             .is_none_or(|prev| min_enemy_dist > prev.min_enemy_dist)
@@ -399,7 +376,7 @@ fn pick_best_kite_point(
         if r < min_r + 40.0 || r > max_r {
             continue;
         }
-        let score = min_dist_to_known_bases(view, mem, pt) - off.abs() * 120.0;
+        let score = min_dist_to_known_bases(mem, pt) - off.abs() * 120.0;
         if score > best_score {
             best_score = score;
             best = pt;
@@ -408,15 +385,11 @@ fn pick_best_kite_point(
     best
 }
 
-fn min_dist_to_known_bases(view: &BotView<'_>, mem: &BotMemory, pt: Point) -> f32 {
-    let mut min_d = f32::INFINITY;
-    for vb in &view.visible_bases {
-        min_d = min_d.min((pt.x - vb.pos.x).hypot(pt.y - vb.pos.y));
-    }
-    for seen in mem.seen_bases.values() {
-        min_d = min_d.min((pt.x - seen.pos.x).hypot(pt.y - seen.pos.y));
-    }
-    min_d
+fn min_dist_to_known_bases(mem: &BotMemory, pt: Point) -> f32 {
+    mem.seen_bases
+        .values()
+        .map(|seen| (pt.x - seen.pos.x).hypot(pt.y - seen.pos.y))
+        .fold(f32::INFINITY, f32::min)
 }
 
 fn issue_move_if_far(base: &PlayerBase, pt: Point) -> Option<GameCommand> {
@@ -429,10 +402,9 @@ fn issue_move_if_far(base: &PlayerBase, pt: Point) -> Option<GameCommand> {
 }
 
 fn hq_hp_ratio(base: &PlayerBase) -> f32 {
-    for b in base.grid.buildings().values() {
-        if b.kind == BuildingKind::Hq && b.max_hp > 0.0 {
-            return b.hp / b.max_hp;
-        }
-    }
-    1.0
+    base.grid
+        .buildings()
+        .get(&SlotId::Full(AxialCoord { q: 0, r: 0 }))
+        .filter(|b| b.max_hp > 0.0)
+        .map_or(1.0, |b| b.hp / b.max_hp)
 }

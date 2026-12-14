@@ -59,6 +59,7 @@ pub struct EnergyBudget {
     pub reserve: f32,
     pub spendable: f32,
     pub turret_eps: f32,
+    pub escape_tp_cost: f32,
 }
 
 /// Вычисляет `EnergyBudget` один раз за тик решения: боевой резерв турелей + резерв на побег ТП (Lv2–3).
@@ -81,6 +82,19 @@ pub fn compute_energy_budget(
         }
     }
 
+    let escape_tp_cost = if base.grid.hq_level() >= 2 {
+        movement::teleport_cost(
+            &base.grid,
+            base.x,
+            base.y,
+            base.x + cfg.escape_tp_estimate_dist_px,
+            base.y,
+            balance,
+        )
+    } else {
+        0.0
+    };
+
     let reserve = if !in_combat && base.grid.buildings().len() < cfg.early_no_reserve_buildings {
         0.0
     } else {
@@ -93,15 +107,7 @@ pub fn compute_energy_budget(
         if base.grid.hq_level() <= 1 {
             turret_reserve.min(cap * cfg.lv1_reserve_cap_ratio)
         } else {
-            let escape_cost = movement::teleport_cost(
-                &base.grid,
-                base.x,
-                base.y,
-                base.x + cfg.escape_tp_estimate_dist_px,
-                base.y,
-                balance,
-            );
-            let tp_reserve = escape_cost * cfg.escape_tp_reserve_ratio;
+            let tp_reserve = escape_tp_cost * cfg.escape_tp_reserve_ratio;
             (turret_reserve + tp_reserve).min(cap * cfg.lv23_reserve_cap_ratio)
         }
     };
@@ -113,6 +119,7 @@ pub fn compute_energy_budget(
         reserve,
         spendable: (energy - reserve).max(0.0),
         turret_eps,
+        escape_tp_cost,
     }
 }
 

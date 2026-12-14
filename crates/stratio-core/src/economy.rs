@@ -96,10 +96,4 @@ impl EconomyState {
     pub fn clamp_energy(&mut self, energy_cap: f32) {
         self.energy = self.energy.min(energy_cap.max(0.0));
     }
-
-    /// Перезаписывает оба ресурса авторитетными значениями из серверного снапшота (`stratio-wasm`).
-    pub fn set_from_snapshot(&mut self, energy: f32, essence: f32) {
-        self.energy = energy.max(0.0);
-        self.essence = essence.max(0.0);
-    }
 }

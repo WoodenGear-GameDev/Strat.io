@@ -28,6 +28,7 @@ pub struct VisibleModule {
 /// Один видимый дрон (свой либо чужой, прошедший фильтр тумана войны).
 #[derive(Clone, Copy)]
 pub struct VisibleDrone {
+    pub owner_id: u32,
     pub kind: DroneKind,
     pub state: DroneState,
     pub pos: Point,
@@ -112,7 +113,7 @@ pub fn build_view<'a>(
     );
     let pad = balance.world.server_fog_pad;
     let (my_drones, enemy_drones) = collect_visible_drones(world, me.id, &vision_areas, pad);
-    let visible_bases = collect_visible_bases(world, me, &vision_areas, pad, balance);
+    let visible_bases = collect_visible_bases(world, me, &enemy_drones, &vision_areas, pad, balance);
     update_seen_bases(world, &visible_bases, &vision_areas, pad, seen_bases, dt_sec, balance);
 
     let attractors = world
@@ -185,6 +186,7 @@ fn collect_visible_drones(
     let mut enemies = Vec::new();
     for d in &world.drones.items {
         let entry = VisibleDrone {
+            owner_id: d.owner_id,
             kind: d.kind,
             state: d.state,
             pos: Point { x: d.x, y: d.y },
@@ -202,6 +204,7 @@ fn collect_visible_drones(
 fn collect_visible_bases(
     world: &WorldState,
     me: &PlayerBase,
+    enemy_drones: &[VisibleDrone],
     vision_areas: &[VisionArea],
     pad: f32,
     balance: &BalanceConfig,
@@ -274,10 +277,9 @@ fn collect_visible_bases(
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
         let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
-        for d in &world.drones.items {
+        for d in enemy_drones {
             if d.owner_id == other_id
-                && (d.x - perceived_pos.x).hypot(d.y - perceived_pos.y) <= def_r
-                && vision::is_point_visible(d.x, d.y, vision_areas, pad)
+                && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
             {
                 defense_power += drone_power(d.kind, balance);
             }

@@ -305,23 +305,14 @@ impl ClientApp {
         };
         let (wx, wy) = self.s.camera.screen_to_world(tap.x, tap.y);
         match self.s.mode {
-            InteractionMode::TeleportAim => {
+            InteractionMode::TeleportAim | InteractionMode::TeleportConfirm { .. } => {
                 if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
-                    if tap.is_touch {
+                    if tap.is_touch || matches!(self.s.mode, InteractionMode::TeleportConfirm { .. }) {
                         self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
                     } else {
                         self.s.net.send_base_teleport(wx, wy);
                         self.s.mode = InteractionMode::neutral();
                     }
-                    true
-                } else {
-                    self.s.mode = InteractionMode::neutral();
-                    false
-                }
-            }
-            InteractionMode::TeleportConfirm { .. } => {
-                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
-                    self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
                     true
                 } else {
                     self.s.mode = InteractionMode::neutral();

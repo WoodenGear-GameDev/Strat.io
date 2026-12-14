@@ -22,3 +22,5 @@ pub use snapshot::{
 pub use token::{
     HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims, sign_join_token, verify_join_token,
 };
+#[cfg(all(not(target_arch = "wasm32"), debug_assertions))]
+pub use token::DEFAULT_DEV_SECRET;

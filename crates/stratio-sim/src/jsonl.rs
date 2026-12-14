@@ -14,7 +14,7 @@ use stratio_core::arena;
 use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
 use stratio_core::types::BuildingKind;
-use stratio_core::world::{CoreEvent, DamageSource, WorldState};
+use stratio_core::world::{CoreEvent, WorldState};
 
 /// Период сброса окон `combat_window` и `snapshot` в тиках (`100` тиков = `5.0` с при `20` Гц).
 const WINDOW_EVERY_TICKS: u32 = 100;
@@ -180,7 +180,7 @@ impl JsonlLogger {
         for ev in events {
             match *ev {
                 CoreEvent::DamageDealt { source, amount, .. } => {
-                    self.win_damage[damage_source_index(source)] += amount;
+                    self.win_damage[crate::metrics::damage_source_index(source)] += amount;
                 }
                 CoreEvent::DroneKilled { .. } => self.win_drone_kills += 1,
                 CoreEvent::ModuleDestroyed { .. } => self.win_module_destroys += 1,
@@ -396,15 +396,4 @@ fn archetype_name<'a>(
     ai.bot_archetype_index(player_id)
         .and_then(|idx| balance.ai.archetypes.get(idx))
         .map_or("unknown", |a| a.id.as_str())
-}
-
-fn damage_source_index(source: DamageSource) -> usize {
-    match source {
-        DamageSource::Raider => 0,
-        DamageSource::Shooter => 1,
-        DamageSource::Titan => 2,
-        DamageSource::TurretAutocannon => 3,
-        DamageSource::TurretPlasma => 4,
-        DamageSource::TurretSiege => 5,
-    }
 }

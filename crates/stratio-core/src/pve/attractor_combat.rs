@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::arena;
-use crate::building::{self, ModuleState};
+use crate::building::ModuleState;
 use crate::combat::{self, HitAttribution};
 use crate::config::BalanceConfig;
 use crate::types::{BuildingKind, DroneKind};
@@ -67,17 +67,7 @@ pub(crate) fn step_attractor_combat(
             let attr = &mut attractors[idx];
             let (ax, ay) = (attr.x, attr.y);
             let dealt = apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
-            if dealt > 0.0
-                && let Some(ev) = core_events.as_deref_mut()
-            {
-                ev.push(CoreEvent::DamageDealt {
-                    attacker_id: owner_id,
-                    victim_id: None,
-                    source,
-                    amount: dealt,
-                    target_is_hq: false,
-                });
-            }
+            combat::emit_damage_dealt(core_events.as_deref_mut(), owner_id, None, source, dealt, false);
             // Общий сплеш Плазменной Турели по вражеским дронам вокруг Аттрактора.
             if stats.splash_radius > 0.0 && stats.splash_dmg_ratio > 0.0 {
                 combat::apply_turret_splash(
@@ -123,17 +113,14 @@ pub(crate) fn step_attractor_combat(
         d.attack_cooldown_sec = shooter_spec.attack_cooldown_sec;
         let attr = &mut attractors[idx];
         let dealt = apply_damage(attr, d.owner_id, shooter_spec.damage);
-        if dealt > 0.0
-            && let Some(ev) = core_events.as_deref_mut()
-        {
-            ev.push(CoreEvent::DamageDealt {
-                attacker_id: d.owner_id,
-                victim_id: None,
-                source: DamageSource::Shooter,
-                amount: dealt,
-                target_is_hq: false,
-            });
-        }
+        combat::emit_damage_dealt(
+            core_events.as_deref_mut(),
+            d.owner_id,
+            None,
+            DamageSource::Shooter,
+            dealt,
+            false,
+        );
         shots.push(HitscanShotEvent {
             from_x: d.x,
             from_y: d.y,
@@ -162,11 +149,7 @@ pub(crate) fn step_attractor_combat(
                 continue;
             }
 
-            let (nx, ny) = if dist > 1e-3 {
-                (dx / dist, dy / dist)
-            } else {
-                (1.0, 0.0)
-            };
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
             if dist < min_dist {
                 d.x = attr.x + nx * min_dist;
                 d.y = attr.y + ny * min_dist;
@@ -179,34 +162,17 @@ pub(crate) fn step_attractor_combat(
                     1.0
                 };
                 let dealt = apply_damage(attr, d.owner_id, spec.damage * dmg_mult);
-                if dealt > 0.0
-                    && let Some(ev) = core_events.as_deref_mut()
-                {
-                    let source = if d.kind == DroneKind::Titan {
-                        DamageSource::Titan
-                    } else {
-                        DamageSource::Raider
-                    };
-                    ev.push(CoreEvent::DamageDealt {
-                        attacker_id: d.owner_id,
-                        victim_id: None,
-                        source,
-                        amount: dealt,
-                        target_is_hq: false,
-                    });
-                }
-                d.attack_cooldown_sec = spec.attack_cooldown_sec;
-                d.recoil_vx = nx * spec.bounce_building;
-                d.recoil_vy = ny * spec.bounce_building;
-                melee_events.push(MeleeHitEvent {
-                    drone_id: d.id,
-                    dir_u8: combat::encode_dir_u8(-nx, -ny),
-                    x: attr.x,
-                    y: attr.y,
-                });
-            } else if spec.coll_bounce_building > 0.0 {
-                d.recoil_vx = nx * spec.coll_bounce_building;
-                d.recoil_vy = ny * spec.coll_bounce_building;
+                combat::emit_damage_dealt(
+                    core_events.as_deref_mut(),
+                    d.owner_id,
+                    None,
+                    combat::melee_damage_source(d.kind),
+                    dealt,
+                    false,
+                );
+                combat::apply_melee_static_recoil(d, spec, nx, ny, attr.x, attr.y, true, melee_events);
+            } else {
+                combat::apply_melee_static_recoil(d, spec, nx, ny, attr.x, attr.y, false, melee_events);
             }
             break;
         }
@@ -219,7 +185,8 @@ pub(crate) fn step_attractor_combat(
             continue;
         }
         let ring_idx = (attr.ring.min(2)) as usize;
-        let payouts = rewards::split_pve_reward(
+        rewards::distribute_pve_reward(
+            bases,
             &attr.damage_by_player,
             attr.last_hitter_id,
             attr.max_hp,
@@ -228,14 +195,6 @@ pub(crate) fn step_attractor_combat(
             cfg.score_by_ring[ring_idx],
             balance,
         );
-        for payout in payouts {
-            if let Some(base) = bases.get_mut(&payout.player_id) {
-                let cap = building::effective_energy_cap(&base.grid, base.is_hive(), balance);
-                base.economy.add_energy(payout.energy, cap);
-                base.economy.add_essence(payout.essence);
-                base.score += payout.score;
-            }
-        }
     }
     attractors.retain(|a| a.hp > 0.0);
 }

@@ -170,12 +170,7 @@ pub(crate) fn step_drones(
     let map_radius = balance.world.map_radius;
     for drone in drones.iter_mut() {
         let max_r = (map_radius - balance.drones.spec(drone.kind).radius).max(1.0);
-        let r = drone.x.hypot(drone.y);
-        if r > max_r {
-            let scale = max_r / r;
-            drone.x *= scale;
-            drone.y *= scale;
-        }
+        (drone.x, drone.y) = arena::clamp_to_radius(drone.x, drone.y, max_r);
     }
 }
 
@@ -344,12 +339,7 @@ fn apply_building_pushout(
                 let dy = d.y - by;
                 let dist_sq = dx * dx + dy * dy;
                 if dist_sq < min_dist * min_dist {
-                    let dist = dist_sq.sqrt();
-                    let (nx, ny) = if dist > 1e-3 {
-                        (dx / dist, dy / dist)
-                    } else {
-                        (1.0, 0.0)
-                    };
+                    let (nx, ny) = arena::safe_unit_dir(dx, dy, dist_sq.sqrt());
                     d.x = bx + nx * min_dist;
                     d.y = by + ny * min_dist;
                 }

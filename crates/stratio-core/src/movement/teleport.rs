@@ -141,11 +141,7 @@ pub fn can_teleport_to(
             if other.owner_id == owner_id {
                 continue;
             }
-            let clearance = if disk.is_node || other.is_node {
-                balance.world.teleport_node_clearance
-            } else {
-                balance.world.teleport_zone_clearance
-            };
+            let clearance = push::disk_clearance(disk.is_node, other.is_node, balance);
             if (disk.x - other.x).hypot(disk.y - other.y) < disk.radius + other.radius + clearance {
                 return false;
             }
