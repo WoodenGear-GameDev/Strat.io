@@ -3,8 +3,8 @@
  * Подключается к `stratio-game`, монтирует PixiJS v8, миникарту и DOM-HUD поверх `HudBridge` (120 мс).
  */
 import { Application } from "pixi.js";
+import { mountHudPanel } from "./hud";
 import { createWasmHudActions } from "./hud/bridge";
-import { mountHudPanel } from "./hud/panel";
 import { mountMinimap } from "./renderer/minimap";
 import { mountStage } from "./renderer/stage";
 import type { ArenaConfig, UiState } from "./renderer/types";
