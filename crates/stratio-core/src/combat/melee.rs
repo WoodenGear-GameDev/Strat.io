@@ -11,6 +11,7 @@ use crate::drone::{Drone, DroneKind};
 use crate::world::PlayerBase;
 
 use super::hitscan::{HitAttribution, HitTarget};
+use super::state::{CoreEvent, DamageSource};
 use super::targeting::{self, TargetSlot};
 
 /// Одноразовое событие контактного удара для резкого клиентского рывка/искр.
@@ -29,6 +30,7 @@ pub fn step_melee(
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> (Vec<MeleeHitEvent>, Vec<HitAttribution>) {
     let mut events = Vec::new();
     let mut hits = Vec::new();
@@ -66,13 +68,33 @@ pub fn step_melee(
             };
 
             if drones[i].kind != DroneKind::Shooter && drones[i].attack_cooldown_sec <= 0.0 {
-                apply_melee_drone_hit(i, j, nx, ny, drones, balance, &mut events, &mut hits);
+                apply_melee_drone_hit(
+                    i,
+                    j,
+                    nx,
+                    ny,
+                    drones,
+                    balance,
+                    &mut events,
+                    &mut hits,
+                    core_events.as_deref_mut(),
+                );
             }
             if drones[j].hp > 0.0
                 && drones[j].kind != DroneKind::Shooter
                 && drones[j].attack_cooldown_sec <= 0.0
             {
-                apply_melee_drone_hit(j, i, -nx, -ny, drones, balance, &mut events, &mut hits);
+                apply_melee_drone_hit(
+                    j,
+                    i,
+                    -nx,
+                    -ny,
+                    drones,
+                    balance,
+                    &mut events,
+                    &mut hits,
+                    core_events.as_deref_mut(),
+                );
             }
         }
     }
@@ -136,6 +158,17 @@ pub fn step_melee(
                 } else {
                     0.0
                 };
+                if dealt > 0.0
+                    && let Some(ev) = core_events.as_deref_mut()
+                {
+                    ev.push(CoreEvent::DamageDealt {
+                        attacker_id: d.owner_id,
+                        victim_id: Some(other_id),
+                        source: melee_damage_source(d.kind),
+                        amount: dealt,
+                        target_is_hq: b_kind == BuildingKind::Hq,
+                    });
+                }
                 other_base.combat.last_attacked_sec = 0.0;
                 d.attack_cooldown_sec = spec.attack_cooldown_sec;
                 d.recoil_vx = nx * spec.bounce_building;
@@ -178,13 +211,26 @@ fn apply_melee_drone_hit(
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
     hits: &mut Vec<HitAttribution>,
+    core_events: Option<&mut Vec<CoreEvent>>,
 ) {
     let attacker_kind = drones[attacker_idx].kind;
     let victim_kind = drones[victim_idx].kind;
     let spec = balance.drones.spec(attacker_kind);
 
     drones[attacker_idx].attack_cooldown_sec = spec.attack_cooldown_sec;
-    drones[victim_idx].hp = (drones[victim_idx].hp - spec.damage).max(0.0);
+    let dealt = spec.damage.min(drones[victim_idx].hp.max(0.0));
+    drones[victim_idx].hp = (drones[victim_idx].hp - dealt).max(0.0);
+    if dealt > 0.0
+        && let Some(ev) = core_events
+    {
+        ev.push(CoreEvent::DamageDealt {
+            attacker_id: drones[attacker_idx].owner_id,
+            victim_id: Some(drones[victim_idx].owner_id),
+            source: melee_damage_source(attacker_kind),
+            amount: dealt,
+            target_is_hq: false,
+        });
+    }
 
     let attacker_mult = titan_recoil_mult(attacker_kind, victim_kind, balance);
     let victim_mult = titan_recoil_mult(victim_kind, attacker_kind, balance);
@@ -237,6 +283,14 @@ fn raider_building_mult(drone_kind: DroneKind, b_kind: BuildingKind, balance: &B
         }
         BuildingKind::Generator => balance.combat.raider_generator_dmg_mult,
         BuildingKind::Barracks | BuildingKind::Engine => 1.0,
+    }
+}
+
+fn melee_damage_source(kind: DroneKind) -> DamageSource {
+    match kind {
+        DroneKind::Titan => DamageSource::Titan,
+        DroneKind::Raider => DamageSource::Raider,
+        DroneKind::Shooter => DamageSource::Shooter,
     }
 }
 

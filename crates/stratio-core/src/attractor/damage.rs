@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, ModuleState};
-use crate::combat::{self, HitscanShotEvent, MeleeHitEvent};
+use crate::building::{BuildingKind, ModuleState, TurretMode};
+use crate::combat::{self, CoreEvent, DamageSource, HitscanShotEvent, MeleeHitEvent};
 use crate::config::BalanceConfig;
 use crate::drone::{Drone, DroneKind, DroneState};
 use crate::pve::{self, PveRewardPayout};
@@ -14,11 +14,11 @@ use crate::world::PlayerBase;
 use super::model::Attractor;
 
 /// Применяет урон `raw_damage` от игрока `attacker_id` к Аттрактору.
-/// Возвращает `true`, если именно этот удар уничтожил Аттрактор (`hp` дошёл до `0.0`).
+/// Возвращает фактически нанесённый урон (ограниченный остатком HP).
 /// Пока идёт 20-секундный телеграф (`!is_active()`), Аттрактор неуязвим и урон игнорируется.
-pub fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32) -> bool {
+pub fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32) -> f32 {
     if !attractor.is_active() || raw_damage <= 0.0 {
-        return false;
+        return 0.0;
     }
 
     // Ограничиваем засчитанный урон оставшимся HP, чтобы оверкилл не завышал долю добившего.
@@ -27,7 +27,7 @@ pub fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32
     *attractor.damage_by_player.entry(attacker_id).or_insert(0.0) += dealt;
     attractor.last_hitter_id = Some(attacker_id);
 
-    attractor.hp <= 0.0
+    dealt
 }
 
 /// Вычисляет прямые награды (Энергия, Эссенция, очки) за уничтожение Аттрактора по кольцу `attractor.ring`.
@@ -57,6 +57,7 @@ pub fn step_attractor_combat(
     shots: &mut Vec<HitscanShotEvent>,
     melee_events: &mut Vec<MeleeHitEvent>,
     balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
 ) {
     if !attractors.iter().any(|a| a.is_active()) {
         return;
@@ -98,7 +99,23 @@ pub fn step_attractor_combat(
                 *cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
             }
             let attr = &mut attractors[idx];
-            apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
+            let dealt = apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
+            if dealt > 0.0
+                && let Some(ev) = core_events.as_deref_mut()
+            {
+                let source = match mode {
+                    TurretMode::Autocannon => DamageSource::TurretAutocannon,
+                    TurretMode::Plasma => DamageSource::TurretPlasma,
+                    TurretMode::Siege => DamageSource::TurretSiege,
+                };
+                ev.push(CoreEvent::DamageDealt {
+                    attacker_id: owner_id,
+                    victim_id: None,
+                    source,
+                    amount: dealt,
+                    target_is_hq: false,
+                });
+            }
             shots.push(HitscanShotEvent {
                 from_x: tx,
                 from_y: ty,
@@ -128,7 +145,18 @@ pub fn step_attractor_combat(
         let owner_color = bases.get(&d.owner_id).map_or(0, |b| b.color_id);
         d.attack_cooldown_sec = shooter_spec.attack_cooldown_sec;
         let attr = &mut attractors[idx];
-        apply_damage(attr, d.owner_id, shooter_spec.damage);
+        let dealt = apply_damage(attr, d.owner_id, shooter_spec.damage);
+        if dealt > 0.0
+            && let Some(ev) = core_events.as_deref_mut()
+        {
+            ev.push(CoreEvent::DamageDealt {
+                attacker_id: d.owner_id,
+                victim_id: None,
+                source: DamageSource::Shooter,
+                amount: dealt,
+                target_is_hq: false,
+            });
+        }
         shots.push(HitscanShotEvent {
             from_x: d.x,
             from_y: d.y,
@@ -174,7 +202,23 @@ pub fn step_attractor_combat(
                 } else {
                     1.0
                 };
-                apply_damage(attr, d.owner_id, spec.damage * dmg_mult);
+                let dealt = apply_damage(attr, d.owner_id, spec.damage * dmg_mult);
+                if dealt > 0.0
+                    && let Some(ev) = core_events.as_deref_mut()
+                {
+                    let source = if d.kind == DroneKind::Titan {
+                        DamageSource::Titan
+                    } else {
+                        DamageSource::Raider
+                    };
+                    ev.push(CoreEvent::DamageDealt {
+                        attacker_id: d.owner_id,
+                        victim_id: None,
+                        source,
+                        amount: dealt,
+                        target_is_hq: false,
+                    });
+                }
                 d.attack_cooldown_sec = spec.attack_cooldown_sec;
                 d.recoil_vx = nx * spec.bounce_building;
                 d.recoil_vy = ny * spec.bounce_building;

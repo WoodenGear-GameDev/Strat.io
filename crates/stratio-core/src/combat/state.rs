@@ -3,13 +3,62 @@
 
 use std::collections::BTreeMap;
 
-use crate::building::SlotId;
+use crate::building::{BuildingKind, SlotId};
 use crate::world::PlayerBase;
 
 use super::destroy::{GameOverEvent, RedFogSpot};
 use super::hitscan::HitscanShotEvent;
 use super::melee::MeleeHitEvent;
 use super::targeting::TargetSlot;
+
+/// Источник нанесённого урона (6 боевых типов: 3 вида дронов и 3 режима Турели).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DamageSource {
+    Raider,
+    Shooter,
+    Titan,
+    TurretAutocannon,
+    TurretPlasma,
+    TurretSiege,
+}
+
+/// Чистый доменный факт тика для внешних сборщиков метрик и логов (вне `stratio-core`).
+#[derive(Clone, Copy)]
+pub enum CoreEvent {
+    /// Фактический нанесённый урон (ограниченный остатком HP цели).
+    DamageDealt {
+        attacker_id: u32,
+        /// Владелец цели (`None` — нейтральный Аттрактор).
+        victim_id: Option<u32>,
+        source: DamageSource,
+        amount: f32,
+        target_is_hq: bool,
+    },
+    /// Турель готова стрелять и видит цель в радиусе, но не хватило Энергии на `shot_cost`.
+    TurretStarved { owner_id: u32 },
+    /// Гибель Ядра участника (для матрицы 7×7, кросс-кольцевых киллов и статистики Улья).
+    HqDestroyed {
+        victim_id: u32,
+        killer_id: Option<u32>,
+        victim_ring: u8,
+        killer_ring: Option<u8>,
+        victim_hq_level: u8,
+        victim_is_hive: bool,
+    },
+    /// Гибель дрона (`killer_id == None` означает смерть от поля давления колец).
+    DroneKilled {
+        victim_owner_id: u32,
+        killer_id: Option<u32>,
+        ring: u8,
+        is_garrison: bool,
+    },
+    /// Разрушение обычного модуля базы (напрямую от урона или через BFS-каскад).
+    ModuleDestroyed {
+        owner_id: u32,
+        kind: BuildingKind,
+        via_cascade: bool,
+    },
+}
 
 /// Конечный автомат щита базы (исключает «вечный» иммунитет к давлению колец после истечения щита).
 #[derive(Clone, Copy, PartialEq)]

@@ -11,6 +11,7 @@ use crate::pve;
 use crate::world::PlayerBase;
 
 use super::hitscan::{HitAttribution, HitTarget};
+use super::state::CoreEvent;
 use super::targeting::{self, TargetSlot};
 
 /// Событие гибели Ядра игрока для немедленной отправки `ServerMsg::GameOver`.
@@ -41,6 +42,7 @@ pub fn resolve_destructions(
     hits: &[HitAttribution],
     dt_sec: f32,
     balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> Vec<GameOverEvent> {
     // 1. Обновляем таймеры пятен красного тумана и добавляем новые очаги боя.
     red_fog.retain_mut(|spot| {
@@ -81,6 +83,18 @@ pub fn resolve_destructions(
         }
     }
 
+    if let Some(ev) = core_events.as_deref_mut() {
+        for (idx, d) in drones.items.iter().enumerate() {
+            if d.hp <= 0.0 {
+                ev.push(CoreEvent::DroneKilled {
+                    victim_owner_id: d.owner_id,
+                    killer_id: drone_killers.get(&idx).copied(),
+                    ring: ring_index_at(d.x, d.y, balance),
+                    is_garrison: !d.state.is_squad(),
+                });
+            }
+        }
+    }
     for (idx, killer_id) in drone_killers {
         if let Some(d) = drones.items.get(idx)
             && let Some(killer) = bases.get_mut(&killer_id)
@@ -128,6 +142,20 @@ pub fn resolve_destructions(
         let victim_is_hive = victim.is_hive();
         let (bx, by) = targeting::building_world_pos(victim, ts.slot, balance.world.hex_size);
         let cascade_lost = building::destroy_building(&mut victim.grid, ts.slot, balance);
+        if let Some(ev) = core_events.as_deref_mut() {
+            ev.push(CoreEvent::ModuleDestroyed {
+                owner_id: ts.owner_id,
+                kind: removed_info.kind,
+                via_cascade: false,
+            });
+            for lost in &cascade_lost {
+                ev.push(CoreEvent::ModuleDestroyed {
+                    owner_id: ts.owner_id,
+                    kind: lost.kind,
+                    via_cascade: true,
+                });
+            }
+        }
         let next_focus =
             targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
         let ring_mult = ring_bonus_mult(bx, by, balance);
@@ -173,6 +201,19 @@ pub fn resolve_destructions(
         let Some(victim) = bases.remove(&victim_id) else {
             continue;
         };
+        if let Some(ev) = core_events.as_deref_mut() {
+            let killer_ring = killer_id
+                .and_then(|kid| bases.get(&kid))
+                .map(|kb| ring_index_at(kb.x, kb.y, balance));
+            ev.push(CoreEvent::HqDestroyed {
+                victim_id,
+                killer_id,
+                victim_ring: ring_index_at(victim.x, victim.y, balance),
+                killer_ring,
+                victim_hq_level: victim.grid.hq_level(),
+                victim_is_hive: victim.is_hive(),
+            });
+        }
         drones.remove_player_drones(victim_id);
 
         let killer_name = if victim.is_hive() {
@@ -332,6 +373,17 @@ fn award_module_kill(
     };
     killer.score += base_score * cascade_mult * ring_mult;
     killer.buildings_destroyed += 1;
+}
+
+fn ring_index_at(x: f32, y: f32, balance: &BalanceConfig) -> u8 {
+    let r = x.hypot(y);
+    if r <= balance.world.ring1_radius {
+        0
+    } else if r <= balance.world.ring2_radius {
+        1
+    } else {
+        2
+    }
 }
 
 fn ring_bonus_mult(x: f32, y: f32, balance: &BalanceConfig) -> f32 {

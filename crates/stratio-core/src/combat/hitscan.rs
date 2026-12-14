@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use crate::building::{ModuleState, SlotId, TurretMode};
+use crate::building::{BuildingKind, ModuleState, SlotId, TurretMode};
 use crate::config::BalanceConfig;
 use crate::drone::{Drone, DroneKind, DroneState, SquadTarget};
 use crate::world::PlayerBase;
 
+use super::state::{CoreEvent, DamageSource};
 use super::targeting::{self, CombatTarget, TargetSlot};
 
 /// Одноразовое событие `hitscan`-выстрела для отрисовки трассера на клиенте.
@@ -58,6 +59,7 @@ pub fn step_hitscan(
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,
+    mut events: Option<&mut Vec<CoreEvent>>,
 ) -> (Vec<HitscanShotEvent>, Vec<HitAttribution>) {
     let mut shots = Vec::new();
     let mut hits = Vec::new();
@@ -98,6 +100,26 @@ pub fn step_hitscan(
             continue;
         };
         if owner_base.economy.energy < stats.shot_cost {
+            // Внешнюю диагностику «голодания турелей» считаем только при включённом буфере `events`.
+            if let Some(ev) = events.as_deref_mut() {
+                let (tx, ty) =
+                    targeting::building_world_pos(owner_base, turret.slot, balance.world.hex_size);
+                if targeting::pick_turret_target(
+                    owner_base,
+                    tx,
+                    ty,
+                    stats.range,
+                    bases,
+                    drones,
+                    balance,
+                )
+                .is_some()
+                {
+                    ev.push(CoreEvent::TurretStarved {
+                        owner_id: turret.owner_id,
+                    });
+                }
+            }
             continue;
         }
         let (tx, ty) = targeting::building_world_pos(owner_base, turret.slot, balance.world.hex_size);
@@ -127,8 +149,10 @@ pub fn step_hitscan(
             }
         }
 
+        let source = turret_damage_source(turret.mode);
         let (to_x, to_y) = apply_hitscan_damage(
             turret.owner_id,
+            source,
             target,
             stats.damage,
             stats.building_dmg_mult,
@@ -138,6 +162,7 @@ pub fn step_hitscan(
             drones,
             balance,
             &mut hits,
+            events.as_deref_mut(),
         );
         shots.push(HitscanShotEvent {
             from_x: tx,
@@ -188,6 +213,7 @@ pub fn step_hitscan(
         drones[idx].attack_cooldown_sec = shooter_spec.attack_cooldown_sec;
         let (to_x, to_y) = apply_hitscan_damage(
             drone.owner_id,
+            DamageSource::Shooter,
             target,
             shooter_spec.damage,
             1.0,
@@ -197,6 +223,7 @@ pub fn step_hitscan(
             drones,
             balance,
             &mut hits,
+            events.as_deref_mut(),
         );
         shots.push(HitscanShotEvent {
             from_x: drone.x,
@@ -214,6 +241,7 @@ pub fn step_hitscan(
 #[allow(clippy::too_many_arguments)]
 fn apply_hitscan_damage(
     attacker_id: u32,
+    source: DamageSource,
     target: CombatTarget,
     base_damage: f32,
     building_dmg_mult: f32,
@@ -223,12 +251,26 @@ fn apply_hitscan_damage(
     drones: &mut [Drone],
     balance: &BalanceConfig,
     hits: &mut Vec<HitAttribution>,
+    mut events: Option<&mut Vec<CoreEvent>>,
 ) -> (f32, f32) {
     let (to_x, to_y) = match target {
         CombatTarget::DroneIndex(idx) => {
             let d = &mut drones[idx];
-            d.hp = (d.hp - base_damage).max(0.0);
+            let dealt = base_damage.min(d.hp.max(0.0));
+            d.hp = (d.hp - dealt).max(0.0);
+            let victim_id = d.owner_id;
             let pos = (d.x, d.y);
+            if dealt > 0.0
+                && let Some(ev) = events.as_deref_mut()
+            {
+                ev.push(CoreEvent::DamageDealt {
+                    attacker_id,
+                    victim_id: Some(victim_id),
+                    source,
+                    amount: dealt,
+                    target_is_hq: false,
+                });
+            }
             hits.push(HitAttribution {
                 attacker_id,
                 x: pos.0,
@@ -245,13 +287,24 @@ fn apply_hitscan_damage(
         CombatTarget::Building(ts) => {
             if let Some(base) = bases.get_mut(&ts.owner_id) {
                 let pos = targeting::building_world_pos(base, ts.slot, balance.world.hex_size);
-                let dealt = if let Some(b) = base.grid.building_mut(ts.slot) {
+                let (dealt, is_hq) = if let Some(b) = base.grid.building_mut(ts.slot) {
                     let applied = (base_damage * building_dmg_mult).min(b.hp.max(0.0));
                     b.hp = (b.hp - applied).max(0.0);
-                    applied
+                    (applied, b.kind == BuildingKind::Hq)
                 } else {
-                    0.0
+                    (0.0, false)
                 };
+                if dealt > 0.0
+                    && let Some(ev) = events.as_deref_mut()
+                {
+                    ev.push(CoreEvent::DamageDealt {
+                        attacker_id,
+                        victim_id: Some(ts.owner_id),
+                        source,
+                        amount: dealt,
+                        target_is_hq: is_hq,
+                    });
+                }
                 base.combat.last_attacked_sec = 0.0;
                 hits.push(HitAttribution {
                     attacker_id,
@@ -278,7 +331,19 @@ fn apply_hitscan_damage(
                 continue;
             }
             if (d.x - to_x).hypot(d.y - to_y) <= splash_radius {
-                d.hp = (d.hp - splash_dmg).max(0.0);
+                let applied = splash_dmg.min(d.hp.max(0.0));
+                d.hp = (d.hp - applied).max(0.0);
+                if applied > 0.0
+                    && let Some(ev) = events.as_deref_mut()
+                {
+                    ev.push(CoreEvent::DamageDealt {
+                        attacker_id,
+                        victim_id: Some(d.owner_id),
+                        source,
+                        amount: applied,
+                        target_is_hq: false,
+                    });
+                }
                 if d.hp <= 0.0 {
                     hits.push(HitAttribution {
                         attacker_id,
@@ -293,4 +358,13 @@ fn apply_hitscan_damage(
     }
 
     (to_x, to_y)
+}
+
+/// Переводит режим Турели в соответствующий источник урона `DamageSource`.
+fn turret_damage_source(mode: TurretMode) -> DamageSource {
+    match mode {
+        TurretMode::Autocannon => DamageSource::TurretAutocannon,
+        TurretMode::Plasma => DamageSource::TurretPlasma,
+        TurretMode::Siege => DamageSource::TurretSiege,
+    }
 }

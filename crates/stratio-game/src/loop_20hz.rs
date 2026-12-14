@@ -23,6 +23,10 @@ const TICK_INTERVAL: Duration = Duration::from_millis(50);
 const ROOM_EVENTS_CAP: usize = 512;
 /// Период рассылки `MatchLeaderboard` в тиках (`20` тиков = `1` Гц).
 const LEADERBOARD_EVERY_TICKS: u32 = 20;
+/// Порог предупреждения о медленном тике (мс) при бюджете `50` мс для `20` Гц.
+const SLOW_TICK_WARN_MS: f32 = 40.0;
+/// Минимальный интервал между предупреждениями `Slow tick`, чтобы не забивать лог при перегрузке.
+const SLOW_TICK_THROTTLE: Duration = Duration::from_secs(2);
 
 /// События, которые WS-сессии отправляют в единый цикл комнаты `20` Гц.
 pub enum RoomEvent {
@@ -50,6 +54,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tps_window: Option<(Instant, u32)> = None;
     let mut server_tps: f32 = 20.0;
+    let mut last_slow_warn: Option<Instant> = None;
 
     loop {
         tokio::select! {
@@ -69,6 +74,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                     }
                 }
                 // Фаза 1: системные действия директора и команды ИИ (Ульи + PvP-боты).
+                let t_ai = Instant::now();
                 let (ai_cmds, room_actions) =
                     ai::collect_ai_commands(&world, &mut ai, TICK_DT_SEC, &balance);
                 for action in room_actions {
@@ -77,12 +83,33 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                 for (participant_id, cmd) in ai_cmds {
                     world.apply_command(participant_id, cmd, &balance);
                 }
+                let ai_ms = t_ai.elapsed().as_secs_f32() * 1000.0;
+
+                let t_step = Instant::now();
                 world.step_tick(TICK_DT_SEC, &balance);
+                let step_ms = t_step.elapsed().as_secs_f32() * 1000.0;
+
+                let t_snap = Instant::now();
                 send_game_overs(&mut world, &mut clients);
                 visibility::degrade_hidden_squad_targets(&mut world, &balance);
                 broadcast_snapshots(&world, &clients, &balance);
                 if world.tick % LEADERBOARD_EVERY_TICKS == 0 {
                     broadcast_leaderboard(&world, &clients);
+                }
+                let snap_ms = t_snap.elapsed().as_secs_f32() * 1000.0;
+
+                let total_ms = ai_ms + step_ms + snap_ms;
+                let can_warn =
+                    last_slow_warn.is_none_or(|prev| prev.elapsed() >= SLOW_TICK_THROTTLE);
+                if total_ms > SLOW_TICK_WARN_MS && can_warn {
+                    eprintln!(
+                        "[WARN] slow tick #{}: total={total_ms:.1}ms (ai={ai_ms:.1}ms step={step_ms:.1}ms snap={snap_ms:.1}ms) bases={} drones={} clients={}",
+                        world.tick,
+                        world.bases.len(),
+                        world.drones.items.len(),
+                        clients.len()
+                    );
+                    last_slow_warn = Some(Instant::now());
                 }
             }
             Some(event) = rx.recv() => {

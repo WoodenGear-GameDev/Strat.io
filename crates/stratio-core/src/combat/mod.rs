@@ -10,7 +10,9 @@ mod state;
 mod targeting;
 
 pub use destroy::{GameOverEvent, RedFogSpot, resolve_destructions, retarget_attackers};
-pub use hitscan::{HitscanShotEvent, step_hitscan};
+pub use hitscan::{HitAttribution, HitscanShotEvent, step_hitscan};
 pub use melee::{MeleeHitEvent, step_melee};
-pub use state::{BaseShield, CombatState, PlayerCombat, set_manual_focus};
+pub use state::{
+    BaseShield, CombatState, CoreEvent, DamageSource, PlayerCombat, set_manual_focus,
+};
 pub use targeting::{TargetSlot, building_world_pos, pick_aggro_target};
