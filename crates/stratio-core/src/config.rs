@@ -520,13 +520,13 @@ impl BalanceSources<'static> {
     /// Возвращает вшитые на этапе компиляции тексты всех 7 файлов `balance/*.toml`.
     pub fn embedded() -> Self {
         Self {
-            world: include_str!("../../../../balance/world.toml"),
-            buildings: include_str!("../../../../balance/buildings.toml"),
-            economy: include_str!("../../../../balance/economy.toml"),
-            drones: include_str!("../../../../balance/drones.toml"),
-            combat: include_str!("../../../../balance/combat.toml"),
-            pve: include_str!("../../../../balance/pve.toml"),
-            ai: include_str!("../../../../balance/ai.toml"),
+            world: include_str!("../../../balance/world.toml"),
+            buildings: include_str!("../../../balance/buildings.toml"),
+            economy: include_str!("../../../balance/economy.toml"),
+            drones: include_str!("../../../balance/drones.toml"),
+            combat: include_str!("../../../balance/combat.toml"),
+            pve: include_str!("../../../balance/pve.toml"),
+            ai: include_str!("../../../balance/ai.toml"),
         }
     }
 }

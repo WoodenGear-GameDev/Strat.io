@@ -23,7 +23,7 @@
 | `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 4`, `ClientMsg`/`ServerMsg`, `WorldSnapshot`, `join_token`/`HeartbeatPayload` (native). |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision}.rs` | Чистое ядро (0-cycle DAG): базовые ID/координаты, 3 кольца/гравитация, `EconomyState`, туман войны. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
-| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
+| `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
 | `crates/stratio-core/src/grid/{mod,axial,rhombus,welzl}.rs` | Аксиальная сетка `(q, r)`, 3 фиксированных ромба и окружность Вельцля по `open_hexes`. |
 | `crates/stratio-core/src/building/{mod,model,costs,placement}.rs` | `BuildingKind`/`SlotId`/`Building`/`BaseGrid`, единые формулы цен `1.45^N`, правило общего ребра. |
 | `crates/stratio-core/src/building/{actions,destruction}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, единый BFS-каскад и руины `3.0` с. |
