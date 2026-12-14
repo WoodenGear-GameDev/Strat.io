@@ -1,76 +1,103 @@
-//! Фиксированный цикл игровой комнаты `20` Гц (`50` мс) поверх `WorldState`.
-//! Опирается на docs/network_and_meta.md §1 и docs/architecture.md §9.
+//! Фиксированный цикл игровой комнаты `20` Гц (`50` мс) поверх `WorldState` и тумана войны.
+//! Опирается на docs/network_and_meta.md §1, §3 и docs/architecture.md §8.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{self, BuildingKind, SlotId};
-use stratio_core::drone::{DroneKind, DroneRole, SquadTarget};
-use stratio_core::grid::{self, AxialCoord, Rhombus};
-use stratio_core::world::{PlayerBase, WorldState};
-use stratio_protocol::{
-    BaseSnapshot, BuildingSnapshot, ClientMsg, DroneSnapshot, ErrorCode, NetBuildingKind,
-    NetDroneKind, NetDroneRole, NetSlot, RepairSnapshot, RuinSnapshot, ServerMsg, WorldSnapshot,
-};
+use stratio_core::ai::{self, AiState};
+use stratio_core::building::{self, ActionError, BuildingKind, TurretMode};
+use stratio_core::combat;
+use stratio_core::drone::DroneKind;
+use stratio_core::movement;
+use stratio_core::world::WorldState;
+use stratio_protocol::{ClientMsg, ErrorCode, ServerMsg};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::outbound::{self, ClientReceiver, ClientSender};
+use crate::visibility;
 
 /// Шаг фиксированного тика сервера: `50` мс (`20` Гц).
 const TICK_DT_SEC: f32 = 0.05;
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
-/// Буфер входящих событий комнаты от всех WS-сессий.
 const ROOM_EVENTS_CAP: usize = 512;
+/// Период рассылки `MatchLeaderboard` в тиках (`20` тиков = `1` Гц).
+const LEADERBOARD_EVERY_TICKS: u32 = 20;
 
 /// События, которые WS-сессии отправляют в единый цикл комнаты `20` Гц.
 pub enum RoomEvent {
-    /// Запрос на вход игрока после проверки `Join`.
     Join {
         nickname: String,
         reply: oneshot::Sender<Result<(u32, ClientReceiver), ErrorCode>>,
     },
-    /// Игровое действие от уже вошедшего игрока (`Build`, `Upgrade`, `Repair`, `Sell`, `Ping`).
     ClientPacket { player_id: u32, msg: ClientMsg },
-    /// Закрытие WebSocket — в MVP база сразу удаляется с арены.
     Disconnect { player_id: u32 },
 }
 
-/// Запускает фоновую задачу цикла `20` Гц для комнаты `room_id = 0`
-/// и возвращает отправитель `mpsc::Sender<RoomEvent>` для WS-хендлеров.
+/// Запускает фоновую задачу цикла `20` Гц для комнаты `room_id = 0`.
 pub fn spawn_room_loop(balance: BalanceConfig) -> mpsc::Sender<RoomEvent> {
     let (tx, rx) = mpsc::channel(ROOM_EVENTS_CAP);
     tokio::spawn(run_room_loop(balance, rx));
     tx
 }
 
-/// Основной цикл комнаты: принимает события от игроков и каждые `50` мс рассылает `Snapshot`.
 async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>) {
     let mut world = WorldState::new(&balance);
+    let mut ai = AiState::new(&balance);
     let mut clients: HashMap<u32, ClientSender> = HashMap::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut tps_window: Option<(Instant, u32)> = None;
+    let mut server_tps: f32 = 20.0;
 
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                let now = Instant::now();
+                match &mut tps_window {
+                    // Первый мгновенный тик `interval` лишь фиксирует старт окна, чтобы не завышать TPS до 21.
+                    None => tps_window = Some((now, 0)),
+                    Some((start, ticks)) => {
+                        *ticks += 1;
+                        let elapsed = now.duration_since(*start).as_secs_f32();
+                        if elapsed >= 1.0 {
+                            server_tps = *ticks as f32 / elapsed;
+                            *start = now;
+                            *ticks = 0;
+                        }
+                    }
+                }
+                // Фаза 1: системные действия директора и команды ИИ (Ульи + PvP-боты).
+                let (ai_cmds, room_actions) =
+                    ai::collect_ai_commands(&world, &mut ai, TICK_DT_SEC, &balance);
+                for action in room_actions {
+                    world.apply_room_action(action, &balance);
+                }
+                for (participant_id, cmd) in ai_cmds {
+                    world.apply_command(participant_id, cmd, &balance);
+                }
                 world.step_tick(TICK_DT_SEC, &balance);
+                send_game_overs(&mut world, &mut clients);
+                visibility::degrade_hidden_squad_targets(&mut world, &balance);
                 broadcast_snapshots(&world, &clients, &balance);
+                if world.tick % LEADERBOARD_EVERY_TICKS == 0 {
+                    broadcast_leaderboard(&world, &clients);
+                }
             }
             Some(event) = rx.recv() => {
-                handle_event(event, &mut world, &mut clients, &balance);
+                handle_event(event, &mut world, &mut clients, &balance, server_tps);
             }
             else => break,
         }
     }
 }
 
-/// Обрабатывает одно событие от WS-сессии (вход, игровая команда, пинг, выход).
 fn handle_event(
     event: RoomEvent,
     world: &mut WorldState,
     clients: &mut HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     match event {
         RoomEvent::Join { nickname, reply } => {
@@ -83,7 +110,7 @@ fn handle_event(
             let _ = reply.send(Ok((player_id, receiver)));
         }
         RoomEvent::ClientPacket { player_id, msg } => {
-            handle_client_msg(player_id, msg, world, clients, balance);
+            handle_client_msg(player_id, msg, world, clients, balance, server_tps);
         }
         RoomEvent::Disconnect { player_id } => {
             world.remove_player(player_id);
@@ -92,68 +119,135 @@ fn handle_event(
     }
 }
 
-/// Применяет пакет клиента к базе игрока и при ошибке отправляет `ActionError`.
 fn handle_client_msg(
     player_id: u32,
     msg: ClientMsg,
     world: &mut WorldState,
     clients: &HashMap<u32, ClientSender>,
     balance: &BalanceConfig,
+    server_tps: f32,
 ) {
     let Some(sender) = clients.get(&player_id) else {
         return;
     };
 
-    if let ClientMsg::Ping { client_ts_ms } = msg {
-        let pong = ServerMsg::Pong {
-            client_ts_ms,
-            server_tick: world.tick(),
-        };
-        if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
-            sender.send_control(bytes);
+    let sequenced: Option<(u32, Result<(), ActionError>)> = match msg {
+        ClientMsg::Join { .. } => None,
+        ClientMsg::Ping { client_ts_ms } => {
+            let pong = ServerMsg::Pong {
+                client_ts_ms,
+                server_tick: world.tick,
+                server_tps,
+            };
+            if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
+                sender.send_control(bytes);
+            }
+            None
         }
-        return;
-    }
-
-    // Приказы отряду дронов не используют `seq` предикта стройки и выполняются сразу.
-    match msg {
         ClientMsg::SquadOrderPoint { x, y } => {
             if x.is_finite() && y.is_finite() {
-                world.order_squad_point(player_id, x, y, balance);
+                world
+                    .drones
+                    .order_squad_point(&mut world.bases, player_id, x, y, balance);
             }
-            return;
+            None
+        }
+        ClientMsg::SquadOrderEntity {
+            target_player_id,
+            slot,
+        } => {
+            if let Some(decoded) = visibility::decode_slot(slot) {
+                world.drones.order_squad_entity(
+                    &mut world.bases,
+                    player_id,
+                    target_player_id,
+                    decoded,
+                    balance,
+                );
+            }
+            None
         }
         ClientMsg::SquadSetAutoReinforce { enabled } => {
-            world.set_auto_reinforce(player_id, enabled);
-            return;
+            if let Some(base) = world.bases.get_mut(&player_id) {
+                base.squad.auto_reinforce = enabled;
+            }
+            None
         }
         ClientMsg::SquadRecallHome => {
-            world.recall_squad_home(player_id);
-            return;
+            world.drones.recall_squad_home(&mut world.bases, player_id);
+            None
         }
-        _ => {}
-    }
-
-    let Some(base) = world.base_mut(player_id) else {
-        return;
-    };
-
-    let (seq, result) = match msg {
+        ClientMsg::BaseMove { x, y } => {
+            if x.is_finite() && y.is_finite()
+                && let Some(base) = world.bases.get_mut(&player_id)
+            {
+                movement::set_base_move(base, x, y, balance);
+            }
+            None
+        }
+        ClientMsg::SetFocus {
+            target_player_id,
+            slot,
+        } => {
+            if let Some(decoded) = visibility::decode_slot(slot) {
+                combat::set_manual_focus(&mut world.bases, player_id, target_player_id, decoded);
+            }
+            None
+        }
+        ClientMsg::BaseTeleport { seq, x, y } => {
+            let res = if x.is_finite() && y.is_finite() {
+                movement::start_teleport(
+                    &mut world.bases,
+                    &world.drones.items,
+                    player_id,
+                    x,
+                    y,
+                    balance,
+                )
+            } else {
+                Err(ActionError::InvalidSlot)
+            };
+            Some((seq, res))
+        }
         ClientMsg::Build { seq, slot, kind } => {
-            let res = apply_build(base, slot, kind, balance);
-            (seq, res)
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_kind =
+                    BuildingKind::from_u8(kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
+                building::build(
+                    &mut base.grid,
+                    &mut base.economy,
+                    decoded_slot,
+                    decoded_kind,
+                    balance,
+                )
+            })();
+            Some((seq, res))
         }
         ClientMsg::Upgrade { seq, slot } => {
-            let res = apply_upgrade(base, slot, balance);
-            (seq, res)
+            let res = visibility::decode_slot(slot)
+                .ok_or(ActionError::InvalidSlot)
+                .and_then(|decoded_slot| {
+                    world
+                        .upgrade_module(player_id, decoded_slot, balance)
+                        .map(|_| ())
+                });
+            Some((seq, res))
         }
         ClientMsg::Repair { seq, slot } => {
-            let res = apply_repair(base, slot, balance);
-            (seq, res)
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
+                building::start_repair(&mut base.grid, &mut base.economy, decoded_slot, balance)
+            })();
+            Some((seq, res))
         }
         ClientMsg::Sell { seq, slot } => {
-            let res = apply_sell(base, slot, balance);
-            (seq, res)
+            let res = visibility::decode_slot(slot)
+                .ok_or(ActionError::InvalidSlot)
+                .and_then(|decoded| world.sell_building(player_id, decoded, balance));
+            Some((seq, res))
         }
         ClientMsg::SetBarracksMode {
             seq,
@@ -161,115 +255,67 @@ fn handle_client_msg(
             paused,
             drone_kind,
         } => {
-            let res = apply_barracks_mode(base, slot, paused, drone_kind, balance);
-            (seq, res)
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_drone =
+                    DroneKind::from_u8(drone_kind.to_u8()).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
+                building::set_barracks_mode(
+                    &mut base.grid,
+                    decoded_slot,
+                    paused,
+                    decoded_drone,
+                    balance,
+                )
+            })();
+            Some((seq, res))
         }
-        ClientMsg::Join { .. }
-        | ClientMsg::Ping { .. }
-        | ClientMsg::SquadOrderPoint { .. }
-        | ClientMsg::SquadSetAutoReinforce { .. }
-        | ClientMsg::SquadRecallHome => return,
+        ClientMsg::SetTurretMode { seq, slot, mode } => {
+            let res = (|| {
+                let decoded_slot = visibility::decode_slot(slot).ok_or(ActionError::InvalidSlot)?;
+                let decoded_mode = TurretMode::from_u8(mode).ok_or(ActionError::InvalidSlot)?;
+                let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
+                building::set_turret_mode(&mut base.grid, decoded_slot, decoded_mode, balance)
+            })();
+            Some((seq, res))
+        }
     };
 
-    base.last_ack_seq = base.last_ack_seq.max(seq);
-    if let Err(code) = result {
-        let err = ServerMsg::ActionError { seq, code };
-        if let Ok(bytes) = stratio_protocol::encode_server(&err) {
-            sender.send_control(bytes);
+    if let Some((seq, result)) = sequenced {
+        if let Some(base) = world.bases.get_mut(&player_id) {
+            base.last_ack_seq = base.last_ack_seq.max(seq);
+        }
+        if let Err(err) = result {
+            let code = match err {
+                ActionError::InvalidSlot => ErrorCode::InvalidSlot,
+                ActionError::NotEnoughResources => ErrorCode::NotEnoughResources,
+            };
+            let msg = ServerMsg::ActionError { seq, code };
+            if let Ok(bytes) = stratio_protocol::encode_server(&msg) {
+                sender.send_control(bytes);
+            }
         }
     }
 }
 
-/// Применяет постройку с разделением причины отказа (`InvalidSlot` vs `NotEnoughResources`).
-fn apply_build(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    kind: NetBuildingKind,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let kind = decode_kind(kind);
-    if !building::can_place(&base.grid, slot, kind) {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    if building::build(&mut base.grid, &mut base.economy, slot, kind, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
-    }
-}
-
-/// Применяет апгрейд с разделением причины отказа (`InvalidSlot` vs `NotEnoughResources`).
-fn apply_upgrade(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    if !building::can_upgrade(&base.grid, slot) {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    if building::upgrade(&mut base.grid, &mut base.economy, slot, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
+fn send_game_overs(world: &mut WorldState, clients: &mut HashMap<u32, ClientSender>) {
+    for ev in world.combat.take_game_overs() {
+        // Удаляем погибшего игрока из `clients`, чтобы не слать ему пустые снапшоты 20 раз/с.
+        if let Some(sender) = clients.remove(&ev.player_id) {
+            let msg = ServerMsg::GameOver {
+                score: ev.score,
+                survival_sec: ev.survival_sec,
+                kills: ev.kills,
+                buildings_destroyed: ev.buildings_destroyed,
+                reason: ev.reason,
+            };
+            if let Ok(bytes) = stratio_protocol::encode_server(&msg) {
+                sender.send_control(bytes);
+            }
+        }
     }
 }
 
-/// Применяет запуск ремонта с разделением причины отказа (`InvalidSlot` vs `NotEnoughResources`).
-fn apply_repair(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let needs_repair = base
-        .grid
-        .buildings()
-        .get(&slot)
-        .is_some_and(|b| b.repair.is_none() && b.hp < b.max_hp);
-    if !needs_repair {
-        return Err(ErrorCode::InvalidSlot);
-    }
-    if building::start_repair(&mut base.grid, &mut base.economy, slot, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::NotEnoughResources)
-    }
-}
-
-/// Применяет добровольную продажу модуля.
-fn apply_sell(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    if building::sell(&mut base.grid, &mut base.economy, slot, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::InvalidSlot)
-    }
-}
-
-/// Применяет смену режима Казармы (пауза + тип дрона с проверкой уровня Казармы).
-fn apply_barracks_mode(
-    base: &mut PlayerBase,
-    slot: NetSlot,
-    paused: bool,
-    drone_kind: NetDroneKind,
-    balance: &BalanceConfig,
-) -> Result<(), ErrorCode> {
-    let slot = decode_slot(slot).ok_or(ErrorCode::InvalidSlot)?;
-    let kind = decode_drone_kind(drone_kind);
-    if building::set_barracks_mode(&mut base.grid, slot, paused, kind, balance) {
-        Ok(())
-    } else {
-        Err(ErrorCode::InvalidSlot)
-    }
-}
-
-/// Собирает снимки всех баз и рассылает каждому игроку персональный `WorldSnapshot`.
 fn broadcast_snapshots(
     world: &WorldState,
     clients: &HashMap<u32, ClientSender>,
@@ -278,164 +324,29 @@ fn broadcast_snapshots(
     if clients.is_empty() {
         return;
     }
-
-    let hex_size = balance.world.hex_size;
-    let base_snapshots: Vec<BaseSnapshot> = world
-        .bases()
-        .values()
-        .map(|base| build_base_snapshot(base, hex_size))
-        .collect();
-    let drone_snapshots: Vec<DroneSnapshot> = world
-        .drones()
-        .iter()
-        .map(|d| {
-            let color_id = world.bases().get(&d.owner_id).map_or(0, |b| b.color_id);
-            DroneSnapshot {
-                id: d.id,
-                owner_id: d.owner_id,
-                color_id,
-                kind: encode_drone_kind(d.kind),
-                role: encode_drone_role(d.role),
-                x: d.x,
-                y: d.y,
-                hp: d.hp,
-                max_hp: d.max_hp,
-            }
-        })
-        .collect();
-
+    let global = visibility::collect_global_markers(world, balance);
     for (&player_id, sender) in clients {
-        let Some(my_base) = world.bases().get(&player_id) else {
+        let Some(snap) = visibility::build_player_snapshot(player_id, world, &global, balance)
+        else {
             continue;
         };
-        let squad_target = match my_base.squad_target {
-            SquadTarget::None => None,
-            SquadTarget::Point { x, y } => Some((x, y)),
-        };
-        let snap = ServerMsg::Snapshot(WorldSnapshot {
-            tick: world.tick(),
-            last_ack_seq: my_base.last_ack_seq,
-            energy: my_base.economy.energy,
-            essence: my_base.economy.essence,
-            auto_reinforce: my_base.auto_reinforce,
-            squad_target,
-            bases: base_snapshots.clone(),
-            drones: drone_snapshots.clone(),
-        });
-        if let Ok(bytes) = stratio_protocol::encode_server(&snap) {
+        if let Ok(bytes) = stratio_protocol::encode_server(&ServerMsg::Snapshot(snap)) {
             sender.send_snapshot(bytes);
         }
     }
 }
 
-/// Переводит одну живую базу `PlayerBase` в сетевой `BaseSnapshot`.
-fn build_base_snapshot(base: &PlayerBase, hex_size: f32) -> BaseSnapshot {
-    let welzl = grid::open_hexes_enclosing_circle(base.grid.open_hexes(), hex_size);
-    let buildings = base
-        .grid
-        .buildings()
-        .iter()
-        .map(|(&slot, b)| BuildingSnapshot {
-            slot: encode_slot(slot),
-            kind: encode_kind(b.kind),
-            level: b.level,
-            hp: b.hp,
-            max_hp: b.max_hp,
-            energy_invested: b.energy_invested,
-            essence_invested: b.essence_invested,
-            repair: b.repair.map(|r| RepairSnapshot {
-                remaining_hp: r.remaining_hp,
-                hp_per_sec: r.hp_per_sec,
-            }),
-            barracks_paused: b.barracks_paused,
-            barracks_drone: encode_drone_kind(b.barracks_drone),
-        })
-        .collect();
-    let ruins = base
-        .grid
-        .ruins()
-        .iter()
-        .map(|(&slot, &remaining_sec)| RuinSnapshot {
-            slot: encode_slot(slot),
-            remaining_sec,
-        })
-        .collect();
-
-    BaseSnapshot {
-        player_id: base.id,
-        nickname: base.nickname.clone(),
-        color_id: base.color_id,
-        x: base.x,
-        y: base.y,
-        welzl_x: welzl.x,
-        welzl_y: welzl.y,
-        welzl_radius: welzl.radius,
-        buildings,
-        ruins,
+fn broadcast_leaderboard(world: &WorldState, clients: &HashMap<u32, ClientSender>) {
+    if clients.is_empty() {
+        return;
     }
-}
-
-fn encode_slot(slot: SlotId) -> NetSlot {
-    match slot {
-        SlotId::Full(c) => NetSlot::Full { q: c.q, r: c.r },
-        SlotId::Rhombus(c, r) => NetSlot::Rhombus {
-            q: c.q,
-            r: c.r,
-            sector: r as u8,
-        },
-    }
-}
-
-fn decode_slot(slot: NetSlot) -> Option<SlotId> {
-    match slot {
-        NetSlot::Full { q, r } => Some(SlotId::Full(AxialCoord { q, r })),
-        NetSlot::Rhombus { q, r, sector } => {
-            Rhombus::from_index(sector).map(|rh| SlotId::Rhombus(AxialCoord { q, r }, rh))
-        }
-    }
-}
-
-fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
-    match kind {
-        BuildingKind::Hq => NetBuildingKind::Hq,
-        BuildingKind::Generator => NetBuildingKind::Generator,
-        BuildingKind::Turret => NetBuildingKind::Turret,
-        BuildingKind::Barracks => NetBuildingKind::Barracks,
-        BuildingKind::Node => NetBuildingKind::Node,
-        BuildingKind::Engine => NetBuildingKind::Engine,
-    }
-}
-
-fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
-    match kind {
-        NetBuildingKind::Hq => BuildingKind::Hq,
-        NetBuildingKind::Generator => BuildingKind::Generator,
-        NetBuildingKind::Turret => BuildingKind::Turret,
-        NetBuildingKind::Barracks => BuildingKind::Barracks,
-        NetBuildingKind::Node => BuildingKind::Node,
-        NetBuildingKind::Engine => BuildingKind::Engine,
-    }
-}
-
-fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    match kind {
-        DroneKind::Raider => NetDroneKind::Raider,
-        DroneKind::Shooter => NetDroneKind::Shooter,
-        DroneKind::Titan => NetDroneKind::Titan,
-    }
-}
-
-fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    match kind {
-        NetDroneKind::Raider => DroneKind::Raider,
-        NetDroneKind::Shooter => DroneKind::Shooter,
-        NetDroneKind::Titan => DroneKind::Titan,
-    }
-}
-
-fn encode_drone_role(role: DroneRole) -> NetDroneRole {
-    match role {
-        DroneRole::Garrison => NetDroneRole::Garrison,
-        DroneRole::Squad => NetDroneRole::Squad,
+    let msg = ServerMsg::MatchLeaderboard {
+        entries: visibility::build_match_leaderboard(world),
+    };
+    let Ok(bytes) = stratio_protocol::encode_server(&msg) else {
+        return;
+    };
+    for sender in clients.values() {
+        sender.send_control(bytes.clone());
     }
 }

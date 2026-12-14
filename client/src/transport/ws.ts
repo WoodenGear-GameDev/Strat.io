@@ -1,29 +1,21 @@
 /**
- * Бинарный WebSocket-транспорт клиента для подключения к `stratio-game` (`?dev=1`).
- * Опирается на docs/network_and_meta.md §1 и docs/roadmap.md (Этап A.4):
- * - без `?dev=1` клиент работает в локальной оффлайн-песочнице;
- * - с `?dev=1` (опционально `&name=Player1&ws=ws://127.0.0.1:8081/ws`) открывает бинарный WS,
- *   шлёт `Join`, выгружает исходящие пакеты из WASM и каждые 2 с меряет RTT.
+ * Бинарный WebSocket-транспорт клиента: всегда подключается к игровой ноде `stratio-game`.
+ * Опциональные URL-параметры для локального теста: `?name=Player1&ws=ws://127.0.0.1:8081/ws`.
  */
-import type { StageHandle } from "../renderer/stage";
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
-const DEFAULT_DEV_WS_URL = "ws://127.0.0.1:8081/ws";
+const DEV_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
-/**
- * Если в URL задан `?dev=1`, подключает клиента к локальной игровой ноде `stratio-game`.
- * Возвращает колбэк `flushOutgoing()`, который сцена вызывает после действий игрока.
- */
-export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => void {
+export function connectGameSocket(
+  engine: ClientApp,
+  onStatus: (text: string | null) => void,
+): () => void {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("dev") !== "1") {
-    return () => {};
-  }
+  const wsUrl = params.get("ws") || defaultWsUrl();
+  const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
 
-  const wsUrl = params.get("ws") || DEFAULT_DEV_WS_URL;
-  const nickname = params.get("name") || `Dev_${Math.floor(Math.random() * 900 + 100)}`;
-
+  onStatus(`Подключение к ${wsUrl}...`);
   const ws = new WebSocket(wsUrl);
   ws.binaryType = "arraybuffer";
 
@@ -31,11 +23,7 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
     if (ws.readyState !== WebSocket.OPEN) {
       return;
     }
-    while (true) {
-      const packet = engine.take_outgoing();
-      if (packet === undefined) {
-        break;
-      }
+    for (let packet = engine.take_outgoing(); packet !== undefined; packet = engine.take_outgoing()) {
       ws.send(packet);
     }
   };
@@ -45,6 +33,7 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
   ws.addEventListener("open", () => {
     engine.enable_online(nickname);
     flushOutgoing();
+    onStatus(null);
     document.title = `Stratio | ${nickname}`;
 
     pingTimer = window.setInterval(() => {
@@ -58,12 +47,7 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
     if (!(event.data instanceof ArrayBuffer)) {
       return;
     }
-    const bytes = new Uint8Array(event.data);
-    const changed = engine.on_server_packet(bytes, performance.now() >>> 0);
-    if (changed) {
-      stage.applyCamera();
-      stage.redrawBase();
-    }
+    engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
     const err = engine.take_last_error();
     if (err !== undefined) {
       console.warn("[stratio-ws]", err);
@@ -81,9 +65,23 @@ export function connectDevSocket(engine: ClientApp, stage: StageHandle): () => v
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    stage.redrawBase();
-    document.title = "Stratio (disconnected)";
+    onStatus(`Нет связи с сервером (${wsUrl})`);
+    document.title = "Stratio (нет связи с stratio-game)";
   });
 
   return flushOutgoing;
+}
+
+/**
+ * Выбирает дефолтный адрес WebSocket:
+ * - в локальном `vite dev`/`preview` (`localhost:5173` или `127.0.0.1:5173`) — прямо на `stratio-game` (`:8081`);
+ * - на VPS за обратным прокси (Nginx/Caddy) — на тот же хост по `/ws` с `wss:` на HTTPS или `ws:` на HTTP.
+ */
+function defaultWsUrl(): string {
+  const { protocol, hostname, host, port } = window.location;
+  if ((hostname === "127.0.0.1" || hostname === "localhost") && port === "5173") {
+    return DEV_WS_URL;
+  }
+  const wsProto = protocol === "https:" ? "wss:" : "ws:";
+  return `${wsProto}//${host}/ws`;
 }

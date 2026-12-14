@@ -639,6 +639,7 @@ impl World {
                 if u.owner_id == pid && u.hp > 0 && u.squad == 0 {
                     u.x += dx;
                     u.y += dy;
+                    u.target_id = 0;
                     let d2 = u.x * u.x + u.y * u.y;
                     if d2 > clamp_r2 {
                         let d = d2.sqrt();
@@ -646,6 +647,37 @@ impl World {
                             u.x = u.x / d * clamp_r;
                             u.y = u.y / d * clamp_r;
                         }
+                    }
+                }
+            }
+
+            // Clear enemy squads' focus_building_id targeting this teleported base if the new position is out of vision.
+            let mut clear_focus: Vec<(PlayerId, u8)> = Vec::new();
+            for (&other_pid, other_p) in &self.players {
+                if other_pid == pid || other_p.is_hive {
+                    continue;
+                }
+                for (&sid, ord) in &other_p.squads {
+                    if ord.focus_building_id == 0 {
+                        continue;
+                    }
+                    if let Some(b) = self
+                        .buildings
+                        .iter()
+                        .find(|b| b.id == ord.focus_building_id && b.owner_id == pid && b.hp > 0)
+                    {
+                        let new_bx = tx + b.rel_x;
+                        let new_by = ty + b.rel_y;
+                        if !self.has_vision_at(other_pid, new_bx, new_by) {
+                            clear_focus.push((other_pid, sid));
+                        }
+                    }
+                }
+            }
+            for (other_pid, sid) in clear_focus {
+                if let Some(other_p) = self.players.get_mut(&other_pid) {
+                    if let Some(ord) = other_p.squads.get_mut(&sid) {
+                        ord.focus_building_id = 0;
                     }
                 }
             }

@@ -57,28 +57,44 @@ impl World {
 
         for pid in ready_hives {
             self.hive_regrow_step(pid);
-            self.hive_aggro_step(pid);
         }
 
-        // Validate active Hive punitive squads: once dispatched, a punitive squad keeps destroying
-        // ALL of the violator's generators until every generator is gone or the squad dies
-        // (or the victim upgraded to Lv2+ and left Ring 1). New squads are still only dispatched
-        // when a Lv1 player has > gen_limit generators.
+        // W1: Validate active Hive punitive squads: cancel immediately once the violator drops back
+        // to <= gen_limit generators (or left Ring 1).
         let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
         for &pid in &live_hives {
-            self.hive_validate_active_squads(pid);
+            self.hive_validate_active_squads(pid, gen_limit);
         }
 
-        // Balance Guardian immediate check: if any Lv1 player has > limit generators,
-        // dispatch punitive squads immediately without waiting for the regrow cooldown.
+        // W1 + W2 + W3: Balance Guardian check: if any Lv1 player in R1 has > gen_limit generators,
+        // dispatch a single wave from ONLY the closest available (non-attacked) Hive.
         if gen_limit > 0 && self.has_greedy_lv1_player(gen_limit) {
-            for pid in live_hives {
-                self.hive_punish_greedy_lv1(pid, gen_limit);
-            }
+            self.hive_punish_greedy_lv1_closest(&live_hives, gen_limit);
         }
     }
 
-    fn hive_validate_active_squads(&mut self, pid: PlayerId) {
+    fn hive_is_under_attack(&self, pid: PlayerId) -> bool {
+        let recently_hit = self
+            .players
+            .get(&pid)
+            .is_some_and(|p| (p.survival_sec - p.last_damaged_sec) < 8.0);
+        if recently_hit {
+            return true;
+        }
+        let Some(hz) = self.zones.get(&pid) else {
+            return false;
+        };
+        let aggro_r = self.config.pve.hive_aggro_range.max(350.0);
+        let aggro_r2 = aggro_r * aggro_r;
+        self.units.iter().any(|u| {
+            u.owner_id != pid
+                && u.owner_id != 0
+                && u.hp > 0
+                && (u.x - hz.x).powi(2) + (u.y - hz.y).powi(2) <= aggro_r2
+        })
+    }
+
+    fn hive_validate_active_squads(&mut self, pid: PlayerId, gen_limit: usize) {
         let Some(squads_snapshot) = self.players.get(&pid).map(|p| {
             let mut v: Vec<(u8, u32, PlayerId)> = p
                 .squads
@@ -120,8 +136,9 @@ impl World {
                 })
                 .collect();
 
-            // Never let Hive squads cross Ring 1 into Ring 2+: cancel immediately if victim's base left Ring 1.
-            let still_valid = (vz.x * vz.x + vz.y * vz.y) < ring1_r2 && !live_gens.is_empty();
+            // W1: Cancel immediately if victim's base left Ring 1 OR victim is back to <= gen_limit generators.
+            let still_valid = (vz.x * vz.x + vz.y * vz.y) < ring1_r2
+                && (gen_limit == 0 || live_gens.len() > gen_limit);
             if !still_valid {
                 to_cancel.push(sq);
                 continue;
@@ -510,6 +527,10 @@ impl World {
     }
 
     fn hive_regrow_step(&mut self, pid: PlayerId) {
+        // W5: Do not regrow modules or start repairs while under fire so the Hive is killable in combat
+        if self.hive_is_under_attack(pid) {
+            return;
+        }
         let hq_lvl = self.hq_level_of(pid).clamp(1, 3);
         let mut nodes = 0_usize;
         let mut turrets = 0_usize;
@@ -579,18 +600,13 @@ impl World {
         (garrison, active_squads)
     }
 
-    /// Omniscient balance-guardian check: if any Lv1 player has more than `gen_limit` live generators,
-    /// immediately dispatch a punitive squad toward their excess generators.
-    fn hive_punish_greedy_lv1(&mut self, pid: PlayerId, gen_limit: usize) -> bool {
-        let Some(hz) = self.zones.get(&pid).cloned() else {
-            return false;
-        };
-        let (garrison, active_squads) = self.hive_squad_counts(pid);
-        if garrison < 2 || active_squads >= 4 {
-            return false;
-        }
-
+    /// W1 + W2 + W3: Balance Guardian check — for each Lv1 player in Ring 1 with > `gen_limit` generators
+    /// who is NOT already being punished by any Hive, dispatch ONE wave (>= hive_wave_size) from the
+    /// closest Hive that is not itself under attack.
+    fn hive_punish_greedy_lv1_closest(&mut self, live_hives: &[PlayerId], gen_limit: usize) {
         let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
+        let min_wave = self.config.pve.hive_wave_size.max(2);
+
         let mut gen_counts: HashMap<PlayerId, (usize, Option<(u32, f32, f32)>)> = HashMap::new();
         for b in &self.buildings {
             if b.kind != 1 || b.hp == 0 || b.owner_id == 0 {
@@ -618,138 +634,65 @@ impl World {
             }
         }
 
-        // Pick closest greedy Lv1 player anywhere on the map that this Hive isn't already punishing
-        let existing_orders: Vec<(f32, f32)> = self
-            .players
-            .get(&pid)
-            .map(|p| p.squads.values().map(|o| (o.target_x, o.target_y)).collect())
-            .unwrap_or_default();
+        let mut violators: Vec<(PlayerId, u32, f32, f32)> = gen_counts
+            .into_iter()
+            .filter_map(|(vid, (cnt, gp))| (cnt > gen_limit).then(|| gp.map(|(gid, gx, gy)| (vid, gid, gx, gy))).flatten())
+            .collect();
+        violators.sort_unstable_by_key(|&(vid, _, _, _)| vid);
 
-        let mut best: Option<(PlayerId, u32, f32, f32, f32)> = None;
-        for (victim_id, (cnt, gen_pos)) in gen_counts {
-            if cnt <= gen_limit {
+        for (victim_id, gen_id, tx, ty) in violators {
+            // Skip if ANY Hive already has an active punitive squad targeting this violator
+            let already_punished = live_hives.iter().any(|&hpid| {
+                self.players.get(&hpid).is_some_and(|hp| {
+                    hp.squads.values().any(|o| o.target_owner_id == victim_id)
+                })
+            });
+            if already_punished {
                 continue;
             }
-            let Some((gen_id, tx, ty)) = gen_pos else {
-                continue;
-            };
-            // Avoid spamming multiple squads from the same Hive onto the same base in the same instant
-            let already_targeted = existing_orders
-                .iter()
-                .any(|&(ox, oy)| (ox - tx).hypot(oy - ty) < 220.0);
-            if already_targeted {
-                continue;
-            }
-            let d2 = (tx - hz.x) * (tx - hz.x) + (ty - hz.y) * (ty - hz.y);
-            if best.is_none_or(|(_, _, _, _, bd2)| d2 < bd2) {
-                best = Some((victim_id, gen_id, tx, ty, d2));
-            }
-        }
 
-        if let Some((victim_id, gen_id, tx, ty, _)) = best {
-            if self.metrics_enabled {
-                let victim_turrets = self
-                    .buildings
-                    .iter()
-                    .filter(|b| b.owner_id == victim_id && b.kind == 2 && b.hp > 0)
-                    .count();
-                if victim_turrets >= 2 {
-                    self.metrics.hive_punitive_triggers_defended += 1;
-                } else {
-                    self.metrics.hive_punitive_triggers_unprotected += 1;
+            // Pick the single closest Hive that has enough garrison (>= hive_wave_size) and is not under attack
+            let mut best_hive: Option<(PlayerId, f32)> = None;
+            for &hpid in live_hives {
+                if self.hive_is_under_attack(hpid) {
+                    continue;
+                }
+                let (garrison, active_squads) = self.hive_squad_counts(hpid);
+                if garrison < min_wave || active_squads >= 4 {
+                    continue;
+                }
+                let Some(hz) = self.zones.get(&hpid) else {
+                    continue;
+                };
+                let d2 = (tx - hz.x) * (tx - hz.x) + (ty - hz.y) * (ty - hz.y);
+                if best_hive.is_none_or(|(_, bd2)| d2 < bd2) {
+                    best_hive = Some((hpid, d2));
                 }
             }
-            let _ = self.apply_command(
-                pid,
-                ClientMessage::SetSquadTarget {
-                    squad: 0,
-                    target_x: tx,
-                    target_y: ty,
-                    focus_building_id: gen_id,
-                },
-            );
-            return true;
-        }
-        false
-    }
 
-    fn hive_aggro_step(&mut self, pid: PlayerId) {
-        let Some(hz) = self.zones.get(&pid).cloned() else {
-            return;
-        };
-        let gen_limit = self.config.pve.hive_greedy_lv1_gen_limit;
-        if gen_limit > 0 && self.hive_punish_greedy_lv1(pid, gen_limit) {
-            return;
-        }
-
-        let normal_r = self.config.pve.hive_aggro_range;
-        let normal_r2 = normal_r * normal_r;
-        let ring1_r2 = self.config.world.ring1_radius * self.config.world.ring1_radius;
-        let active_attacker = self.players.get(&pid).and_then(|p| {
-            if p.last_attacker_id != 0 && (p.survival_sec - p.last_damaged_sec) < 8.0 {
-                Some(p.last_attacker_id)
-            } else {
-                None
+            if let Some((hpid, _)) = best_hive {
+                if self.metrics_enabled {
+                    let victim_turrets = self
+                        .buildings
+                        .iter()
+                        .filter(|b| b.owner_id == victim_id && b.kind == 2 && b.hp > 0)
+                        .count();
+                    if victim_turrets >= 2 {
+                        self.metrics.hive_punitive_triggers_defended += 1;
+                    } else {
+                        self.metrics.hive_punitive_triggers_unprotected += 1;
+                    }
+                }
+                let _ = self.apply_command(
+                    hpid,
+                    ClientMessage::SetSquadTarget {
+                        squad: 0,
+                        target_x: tx,
+                        target_y: ty,
+                        focus_building_id: gen_id,
+                    },
+                );
             }
-        });
-
-        let (garrison, active_squads) = self.hive_squad_counts(pid);
-        if garrison < 2 || active_squads >= 4 {
-            return;
-        }
-
-        // Hives ONLY attack enemy Generators (kind == 1) strictly inside Ring 1 for:
-        // 1) Lv1 players with > gen_limit generators (handled above in hive_punish_greedy_lv1)
-        // 2) Lv2+ Ring 1 intruders
-        // 3) The confirmed active attacker raiding this Hive whose base is in Ring 1.
-        // Never re-aggro on an innocent bystander nearby or fly across Ring 1 into Ring 2.
-        let mut best_target: Option<(u32, f32, f32, f32)> = None;
-        for b in &self.buildings {
-            if b.kind != 1 || b.hp == 0 || b.owner_id == 0 || b.owner_id == pid {
-                continue;
-            }
-            let Some(op) = self.players.get(&b.owner_id) else {
-                continue;
-            };
-            if op.is_hive {
-                continue;
-            }
-            let Some(oz) = self.zones.get(&b.owner_id) else {
-                continue;
-            };
-            if (oz.x * oz.x + oz.y * oz.y) >= ring1_r2 {
-                continue;
-            }
-            let gx = oz.x + b.rel_x;
-            let gy = oz.y + b.rel_y;
-            if (gx * gx + gy * gy) >= ring1_r2 {
-                continue;
-            }
-            let dx = gx - hz.x;
-            let dy = gy - hz.y;
-            let d2 = dx * dx + dy * dy;
-            let is_ring1_intruder = op.hq_level >= 2;
-            let is_raiding_hive = active_attacker == Some(b.owner_id)
-                && self.units.iter().any(|u| {
-                    u.owner_id == b.owner_id
-                        && u.hp > 0
-                        && (u.x - hz.x).powi(2) + (u.y - hz.y).powi(2) <= normal_r2
-                });
-            let triggered = is_ring1_intruder || is_raiding_hive;
-            if triggered && best_target.is_none_or(|(_, _, _, bd2)| d2 < bd2) {
-                best_target = Some((b.id, gx, gy, d2));
-            }
-        }
-        if let Some((gen_id, tx, ty, _)) = best_target {
-            let _ = self.apply_command(
-                pid,
-                ClientMessage::SetSquadTarget {
-                    squad: 0,
-                    target_x: tx,
-                    target_y: ty,
-                    focus_building_id: gen_id,
-                },
-            );
         }
     }
 }

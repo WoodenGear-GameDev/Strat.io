@@ -190,144 +190,281 @@ impl World {
                     }
                 }
 
-                // 1. Immediate self-defense: enemy units within <= 65 px of base edge or turret
+                // Role-specific automatic targeting (T1):
+                // - Mode 0 (Autocannon): self-defense min-HP -> any unit min-HP -> HQ/Turret -> any building
+                // - Mode 1 (Plasma ball lightning): densest enemy unit cluster -> HQ/Turret -> any building
+                // - Mode 2 (Siege): Titans -> HQ/Turret -> any building -> max-HP unit (prefer HP >= 50)
                 if target_info.is_none() {
-                    let close_zone_r2 = (zone.radius + 65.0) * (zone.radius + 65.0);
-                    let close_turret_r2 = 65.0 * 65.0;
-                    let mut urgent_hp = u16::MAX;
-                    let mut urgent_d2 = base_range * base_range;
-                    unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
-                        let u = &units[ui];
-                        if u.owner_id == owner_id || u.hp == 0 {
-                            return;
+                    match turret_mode {
+                        1 => {
+                            // Plasma: pick enemy unit with the most enemy neighbors inside aura radius
+                            let aura_r = lvl.splash_radius.max(32.0);
+                            let aura_r2 = aura_r * aura_r;
+                            let mut cands: Vec<(EntityId, usize, f32, f32, f32)> = Vec::new();
+                            unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, _d2| {
+                                let u = &units[ui];
+                                if u.owner_id == owner_id || u.hp == 0 {
+                                    return;
+                                }
+                                if u.owner_id != 0
+                                    && players
+                                        .get(&u.owner_id)
+                                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                {
+                                    return;
+                                }
+                                let zdx = ux - zone.x;
+                                let zdy = uy - zone.y;
+                                cands.push((u.id, ui, ux, uy, zdx * zdx + zdy * zdy));
+                            });
+                            if !cands.is_empty() {
+                                let mut best_cnt: usize = 0;
+                                let mut best_zd2 = f32::MAX;
+                                for &(uid, ui, ux, uy, zd2) in &cands {
+                                    let mut cnt = 0usize;
+                                    for &(_, _, ox, oy, _) in &cands {
+                                        let dx = ox - ux;
+                                        let dy = oy - uy;
+                                        if dx * dx + dy * dy <= aura_r2 {
+                                            cnt += 1;
+                                        }
+                                    }
+                                    if cnt > best_cnt || (cnt == best_cnt && zd2 < best_zd2) {
+                                        best_cnt = cnt;
+                                        best_zd2 = zd2;
+                                        target_info = Some((uid, ui, false, ux, uy));
+                                    }
+                                }
+                            }
+                            // Fallback: HQ/Turret -> any building
+                            if target_info.is_none() {
+                                let mut best_prio: u8 = u8::MAX;
+                                let mut best_b_d2 = base_range * base_range;
+                                building_grid.for_each_in_radius(bx, by, base_range, |bi, tx, ty, d2| {
+                                    let Some((bid, b_owner, _, _, _, bhp, bkind)) = building_snap[bi] else {
+                                        return;
+                                    };
+                                    if b_owner == owner_id
+                                        || bhp == 0
+                                        || players
+                                            .get(&b_owner)
+                                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                    {
+                                        return;
+                                    }
+                                    let prio: u8 = match bkind {
+                                        0 => 0,
+                                        2 => 1,
+                                        _ => 2,
+                                    };
+                                    if prio < best_prio || (prio == best_prio && d2 < best_b_d2) {
+                                        best_prio = prio;
+                                        best_b_d2 = d2;
+                                        target_info = Some((bid, bi, true, tx, ty));
+                                    }
+                                });
+                            }
                         }
-                        if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
-                            return;
-                        }
-                        let zdx = ux - zone.x;
-                        let zdy = uy - zone.y;
-                        if d2 > close_turret_r2 && (zdx * zdx + zdy * zdy) > close_zone_r2 {
-                            return;
-                        }
-                        if !(u.hp < urgent_hp || (u.hp == urgent_hp && d2 < urgent_d2)) {
-                            return;
-                        }
-                        if u.owner_id != 0
-                            && players
-                                .get(&u.owner_id)
-                                .is_some_and(|p| p.spawn_protection_left > 0.0)
-                        {
-                            return;
-                        }
-                        urgent_hp = u.hp;
-                        urgent_d2 = d2;
-                        target_info = Some((u.id, ui, false, ux, uy));
-                    });
-                }
+                        2 => {
+                            // Siege: 1) Titans (min HP to focus-fire), 2) HQ/Turret, 3) any building, 4) max-HP unit
+                            let mut titan_hp = u16::MAX;
+                            let mut titan_d2 = base_range * base_range;
+                            unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
+                                let u = &units[ui];
+                                if u.owner_id == owner_id || u.hp == 0 || u.kind != 2 {
+                                    return;
+                                }
+                                if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
+                                    return;
+                                }
+                                if u.owner_id != 0
+                                    && players
+                                        .get(&u.owner_id)
+                                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                {
+                                    return;
+                                }
+                                if u.hp < titan_hp || (u.hp == titan_hp && d2 < titan_d2) {
+                                    titan_hp = u.hp;
+                                    titan_d2 = d2;
+                                    target_info = Some((u.id, ui, false, ux, uy));
+                                }
+                            });
 
-                // 2. Siege priority: enemy HQ (kind=0) or enemy Turret (kind=2) in range
-                if target_info.is_none() {
-                    let mut best_siege_prio: u8 = u8::MAX;
-                    let mut best_siege_d2 = base_range * base_range;
-                    building_grid.for_each_in_radius(bx, by, base_range, |bi, tx, ty, d2| {
-                        let Some((bid, b_owner, _, _, _, bhp, bkind)) = building_snap[bi] else {
-                            return;
-                        };
-                        if b_owner == owner_id || bhp == 0 || (bkind != 0 && bkind != 2) {
-                            return;
-                        }
-                        let prio: u8 = if bkind == 0 { 0 } else { 1 };
-                        if prio > best_siege_prio || (prio == best_siege_prio && d2 >= best_siege_d2)
-                        {
-                            return;
-                        }
-                        if players
-                            .get(&b_owner)
-                            .is_some_and(|p| p.spawn_protection_left > 0.0)
-                        {
-                            return;
-                        }
-                        best_siege_prio = prio;
-                        best_siege_d2 = d2;
-                        target_info = Some((bid, bi, true, tx, ty));
-                    });
-                }
+                            if target_info.is_none() {
+                                let mut best_prio: u8 = u8::MAX;
+                                let mut best_b_d2 = base_range * base_range;
+                                building_grid.for_each_in_radius(bx, by, base_range, |bi, tx, ty, d2| {
+                                    let Some((bid, b_owner, _, _, _, bhp, bkind)) = building_snap[bi] else {
+                                        return;
+                                    };
+                                    if b_owner == owner_id
+                                        || bhp == 0
+                                        || players
+                                            .get(&b_owner)
+                                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                    {
+                                        return;
+                                    }
+                                    let prio: u8 = match bkind {
+                                        0 => 0,
+                                        2 => 1,
+                                        _ => 2,
+                                    };
+                                    if prio < best_prio || (prio == best_prio && d2 < best_b_d2) {
+                                        best_prio = prio;
+                                        best_b_d2 = d2;
+                                        target_info = Some((bid, bi, true, tx, ty));
+                                    }
+                                });
+                            }
 
-                // 3. Standard anti-unit targeting (lowest HP with overkill protection)
-                if target_info.is_none() {
-                    unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
-                        let u = &units[ui];
-                        if u.owner_id == owner_id || u.hp == 0 {
-                            return;
+                            if target_info.is_none() {
+                                let mut max_hp: u16 = 0;
+                                let mut max_d2 = base_range * base_range;
+                                unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
+                                    let u = &units[ui];
+                                    if u.owner_id == owner_id || u.hp == 0 {
+                                        return;
+                                    }
+                                    if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
+                                        return;
+                                    }
+                                    if u.owner_id != 0
+                                        && players
+                                            .get(&u.owner_id)
+                                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                    {
+                                        return;
+                                    }
+                                    if u.hp > max_hp || (u.hp == max_hp && d2 < max_d2) {
+                                        max_hp = u.hp;
+                                        max_d2 = d2;
+                                        target_info = Some((u.id, ui, false, ux, uy));
+                                    }
+                                });
+                            }
                         }
-                        if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
-                            return;
-                        }
-                        if !(u.hp < best_hp || (u.hp == best_hp && d2 < best_dist2)) {
-                            return;
-                        }
-                        if u.owner_id != 0
-                            && players
-                                .get(&u.owner_id)
-                                .is_some_and(|p| p.spawn_protection_left > 0.0)
-                        {
-                            return;
-                        }
-                        best_hp = u.hp;
-                        best_dist2 = d2;
-                        target_info = Some((u.id, ui, false, ux, uy));
-                    });
-                }
+                        _ => {
+                            // Autocannon: 1) self-defense <= 65px (min HP), 2) any unit (min HP), 3) HQ/Turret, 4) any building
+                            let close_zone_r2 = (zone.radius + 65.0) * (zone.radius + 65.0);
+                            let close_turret_r2 = 65.0 * 65.0;
+                            let mut urgent_hp = u16::MAX;
+                            let mut urgent_d2 = base_range * base_range;
+                            unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
+                                let u = &units[ui];
+                                if u.owner_id == owner_id || u.hp == 0 {
+                                    return;
+                                }
+                                if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
+                                    return;
+                                }
+                                let zdx = ux - zone.x;
+                                let zdy = uy - zone.y;
+                                if d2 > close_turret_r2 && (zdx * zdx + zdy * zdy) > close_zone_r2 {
+                                    return;
+                                }
+                                if !(u.hp < urgent_hp || (u.hp == urgent_hp && d2 < urgent_d2)) {
+                                    return;
+                                }
+                                if u.owner_id != 0
+                                    && players
+                                        .get(&u.owner_id)
+                                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                {
+                                    return;
+                                }
+                                urgent_hp = u.hp;
+                                urgent_d2 = d2;
+                                target_info = Some((u.id, ui, false, ux, uy));
+                            });
 
-                // 4. Fallback: any remaining enemy building in range
-                if target_info.is_none() {
-                    building_grid.for_each_in_radius(bx, by, base_range, |bi, tx, ty, d2| {
-                        if d2 > best_dist2 {
-                            return;
+                            if target_info.is_none() {
+                                unit_grid.for_each_in_radius(bx, by, base_range, |ui, ux, uy, d2| {
+                                    let u = &units[ui];
+                                    if u.owner_id == owner_id || u.hp == 0 {
+                                        return;
+                                    }
+                                    if u32::from(u.hp) <= incoming_dmg.get(&u.id).copied().unwrap_or(0) {
+                                        return;
+                                    }
+                                    if !(u.hp < best_hp || (u.hp == best_hp && d2 < best_dist2)) {
+                                        return;
+                                    }
+                                    if u.owner_id != 0
+                                        && players
+                                            .get(&u.owner_id)
+                                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                    {
+                                        return;
+                                    }
+                                    best_hp = u.hp;
+                                    best_dist2 = d2;
+                                    target_info = Some((u.id, ui, false, ux, uy));
+                                });
+                            }
+
+                            if target_info.is_none() {
+                                let mut best_prio: u8 = u8::MAX;
+                                let mut best_b_d2 = base_range * base_range;
+                                building_grid.for_each_in_radius(bx, by, base_range, |bi, tx, ty, d2| {
+                                    let Some((bid, b_owner, _, _, _, bhp, bkind)) = building_snap[bi] else {
+                                        return;
+                                    };
+                                    if b_owner == owner_id
+                                        || bhp == 0
+                                        || players
+                                            .get(&b_owner)
+                                            .is_some_and(|p| p.spawn_protection_left > 0.0)
+                                    {
+                                        return;
+                                    }
+                                    let prio: u8 = match bkind {
+                                        0 => 0,
+                                        2 => 1,
+                                        _ => 2,
+                                    };
+                                    if prio < best_prio || (prio == best_prio && d2 < best_b_d2) {
+                                        best_prio = prio;
+                                        best_b_d2 = d2;
+                                        target_info = Some((bid, bi, true, tx, ty));
+                                    }
+                                });
+                            }
                         }
-                        let Some((bid, b_owner, _, _, _, bhp, _)) = building_snap[bi] else {
-                            return;
-                        };
-                        if b_owner == owner_id
-                            || bhp == 0
-                            || players
-                                .get(&b_owner)
-                                .is_some_and(|p| p.spawn_protection_left > 0.0)
-                        {
-                            return;
-                        }
-                        best_dist2 = d2;
-                        target_info = Some((bid, bi, true, tx, ty));
-                    });
+                    }
                 }
 
                 if let Some((mut target_id, mut target_idx, mut target_is_building, mut tx, mut ty)) =
                     target_info
                 {
-                    // Strict physical LoS check: enemy buildings always shield inner modules/HQ
-                    if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
-                        bx,
-                        by,
-                        tx,
-                        ty,
-                        owner_id,
-                        0.0,
-                        building_grid,
-                        building_snap,
-                        |b_owner| {
-                            b_owner == 0
-                                || !players
-                                    .get(&b_owner)
-                                    .is_some_and(|p| p.spawn_protection_left > 0.0)
-                        },
-                    ) {
-                        if !target_is_building || hit_id != target_id {
-                            target_id = hit_id;
-                            target_idx = hit_idx;
-                            target_is_building = true;
-                            tx = hx;
-                            ty = hy;
-                            was_los_redirected = true;
+                    let is_ball_lightning = turret_mode == 1;
+                    // Strict physical LoS check for solid projectiles (Plasma ball lightning pierces)
+                    if !is_ball_lightning {
+                        if let Some((hit_id, hit_idx, hx, hy, _, _)) = raycast_first_enemy_building(
+                            bx,
+                            by,
+                            tx,
+                            ty,
+                            owner_id,
+                            0.0,
+                            building_grid,
+                            building_snap,
+                            |b_owner| {
+                                b_owner == 0
+                                    || !players
+                                        .get(&b_owner)
+                                        .is_some_and(|p| p.spawn_protection_left > 0.0)
+                            },
+                        ) {
+                            if !target_is_building || hit_id != target_id {
+                                target_id = hit_id;
+                                target_idx = hit_idx;
+                                target_is_building = true;
+                                tx = hx;
+                                ty = hy;
+                                was_los_redirected = true;
+                            }
                         }
                     }
 
@@ -353,7 +490,7 @@ impl World {
                     let splash_ratio = lvl.splash_dmg_ratio.clamp(0.0, 1.0);
                     let b_dmg_mult = lvl.building_dmg_mult.max(0.1);
                     let (src_tag, proj_kind) = match turret_mode {
-                        1 => (SRC_TURRET_2, 2), // Plasma
+                        1 => (SRC_TURRET_2, 2), // Plasma ball lightning
                         2 => (SRC_TURRET_3, 3), // Siege
                         _ => (SRC_TURRET_1, 0), // Autocannon
                     };
@@ -361,7 +498,22 @@ impl World {
                     let dx = tx - bx;
                     let dy = ty - by;
                     let dist = (dx * dx + dy * dy).sqrt().max(0.001);
-                    let flight_sec = (dist / proj_speed).clamp(0.02, 1.5);
+                    let (vx, vy, end_x, end_y, flight_sec, proj_target_id) = if is_ball_lightning {
+                        let nx = dx / dist;
+                        let ny = dy / dist;
+                        let f_sec = (base_range / proj_speed).clamp(0.05, 4.0);
+                        (
+                            nx * proj_speed,
+                            ny * proj_speed,
+                            bx + nx * base_range,
+                            by + ny * base_range,
+                            f_sec,
+                            0,
+                        )
+                    } else {
+                        let f_sec = (dist / proj_speed).clamp(0.02, 1.5);
+                        (dx / f_sec, dy / f_sec, tx, ty, f_sec, target_id)
+                    };
                     let rad = dy.atan2(dx).rem_euclid(TAU);
                     b.angle = ((rad / TAU) * 255.0).round() as u8;
                     b.cooldown_left = 1.0 / fire_rate;
@@ -377,7 +529,7 @@ impl World {
                     b.last_fire_elapsed = elapsed_sec;
 
                     let dmg_u16 = base_dmg.round() as u16;
-                    if !target_is_building && target_id != 0 {
+                    if !is_ball_lightning && !target_is_building && target_id != 0 {
                         *incoming_dmg.entry(target_id).or_insert(0) += u32::from(dmg_u16);
                     }
 
@@ -388,11 +540,11 @@ impl World {
                         src_tag,
                         x: bx,
                         y: by,
-                        vx: dx / flight_sec,
-                        vy: dy / flight_sec,
-                        target_x: tx,
-                        target_y: ty,
-                        target_id,
+                        vx,
+                        vy,
+                        target_x: end_x,
+                        target_y: end_y,
+                        target_id: proj_target_id,
                         target_idx,
                         target_is_building,
                         damage: dmg_u16,
@@ -400,6 +552,7 @@ impl World {
                         splash_radius: splash_r,
                         splash_dmg_ratio: splash_ratio,
                         building_dmg_mult: b_dmg_mult,
+                        aura_tick_acc: 0.0,
                     });
                 }
             }

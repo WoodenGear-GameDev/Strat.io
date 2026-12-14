@@ -6,88 +6,136 @@ use std::collections::{HashMap, HashSet};
 
 use crate::config::BalanceConfig;
 use crate::drone::DroneKind;
-use crate::grid::{self, AxialCoord, Rhombus};
+use crate::grid::{self, AxialCoord, Circle, Rhombus};
+
+/// Причина отказа действия игрока над модулями или телепортом.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ActionError {
+    /// Неверный слот, точка вне обзора/клиренса или модуль не поддерживает действие.
+    InvalidSlot,
+    /// Не хватает Энергии или Эссенции.
+    NotEnoughResources,
+}
 
 /// Вид модуля базы (6 типов из docs/architecture.md §6).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BuildingKind {
-    /// Центральное Ядро в `(0, 0)` — ставится автоматически, вручную строить и продавать нельзя.
     Hq,
-    /// Генератор Энергии — единственный модуль, который занимает один из 3 ромбов гекса.
     Generator,
-    /// Защитная Турель — занимает целый гекс.
     Turret,
-    /// Казарма («Дроны») — занимает целый гекс.
     Barracks,
-    /// Узел расширения зоны базы — открывается с Ядра Lv3, занимает целый гекс.
     Node,
-    /// Движок — занимает целый гекс.
     Engine,
 }
 
+/// Режим стрельбы Турели (переключается мгновенно за `0` с).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TurretMode {
+    Autocannon,
+    Plasma,
+    Siege,
+}
+
+/// Специфическое состояние активного модуля (у Ядра/Генератора/Узла/Движка — `Passive`).
+#[derive(Clone, Copy)]
+pub enum ModuleState {
+    Passive,
+    Barracks {
+        paused: bool,
+        drone: DroneKind,
+        spawn_timer_sec: f32,
+    },
+    Turret {
+        mode: TurretMode,
+        cooldown_sec: f32,
+    },
+}
+
 /// Уникальный адрес ячейки на сетке базы: либо целый гекс, либо один из 3 ромбов.
-///
-/// В Rust варианты `enum` могут нести данные внутри себя (как `sealed class` в Dart 3).
-/// Атрибут `Hash` позволяет использовать `SlotId` напрямую как ключ в `HashMap`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SlotId {
-    /// Целый гекс с координатами `(q, r)`.
     Full(AxialCoord),
-    /// Один из 3 фиксированных ромбов внутри гекса `(q, r)`.
     Rhombus(AxialCoord, Rhombus),
 }
 
 /// Состояние активного плавного ремонта одного модуля.
 #[derive(Clone, Copy)]
 pub struct RepairProgress {
-    /// Сколько HP ещё осталось восстановить в рамках текущего ремонта.
     pub remaining_hp: f32,
-    /// Скорость восстановления HP в секунду (`heal / duration`).
     pub hp_per_sec: f32,
 }
 
-/// Один живой модуль базы со здоровьем, уровнем и суммой вложенных ресурсов (для возврата при продаже).
+/// Один живой модуль базы со здоровьем, уровнем, вложенными ресурсами и состоянием.
 #[derive(Clone, Copy)]
 pub struct Building {
     pub kind: BuildingKind,
-    /// Текущий уровень модуля (`1`, `2` или `3`).
     pub level: u8,
     pub hp: f32,
     pub max_hp: f32,
-    /// Сколько Энергии суммарно вложено в постройку и апгрейды этого модуля.
     pub energy_invested: f32,
-    /// Сколько Эссенции суммарно вложено в постройку и апгрейды этого модуля.
     pub essence_invested: f32,
-    /// Активный плавный ремонт (`Some(...)`) либо отсутствие ремонта (`None`).
     pub repair: Option<RepairProgress>,
-    /// Пауза производства дронов (используется у Казармы).
-    pub barracks_paused: bool,
-    /// Выбранный тип дрона для спавна (используется у Казармы; по умолчанию Рейдер).
-    pub barracks_drone: DroneKind,
-    /// Накопленный таймер спавна следующего дрона в секундах (используется у Казармы).
-    pub spawn_timer_sec: f32,
+    pub state: ModuleState,
 }
 
-/// Сетка одной базы: открытые для стройки гексы, живые модули и временные руины.
+/// Сетка одной базы: открытые гексы, кэш окружности Вельцля, живые модули и временные руины.
 pub struct BaseGrid {
-    /// Все гексы, в которых разрешено строительство (диск Ядра + диски живых Узлов).
     open_hexes: HashSet<AxialCoord>,
-    /// Живые модули базы, разложенные по слотам (`Map<SlotId, Building>` в Dart).
+    /// Кэшированная окружность Вельцля по `open_hexes` (пересчитывается только при изменении сетки).
+    welzl: Circle,
     buildings: HashMap<SlotId, Building>,
-    /// Руины модулей, уничтоженных врагом: слот → оставшееся время жизни в секундах (`3.0` с).
-    /// Хранятся отдельно от `buildings`, чтобы руина не могла считаться живым модулем ни в экономике, ни в BFS.
     ruins: HashMap<SlotId, f32>,
 }
 
 impl BuildingKind {
-    /// Возвращает `true`, если этот вид модуля строится в секторе-ромбе (только Генератор).
     pub fn is_rhombus(self) -> bool {
         self == Self::Generator
+    }
+
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Hq => 0,
+            Self::Generator => 1,
+            Self::Turret => 2,
+            Self::Barracks => 3,
+            Self::Node => 4,
+            Self::Engine => 5,
+        }
+    }
+
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hq),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Turret),
+            3 => Some(Self::Barracks),
+            4 => Some(Self::Node),
+            5 => Some(Self::Engine),
+            _ => None,
+        }
+    }
+}
+
+impl TurretMode {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Autocannon => 0,
+            Self::Plasma => 1,
+            Self::Siege => 2,
+        }
+    }
+
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Autocannon),
+            1 => Some(Self::Plasma),
+            2 => Some(Self::Siege),
+            _ => None,
+        }
     }
 }
 
 impl SlotId {
-    /// Возвращает аксиальные координаты гекса, которому принадлежит этот слот.
     pub fn coord(self) -> AxialCoord {
         match self {
             Self::Full(coord) => coord,
@@ -96,98 +144,132 @@ impl SlotId {
     }
 }
 
+impl Building {
+    /// Создаёт новый модуль 1-го уровня с корректным начальным `ModuleState`.
+    pub fn new_lv1(
+        kind: BuildingKind,
+        hp: f32,
+        energy_invested: f32,
+        essence_invested: f32,
+    ) -> Self {
+        let state = match kind {
+            BuildingKind::Barracks => ModuleState::Barracks {
+                paused: false,
+                drone: DroneKind::Raider,
+                spawn_timer_sec: 0.0,
+            },
+            BuildingKind::Turret => ModuleState::Turret {
+                mode: TurretMode::Autocannon,
+                cooldown_sec: 0.0,
+            },
+            _ => ModuleState::Passive,
+        };
+        Self {
+            kind,
+            level: 1,
+            hp,
+            max_hp: hp,
+            energy_invested,
+            essence_invested,
+            repair: None,
+            state,
+        }
+    }
+
+    /// Возвращает настройки Казармы `(paused, drone)`, если этот модуль — Казарма.
+    pub fn barracks_info(&self) -> Option<(bool, DroneKind)> {
+        match self.state {
+            ModuleState::Barracks { paused, drone, .. } => Some((paused, drone)),
+            _ => None,
+        }
+    }
+
+    /// Возвращает режим Турели, если этот модуль — Турель.
+    pub fn turret_mode(&self) -> Option<TurretMode> {
+        match self.state {
+            ModuleState::Turret { mode, .. } => Some(mode),
+            _ => None,
+        }
+    }
+}
+
 impl BaseGrid {
     /// Создаёт стартовую базу с Ядром Lv1 в `(0, 0)` и открытым диском из 7 гексов.
     pub fn new(balance: &BalanceConfig) -> Self {
         let center = AxialCoord { q: 0, r: 0 };
-        let hq_lv1 = balance.buildings.level(BuildingKind::Hq, 1);
+        let hq_hp = balance.buildings.level(BuildingKind::Hq, 1).hp;
 
         let mut buildings = HashMap::new();
         buildings.insert(
             SlotId::Full(center),
-            Building {
-                kind: BuildingKind::Hq,
-                level: 1,
-                hp: hq_lv1.hp,
-                max_hp: hq_lv1.hp,
-                energy_invested: 0.0,
-                essence_invested: 0.0,
-                repair: None,
-                barracks_paused: false,
-                barracks_drone: DroneKind::Raider,
-                spawn_timer_sec: 0.0,
-            },
+            Building::new_lv1(BuildingKind::Hq, hq_hp, 0.0, 0.0),
         );
 
-        let mut grid = Self {
+        let mut grid_data = Self {
             open_hexes: HashSet::new(),
+            welzl: Circle {
+                x: 0.0,
+                y: 0.0,
+                radius: 0.0,
+            },
             buildings,
             ruins: HashMap::new(),
         };
-        grid.rebuild_open_hexes(balance);
-        grid
+        grid_data.rebuild_open_hexes(balance);
+        grid_data
     }
 
-    /// Возвращает ссылку на множество всех открытых для стройки гексов базы.
     pub fn open_hexes(&self) -> &HashSet<AxialCoord> {
         &self.open_hexes
     }
 
-    /// Возвращает ссылку на таблицу всех живых модулей базы (`SlotId -> Building`).
+    /// Возвращает кэшированную окружность Вельцля для `open_hexes` в локальных координатах базы.
+    pub fn welzl(&self) -> Circle {
+        self.welzl
+    }
+
     pub fn buildings(&self) -> &HashMap<SlotId, Building> {
         &self.buildings
     }
 
-    /// Возвращает изменяемую ссылку на таблицу модулей (для операций в `building/`).
     pub(super) fn buildings_mut(&mut self) -> &mut HashMap<SlotId, Building> {
         &mut self.buildings
     }
 
-    /// Возвращает изменяемую ссылку на конкретный модуль (нужно спавнеру Казарм).
     pub fn building_mut(&mut self, slot: SlotId) -> Option<&mut Building> {
         self.buildings.get_mut(&slot)
     }
 
-    /// Возвращает ссылку на таблицу активных руин (`SlotId -> remaining_sec`).
     pub fn ruins(&self) -> &HashMap<SlotId, f32> {
         &self.ruins
     }
 
-    /// Возвращает изменяемую ссылку на таблицу руин (для каскада и тика таймеров).
     pub(super) fn ruins_mut(&mut self) -> &mut HashMap<SlotId, f32> {
         &mut self.ruins
     }
 
-    /// Проверяет, стоит ли живой модуль ровно в указанном слоте.
     pub fn has_building(&self, slot: SlotId) -> bool {
         self.buildings.contains_key(&slot)
     }
 
-    /// Проверяет, лежит ли руина ровно в указанном слоте.
     pub fn has_ruin(&self, slot: SlotId) -> bool {
         self.ruins.contains_key(&slot)
     }
 
-    /// Возвращает текущий уровень Ядра в `(0, 0)` (`1..=3`).
     pub fn hq_level(&self) -> u8 {
         let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
         self.buildings.get(&hq_slot).map_or(1, |hq| hq.level)
     }
 
-    /// Считает количество живых модулей вида `kind` на базе (нужно для формулы цены `1.45^N`).
     pub fn count_kind(&self, kind: BuildingKind) -> usize {
-        self.buildings
-            .values()
-            .filter(|building| building.kind == kind)
-            .count()
+        self.buildings.values().filter(|b| b.kind == kind).count()
     }
 
-    /// Пересчитывает множество открытых гексов: диск Ядра (`core_hex_radius`) + диски всех живых Узлов.
+    /// Пересчитывает множество открытых гексов и кэш окружности Вельцля.
     pub fn rebuild_open_hexes(&mut self, balance: &BalanceConfig) {
         self.open_hexes.clear();
         let center = AxialCoord { q: 0, r: 0 };
-        let hq_radius = grid::core_hex_radius(self.hq_level());
-        grid::insert_hex_disk(center, hq_radius, &mut self.open_hexes);
+        grid::insert_hex_disk(center, grid::core_hex_radius(self.hq_level()), &mut self.open_hexes);
 
         let node_radius = balance.buildings.node_hex_radius;
         for (&slot, building) in &self.buildings {
@@ -195,10 +277,10 @@ impl BaseGrid {
                 grid::insert_hex_disk(slot.coord(), node_radius, &mut self.open_hexes);
             }
         }
+        self.welzl = grid::open_hexes_enclosing_circle(&self.open_hexes, balance.world.hex_size);
     }
 
-    /// Полностью заменяет здания и руины базы данными из авторитетного серверного снапшота
-    /// и пересчитывает открытые гексы `open_hexes`.
+    /// Полностью заменяет здания и руины данными из серверного снапшота и обновляет `open_hexes`.
     pub fn apply_snapshot(
         &mut self,
         buildings: Vec<(SlotId, Building)>,
@@ -209,12 +291,10 @@ impl BaseGrid {
         for (slot, building) in buildings {
             self.buildings.insert(slot, building);
         }
-
         self.ruins.clear();
         for (slot, remaining_sec) in ruins {
             self.ruins.insert(slot, remaining_sec);
         }
-
         self.rebuild_open_hexes(balance);
     }
 }

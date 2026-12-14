@@ -1,0 +1,112 @@
+# Игровые параметры PvP-ботов и директора заполнения комнаты (docs/architecture.md §9).
+# Профили характеров вынесены из кода в TOML (без VacuumOrbs и с человеческими таймингами реакции).
+
+[director]
+# Целевое суммарное число участников в комнате (живые игроки + PvP-боты; из balance.json: bot_count).
+target_participants = 15
+# Задержка спавна нового PvP-бота взамен погибшего, если онлайн ниже target_participants (в секундах).
+bot_respawn_sec = 4.0
+# Сколько секунд лишний бот ждёт вне боя перед плавным выводом при заходе живого игрока.
+despawn_grace_sec = 15.0
+
+[pacing]
+# Базовый интервал цикла принятия решений (1 игровая команда за цикл).
+decision_interval_sec = 0.35
+# Человеческие паузы перевода фокуса камеры (отряд <-> база) и работы с панелью стройки.
+focus_pan_to_base_sec = 1.6
+focus_pan_to_squad_sec = 0.65
+build_same_tool_sec = 0.45
+build_switch_tool_sec = 1.15
+# Человеческий кулдаун переключения режима Турели ботом (на сервере turret_reconfig_sec = 0.0).
+turret_mode_cooldown_sec = 2.0
+# Минимальная пауза между Гиперпрыжками одного бота.
+teleport_cooldown_sec = 8.0
+# Гистерезис боеготовности базы (is_base_combat_ready): порог входа в атаку и порог отхода.
+combat_ready_enter_hp = 0.85
+combat_ready_exit_hp = 0.55
+combat_ready_enter_energy = 0.35
+# Максимум действий подряд в одном фокусе (Base / Squad) перед сменой фокуса.
+max_actions_per_focus = 3
+
+[base_build]
+# Реалистичный энергобаланс (duty cycle): ожидаемая загрузка Турелей и Казарм.
+turret_duty_cycle = 0.40
+barracks_duty_cycle = 0.32
+# Боевой резерв энергии (потолок доли бака, множитель вне боя и освобождение на раннем старте).
+lv1_reserve_cap_ratio = 0.20
+lv23_reserve_cap_ratio = 0.45
+idle_reserve_mult = 0.35
+early_no_reserve_buildings = 6
+# Гистерезис снятия Казарм с паузы и период адаптации состава дронов.
+barracks_resume_buffer = 25.0
+barracks_adapt_interval_sec = 6.0
+# Резервирование Эссенции под апгрейд Ядра и ворота постройки/апгрейда Движков.
+hq_essence_reserve_tech_rush = 0.65
+hq_essence_reserve_ratio = 0.55
+engine_min_combat_modules = 2
+engine_per_combat_modules = 4
+engine_build_speed_ratio = 0.85
+engine_upgrade_speed_ratio = 0.92
+
+[tactics]
+# Память тумана войны, локальное отступление отряда и исключения на добивание.
+memory_ttl_sec = 35.0
+retreat_scan_radius = 320.0
+finish_no_retreat_hp = 0.25
+finish_no_defend_hp = 0.15
+# Гистерезис миссий (окна удержания и порог переключения) и анти-спам приказов.
+mission_switch_mult = 1.5
+mission_hold_defend_sec = 4.5
+mission_hold_beacon_sec = 5.0
+mission_hold_siege_sec = 6.0
+mission_hold_scout_sec = 10.0
+order_antispam_dist = 110.0
+order_antispam_sec = 3.0
+beacon_telegraph_lead_sec = 15.0
+teleport_jitter_px = 40.0
+
+# 7 архетипов PvP-ботов: вес выбора при спавне + 10 осей характера в диапазоне 0.0..=1.0.
+# Макро: expand_drive, upgrade_drive, greed, mobility_drive, tech_rush.
+# Микро: aggression, surgical_focus, preservation, opportunism, risk_tolerance.
+
+[[archetypes]]
+id = "turret_dropper"
+weight = 1.0
+role = { turret_share = 0.85, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 7.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.55, greed = 0.35, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, surgical_focus = 0.60, preservation = 0.40, opportunism = 0.65, risk_tolerance = 0.75 }
+
+[[archetypes]]
+id = "swarm_siege"
+weight = 1.1
+role = { turret_share = 0.10, target_speed = 0.0, army_mix = [0.15, 0.45, 0.40], turret_reserve_sec = 1.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.85, upgrade_drive = 0.50, greed = 0.50, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, surgical_focus = 0.65, preservation = 0.45, opportunism = 0.50, risk_tolerance = 0.65 }
+
+[[archetypes]]
+id = "tempo_hybrid"
+weight = 1.2
+role = { turret_share = 0.40, target_speed = 110.0, army_mix = [0.15, 0.55, 0.30], turret_reserve_sec = 4.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.65, upgrade_drive = 0.65, greed = 0.55, mobility_drive = 0.60, tech_rush = 0.65, aggression = 0.65, surgical_focus = 0.60, preservation = 0.60, opportunism = 0.65, risk_tolerance = 0.55 }
+
+[[archetypes]]
+id = "border_bully"
+weight = 1.0
+role = { turret_share = 0.55, target_speed = 115.0, army_mix = [0.25, 0.45, 0.30], turret_reserve_sec = 5.0, uses_reinforce = true, prefer_border_camp = true, prefer_node_snipe = false }
+character = { expand_drive = 0.65, upgrade_drive = 0.60, greed = 0.45, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, surgical_focus = 0.55, preservation = 0.45, opportunism = 0.75, risk_tolerance = 0.70 }
+
+[[archetypes]]
+id = "opportunist"
+weight = 1.0
+role = { turret_share = 0.30, target_speed = 130.0, army_mix = [0.30, 0.50, 0.20], turret_reserve_sec = 4.0, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_drive = 0.70, tech_rush = 0.60, aggression = 0.50, surgical_focus = 0.65, preservation = 0.75, opportunism = 0.95, risk_tolerance = 0.30 }
+
+[[archetypes]]
+id = "node_sniper"
+weight = 0.9
+role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.50, 0.35, 0.15], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
+character = { expand_drive = 0.50, upgrade_drive = 0.75, greed = 0.50, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, surgical_focus = 0.95, preservation = 0.65, opportunism = 0.60, risk_tolerance = 0.45 }
+
+[[archetypes]]
+id = "greedy_turtle"
+weight = 0.9
+role = { turret_share = 0.70, target_speed = 0.0, army_mix = [0.10, 0.50, 0.40], turret_reserve_sec = 8.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.60, upgrade_drive = 0.85, greed = 0.90, mobility_drive = 0.30, tech_rush = 0.70, aggression = 0.30, surgical_focus = 0.50, preservation = 0.85, opportunism = 0.45, risk_tolerance = 0.25 }

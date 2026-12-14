@@ -1,247 +1,206 @@
-//! Сетевой мост браузерного WASM: кодирование `ClientMsg`, декодирование `ServerMsg`,
-//! честный предикт стройки (`pending_cmds` + `last_ack_seq`) и хранение баз других игроков.
+//! Сетевой мост браузерного WASM (`NetClient`): конечные автоматы `NetSession` и `TeleportState`,
+//! единая очередь предикта (`PendingAction`) и полный сброс данных матча через `MatchData::default()`.
 //! Опирается на docs/network_and_meta.md §1 и docs/client_and_controls.md §1.
 
 use std::collections::VecDeque;
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{self, BaseGrid, Building, BuildingKind, RepairProgress, SlotId};
-use stratio_core::drone::{DroneKind, SquadTarget};
+use stratio_core::building::{
+    self, BaseGrid, Building, BuildingKind, ModuleState, RepairProgress, SlotId, TurretMode,
+};
+use stratio_core::drone::DroneKind;
 use stratio_core::economy::EconomyState;
 use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_protocol::{
-    BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, NetBuildingKind, NetDroneKind, NetSlot,
-    PROTOCOL_VERSION, ServerMsg,
+    AttractorSnapshot, BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, HitscanShot,
+    IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot,
+    PROTOCOL_VERSION, RedFogMarker, ServerMsg, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker,
 };
 
-use crate::camera::Camera;
+const MAX_QUEUE_LEN: usize = 64;
+const TELEPORT_SNAP_JUMP_DIST: f32 = 120.0;
+const TELEPORT_DONE_MIN_DIST: f32 = 40.0;
 
-/// Жёсткий верхний предел буфера неподтверждённых команд предикта (docs/client_and_controls.md §1),
-/// чтобы свайп при потере связи не раздувал память.
-const MAX_PENDING_CMDS: usize = 64;
-/// Верхний предел очереди исходящих пакетов `outbox`.
-const MAX_OUTBOX_PACKETS: usize = 64;
+/// Конечный автомат сетевой сессии (команды разрешены только в `Active`).
+pub enum NetSession {
+    Disconnected,
+    Joining,
+    Active { player_id: u32, centered_once: bool },
+    GameOver(String),
+}
 
-/// Тип локально предсказанной команды, ожидающей подтверждения сервером.
+/// Конечный автомат Гиперпрыжка на клиенте (для отзывчивости при пинге `200+` мс).
+#[derive(Clone, Copy, Default)]
+pub enum TeleportState {
+    #[default]
+    Idle,
+    Pending { seq: u32, target_x: f32, target_y: f32 },
+    Charging { target_x: f32, target_y: f32, remaining_sec: f32 },
+}
+
+/// Локально предсказываемое действие над своей базой (подтверждается по `last_ack_seq`).
 #[derive(Clone, Copy)]
-enum PendingAction {
+pub enum PendingAction {
     Build(SlotId, BuildingKind),
     Upgrade(SlotId),
     Repair(SlotId),
     Sell(SlotId),
     SetBarracksMode(SlotId, bool, DroneKind),
+    SetTurretMode(SlotId, TurretMode),
 }
 
-/// Одна неподтверждённая команда в очереди предикта.
+/// Результат разбора входящего пакета сервера.
+#[derive(Default)]
+pub struct PacketOutcome {
+    pub changed: bool,
+    pub recenter_camera: bool,
+    pub base_jumped: bool,
+    pub squad_update: Option<(bool, Option<(f32, f32)>)>,
+}
+
+/// Все данные текущего матча (сбрасываются целиком при переподключении/разрыве).
+#[derive(Default)]
+pub struct MatchData {
+    pub server_tick: u32,
+    /// Точный TPS сервера, присланный в последнем `ServerMsg::Pong`.
+    pub server_tps: f32,
+    pub score: u32,
+    pub under_attack: bool,
+    pub my_shield: Option<ShieldSnapshot>,
+    pub my_color_id: u8,
+    pub my_zone_radius: f32,
+    pub teleport: TeleportState,
+    pub other_bases: Vec<BaseSnapshot>,
+    pub drones: Vec<DroneSnapshot>,
+    pub attractors: Vec<AttractorSnapshot>,
+    pub hitscan_shots: Vec<HitscanShot>,
+    pub melee_hits: Vec<MeleeHit>,
+    pub top_leaders: Vec<TopLeaderMarker>,
+    pub intruder_pings: Vec<IntruderPing>,
+    pub red_fog: Vec<RedFogMarker>,
+    pub leaderboard: Vec<LeaderboardEntry>,
+}
+
 #[derive(Clone, Copy)]
 struct PendingCmd {
     seq: u32,
     action: PendingAction,
 }
 
-/// Сетевое состояние клиента (активно только при подключении по WebSocket `?dev=1`).
 pub struct NetClient {
-    online: bool,
-    my_player_id: Option<u32>,
-    centered_once: bool,
+    pub session: NetSession,
+    pub data: MatchData,
+    pub my_nickname: String,
+    pub rtt_ms: Option<u32>,
+    pub last_error: Option<String>,
+    default_zone_radius: f32,
     next_seq: u32,
-    rtt_ms: Option<u32>,
-    last_error: Option<String>,
-    /// Снимки баз всех остальных игроков в комнате (для отрисовки на арене).
-    other_bases: Vec<BaseSnapshot>,
-    /// Снимки всех живых дронов комнаты из последнего `WorldSnapshot`.
-    drones: Vec<DroneSnapshot>,
-    /// Ограниченная очередь неподтверждённых команд для повторного наката поверх `Snapshot`.
     pending_cmds: VecDeque<PendingCmd>,
-    /// Ограниченная очередь готовых бинарных пакетов `postcard` для отправки в WebSocket (`O(1)` pop_front).
     outbox: VecDeque<Vec<u8>>,
 }
 
 impl NetClient {
-    /// Создаёт оффлайн-состояние (локальная песочница без WebSocket).
-    pub fn new() -> Self {
+    pub fn new(balance: &BalanceConfig) -> Self {
+        let default_zone_radius = balance.world.zone_base_radius;
+        let data = MatchData { my_zone_radius: default_zone_radius, ..MatchData::default() };
         Self {
-            online: false,
-            my_player_id: None,
-            centered_once: false,
-            next_seq: 1,
+            session: NetSession::Disconnected,
+            data,
+            my_nickname: String::new(),
             rtt_ms: None,
             last_error: None,
-            other_bases: Vec::new(),
-            drones: Vec::new(),
+            default_zone_radius,
+            next_seq: 1,
             pending_cmds: VecDeque::new(),
             outbox: VecDeque::new(),
         }
     }
 
-    /// Переключает клиент в онлайн-режим и ставит в очередь первый пакет `ClientMsg::Join`.
     pub fn start_online(&mut self, nickname: &str) {
-        self.online = true;
-        self.my_player_id = None;
-        self.centered_once = false;
-        self.rtt_ms = None;
-        self.last_error = None;
-        self.other_bases.clear();
-        self.drones.clear();
-        self.pending_cmds.clear();
-        self.outbox.clear();
-
-        self.push_msg(&ClientMsg::Join {
+        self.reset_state(NetSession::Joining);
+        self.my_nickname = nickname.to_string();
+        self.push_raw(&ClientMsg::Join {
             protocol_version: PROTOCOL_VERSION,
             join_token: nickname.to_string(),
         });
     }
 
-    /// Сбрасывает сетевое состояние при закрытии WebSocket, очищая `outbox` и `pending_cmds`.
     pub fn on_disconnect(&mut self) {
-        self.online = false;
-        self.my_player_id = None;
-        self.centered_once = false;
-        self.rtt_ms = None;
-        self.other_bases.clear();
-        self.drones.clear();
-        self.pending_cmds.clear();
-        self.outbox.clear();
+        self.reset_state(NetSession::Disconnected);
     }
 
-    /// Возвращает `true`, если клиент работает в онлайн-режиме.
-    pub fn is_online(&self) -> bool {
-        self.online
+    pub fn is_active(&self) -> bool {
+        matches!(self.session, NetSession::Active { .. })
     }
 
-    /// Возвращает последний измеренный пинг (RTT в миллисекундах) или `-1`, если замера ещё не было.
-    pub fn rtt_ms(&self) -> i32 {
-        self.rtt_ms.map_or(-1, |ms| ms as i32)
-    }
-
-    /// Забирает последнюю ошибку от сервера (`ActionError`), если она пришла.
-    pub fn take_last_error(&mut self) -> Option<String> {
-        self.last_error.take()
-    }
-
-    /// Возвращает `player_id` текущего игрока в онлайн-сессии (если `Welcome` уже пришёл).
     pub fn my_player_id(&self) -> Option<u32> {
-        self.my_player_id
+        match self.session {
+            NetSession::Active { player_id, .. } => Some(player_id),
+            _ => None,
+        }
     }
 
-    /// Возвращает список чужих баз из последнего `WorldSnapshot`.
-    pub fn other_bases(&self) -> &[BaseSnapshot] {
-        &self.other_bases
+    pub fn is_teleport_busy(&self) -> bool {
+        !matches!(self.data.teleport, TeleportState::Idle)
     }
 
-    /// Возвращает список всех дронов из последнего `WorldSnapshot`.
-    pub fn drones(&self) -> &[DroneSnapshot] {
-        &self.drones
-    }
-
-    /// Забирает следующий готовый бинарный пакет для отправки через `WebSocket.send()` за O(1).
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
         self.outbox.pop_front()
     }
 
-    /// Кодирует пакет `ClientMsg::Ping` для периодического замера RTT.
     pub fn build_ping(now_ms: u32) -> Vec<u8> {
-        stratio_protocol::encode_client(&ClientMsg::Ping {
-            client_ts_ms: now_ms,
-        })
-        .unwrap_or_default()
+        stratio_protocol::encode_client(&ClientMsg::Ping { client_ts_ms: now_ms }).unwrap_or_default()
     }
 
-    /// Ставит в очередь команду стройки и запоминает её в `pending_cmds` для предикта.
-    pub fn queue_build(&mut self, slot: SlotId, kind: BuildingKind) {
-        if !self.online {
+    pub fn queue_predicted(&mut self, action: PendingAction) {
+        if !self.is_active() {
             return;
         }
         let seq = self.alloc_seq();
-        self.push_pending(seq, PendingAction::Build(slot, kind));
-        self.push_msg(&ClientMsg::Build {
-            seq,
-            slot: encode_slot(slot),
-            kind: encode_kind(kind),
-        });
+        if self.pending_cmds.len() >= MAX_QUEUE_LEN {
+            self.pending_cmds.pop_front();
+        }
+        self.pending_cmds.push_back(PendingCmd { seq, action });
+
+        let msg = match action {
+            PendingAction::Build(slot, kind) => ClientMsg::Build {
+                seq,
+                slot: encode_slot(slot),
+                kind: encode_kind(kind),
+            },
+            PendingAction::Upgrade(slot) => ClientMsg::Upgrade { seq, slot: encode_slot(slot) },
+            PendingAction::Repair(slot) => ClientMsg::Repair { seq, slot: encode_slot(slot) },
+            PendingAction::Sell(slot) => ClientMsg::Sell { seq, slot: encode_slot(slot) },
+            PendingAction::SetBarracksMode(slot, paused, dk) => ClientMsg::SetBarracksMode {
+                seq,
+                slot: encode_slot(slot),
+                paused,
+                drone_kind: NetDroneKind::from_u8(dk.to_u8()).unwrap_or(NetDroneKind::Raider),
+            },
+            PendingAction::SetTurretMode(slot, mode) => ClientMsg::SetTurretMode {
+                seq,
+                slot: encode_slot(slot),
+                mode: mode.to_u8(),
+            },
+        };
+        self.push_raw(&msg);
     }
 
-    /// Ставит в очередь команду апгрейда и запоминает её в `pending_cmds`.
-    pub fn queue_upgrade(&mut self, slot: SlotId) {
-        if !self.online {
+    pub fn send(&mut self, msg: &ClientMsg) {
+        if self.is_active() {
+            self.push_raw(msg);
+        }
+    }
+
+    pub fn send_base_teleport(&mut self, x: f32, y: f32) {
+        if !self.is_active() || self.is_teleport_busy() {
             return;
         }
         let seq = self.alloc_seq();
-        self.push_pending(seq, PendingAction::Upgrade(slot));
-        self.push_msg(&ClientMsg::Upgrade {
-            seq,
-            slot: encode_slot(slot),
-        });
+        self.data.teleport = TeleportState::Pending { seq, target_x: x, target_y: y };
+        self.push_raw(&ClientMsg::BaseTeleport { seq, x, y });
     }
 
-    /// Ставит в очередь команду ремонта и запоминает её в `pending_cmds`.
-    pub fn queue_repair(&mut self, slot: SlotId) {
-        if !self.online {
-            return;
-        }
-        let seq = self.alloc_seq();
-        self.push_pending(seq, PendingAction::Repair(slot));
-        self.push_msg(&ClientMsg::Repair {
-            seq,
-            slot: encode_slot(slot),
-        });
-    }
-
-    /// Ставит в очередь команду продажи и запоминает её в `pending_cmds`.
-    pub fn queue_sell(&mut self, slot: SlotId) {
-        if !self.online {
-            return;
-        }
-        let seq = self.alloc_seq();
-        self.push_pending(seq, PendingAction::Sell(slot));
-        self.push_msg(&ClientMsg::Sell {
-            seq,
-            slot: encode_slot(slot),
-        });
-    }
-
-    /// Ставит в очередь смену режима Казармы (пауза + тип дрона).
-    pub fn queue_barracks_mode(&mut self, slot: SlotId, paused: bool, drone_kind: DroneKind) {
-        if !self.online {
-            return;
-        }
-        let seq = self.alloc_seq();
-        self.push_pending(seq, PendingAction::SetBarracksMode(slot, paused, drone_kind));
-        self.push_msg(&ClientMsg::SetBarracksMode {
-            seq,
-            slot: encode_slot(slot),
-            paused,
-            drone_kind: encode_drone_kind(drone_kind),
-        });
-    }
-
-    /// Отправляет приказ отряду дронов лететь в точку `(x, y)`.
-    pub fn send_squad_order_point(&mut self, x: f32, y: f32) {
-        if !self.online {
-            return;
-        }
-        self.push_msg(&ClientMsg::SquadOrderPoint { x, y });
-    }
-
-    /// Отправляет переключение тумблера «Автоподкрепление».
-    pub fn send_auto_reinforce(&mut self, enabled: bool) {
-        if !self.online {
-            return;
-        }
-        self.push_msg(&ClientMsg::SquadSetAutoReinforce { enabled });
-    }
-
-    /// Отправляет команду «Домой» (отзыв всех дронов в гарнизон).
-    pub fn send_recall_home(&mut self) {
-        if !self.online {
-            return;
-        }
-        self.push_msg(&ClientMsg::SquadRecallHome);
-    }
-
-    /// Обрабатывает входящий бинарный пакет от сервера (`ServerMsg`).
-    /// Возвращает `true`, если изменилось визуальное состояние арены (нужно перерисовать базу/камеру).
-    #[allow(clippy::too_many_arguments)]
     pub fn on_server_packet(
         &mut self,
         bytes: &[u8],
@@ -249,122 +208,121 @@ impl NetClient {
         base: &mut BaseGrid,
         economy: &mut EconomyState,
         base_origin: &mut (f32, f32),
-        auto_reinforce: &mut bool,
-        squad_target: &mut SquadTarget,
-        camera: &mut Camera,
         balance: &BalanceConfig,
-    ) -> bool {
+    ) -> PacketOutcome {
         let Ok(msg) = stratio_protocol::decode_server(bytes) else {
-            return false;
+            return PacketOutcome::default();
         };
-
         match msg {
             ServerMsg::Welcome { player_id, .. } => {
-                self.my_player_id = Some(player_id);
-                false
+                self.session = NetSession::Active { player_id, centered_once: false };
+                PacketOutcome::default()
             }
-            ServerMsg::Pong { client_ts_ms, .. } => {
+            ServerMsg::Pong { client_ts_ms, server_tps, .. } => {
                 self.rtt_ms = Some(now_ms.saturating_sub(client_ts_ms));
-                false
+                self.data.server_tps = server_tps;
+                PacketOutcome::default()
+            }
+            ServerMsg::MatchLeaderboard { entries } => {
+                self.data.leaderboard = entries;
+                PacketOutcome::default()
+            }
+            ServerMsg::GameOver { score, survival_sec, kills, buildings_destroyed, reason } => {
+                self.session = NetSession::GameOver(format!(
+                    "{reason}\nОчки: {score} | Убийств: {kills} | Модулей: {buildings_destroyed} | Время: {survival_sec} с"
+                ));
+                PacketOutcome { changed: true, ..PacketOutcome::default() }
             }
             ServerMsg::ActionError { seq, code } => {
                 if seq > 0 {
                     self.pending_cmds.retain(|cmd| cmd.seq != seq);
+                    if matches!(self.data.teleport, TeleportState::Pending { seq: s, .. } if s == seq) {
+                        self.data.teleport = TeleportState::Idle;
+                    }
                 }
                 self.last_error = Some(format_error_code(code, seq));
-                false
+                PacketOutcome::default()
             }
             ServerMsg::Snapshot(snap) => {
                 economy.energy = snap.energy;
                 economy.essence = snap.essence;
-                *auto_reinforce = snap.auto_reinforce;
-                *squad_target = match snap.squad_target {
-                    Some((x, y)) => SquadTarget::Point { x, y },
-                    None => SquadTarget::None,
-                };
-                self.drones = snap.drones;
-                self.other_bases.clear();
+                self.data.server_tick = snap.tick;
+                self.data.score = snap.score;
+                self.data.under_attack = snap.under_attack;
+                self.data.drones = snap.drones;
+                self.data.attractors = snap.attractors;
+                self.data.hitscan_shots.extend(snap.hitscan_shots);
+                self.data.melee_hits.extend(snap.melee_hits);
+                self.data.top_leaders = snap.top_leaders;
+                self.data.intruder_pings = snap.intruder_pings;
+                self.data.red_fog = snap.red_fog;
+                self.data.other_bases.clear();
 
+                let my_id = self.my_player_id();
                 let mut applied_mine = false;
-                for entry in snap.bases {
-                    if Some(entry.player_id) == self.my_player_id {
-                        *base_origin = (entry.x, entry.y);
-                        let recenter = !self.centered_once;
-                        self.centered_once = true;
-                        camera.set_base_origin(entry.x, entry.y, recenter);
+                let mut out = PacketOutcome {
+                    changed: true,
+                    squad_update: Some((snap.auto_reinforce, snap.squad_target)),
+                    ..PacketOutcome::default()
+                };
 
-                        let buildings = entry
-                            .buildings
-                            .iter()
-                            .filter_map(|b| {
-                                let slot = decode_slot(b.slot)?;
-                                Some((
-                                    slot,
-                                    Building {
-                                        kind: decode_kind(b.kind),
-                                        level: b.level,
-                                        hp: b.hp,
-                                        max_hp: b.max_hp,
-                                        energy_invested: b.energy_invested,
-                                        essence_invested: b.essence_invested,
-                                        repair: b.repair.map(|r| RepairProgress {
-                                            remaining_hp: r.remaining_hp,
-                                            hp_per_sec: r.hp_per_sec,
-                                        }),
-                                        barracks_paused: b.barracks_paused,
-                                        barracks_drone: decode_drone_kind(b.barracks_drone),
-                                        spawn_timer_sec: 0.0,
-                                    },
-                                ))
-                            })
-                            .collect();
-                        let ruins = entry
-                            .ruins
-                            .iter()
-                            .filter_map(|r| Some((decode_slot(r.slot)?, r.remaining_sec)))
-                            .collect();
-                        base.apply_snapshot(buildings, ruins, balance);
+                for entry in snap.bases {
+                    if Some(entry.player_id) == my_id {
+                        let prev_origin = *base_origin;
+                        let prev_tp_busy = self.is_teleport_busy();
+                        *base_origin = (entry.x, entry.y);
+                        self.data.my_shield = entry.shield;
+                        self.data.my_color_id = entry.color_id;
+                        self.data.my_zone_radius = entry.zone_radius;
+                        self.data.teleport =
+                            reconcile_teleport(self.data.teleport, entry.teleport, snap.last_ack_seq);
+
+                        let curr_tp_busy = self.is_teleport_busy();
+                        let dist = (entry.x - prev_origin.0).hypot(entry.y - prev_origin.1);
+                        if let NetSession::Active { centered_once, .. } = &mut self.session {
+                            out.recenter_camera = !*centered_once;
+                            let tp_done = prev_tp_busy && !curr_tp_busy && dist > TELEPORT_DONE_MIN_DIST;
+                            out.base_jumped =
+                                *centered_once && (tp_done || dist > TELEPORT_SNAP_JUMP_DIST);
+                            *centered_once = true;
+                        }
+                        apply_my_base_snapshot(&entry, base, balance);
                         applied_mine = true;
                     } else {
-                        self.other_bases.push(entry);
+                        self.data.other_bases.push(entry);
                     }
                 }
 
-                // Удаляем команды, которые сервер уже подтвердил (`seq <= last_ack_seq`),
-                // и повторно накатываем (replay) оставшиеся неподтверждённые команды поверх снимка,
-                // чтобы локальный предикт стройки не мигал и не откатывался каждые 50 мс.
                 self.pending_cmds.retain(|cmd| cmd.seq > snap.last_ack_seq);
                 if applied_mine {
                     self.replay_pending(base, economy, balance);
                 }
-                true
+                out
             }
         }
     }
 
-    /// Повторно применяет неподтверждённые команды из `pending_cmds` поверх авторитетного снимка.
-    fn replay_pending(
-        &self,
-        base: &mut BaseGrid,
-        economy: &mut EconomyState,
-        balance: &BalanceConfig,
-    ) {
+    fn reset_state(&mut self, next_session: NetSession) {
+        self.session = next_session;
+        self.data = MatchData { my_zone_radius: self.default_zone_radius, ..MatchData::default() };
+        self.rtt_ms = None;
+        self.last_error = None;
+        self.pending_cmds.clear();
+        self.outbox.clear();
+    }
+
+    fn replay_pending(&self, base: &mut BaseGrid, economy: &mut EconomyState, balance: &BalanceConfig) {
         for cmd in &self.pending_cmds {
             match cmd.action {
-                PendingAction::Build(slot, kind) => {
-                    building::build(base, economy, slot, kind, balance);
+                PendingAction::Build(s, k) => { let _ = building::build(base, economy, s, k, balance); }
+                PendingAction::Upgrade(s) => { let _ = building::upgrade(base, economy, s, balance); }
+                PendingAction::Repair(s) => { let _ = building::start_repair(base, economy, s, balance); }
+                PendingAction::Sell(s) => { let _ = building::sell(base, economy, s, balance); }
+                PendingAction::SetBarracksMode(s, p, d) => {
+                    let _ = building::set_barracks_mode(base, s, p, d, balance);
                 }
-                PendingAction::Upgrade(slot) => {
-                    building::upgrade(base, economy, slot, balance);
-                }
-                PendingAction::Repair(slot) => {
-                    building::start_repair(base, economy, slot, balance);
-                }
-                PendingAction::Sell(slot) => {
-                    building::sell(base, economy, slot, balance);
-                }
-                PendingAction::SetBarracksMode(slot, paused, kind) => {
-                    building::set_barracks_mode(base, slot, paused, kind, balance);
+                PendingAction::SetTurretMode(s, m) => {
+                    let _ = building::set_turret_mode(base, s, m, balance);
                 }
             }
         }
@@ -376,16 +334,9 @@ impl NetClient {
         seq
     }
 
-    fn push_pending(&mut self, seq: u32, action: PendingAction) {
-        if self.pending_cmds.len() >= MAX_PENDING_CMDS {
-            self.pending_cmds.pop_front();
-        }
-        self.pending_cmds.push_back(PendingCmd { seq, action });
-    }
-
-    fn push_msg(&mut self, msg: &ClientMsg) {
+    fn push_raw(&mut self, msg: &ClientMsg) {
         if let Ok(bytes) = stratio_protocol::encode_client(msg) {
-            if self.outbox.len() >= MAX_OUTBOX_PACKETS {
+            if self.outbox.len() >= MAX_QUEUE_LEN {
                 self.outbox.pop_front();
             }
             self.outbox.push_back(bytes);
@@ -393,7 +344,6 @@ impl NetClient {
     }
 }
 
-/// Переводит `NetSlot` в локальный `SlotId` (используется и при отрисовке чужих баз).
 pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
     match slot {
         NetSlot::Full { q, r } => Some(SlotId::Full(AxialCoord { q, r })),
@@ -403,54 +353,78 @@ pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
     }
 }
 
-/// Переводит `NetBuildingKind` в `BuildingKind`.
-pub fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
-    match kind {
-        NetBuildingKind::Hq => BuildingKind::Hq,
-        NetBuildingKind::Generator => BuildingKind::Generator,
-        NetBuildingKind::Turret => BuildingKind::Turret,
-        NetBuildingKind::Barracks => BuildingKind::Barracks,
-        NetBuildingKind::Node => BuildingKind::Node,
-        NetBuildingKind::Engine => BuildingKind::Engine,
+pub fn encode_slot(slot: SlotId) -> NetSlot {
+    match slot {
+        SlotId::Full(c) => NetSlot::Full { q: c.q, r: c.r },
+        SlotId::Rhombus(c, r) => NetSlot::Rhombus { q: c.q, r: c.r, sector: r as u8 },
     }
 }
 
-fn encode_slot(slot: SlotId) -> NetSlot {
-    match slot {
-        SlotId::Full(c) => NetSlot::Full { q: c.q, r: c.r },
-        SlotId::Rhombus(c, r) => NetSlot::Rhombus {
-            q: c.q,
-            r: c.r,
-            sector: r as u8,
-        },
-    }
+pub fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
+    BuildingKind::from_u8(kind.to_u8()).unwrap_or(BuildingKind::Hq)
 }
 
 fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
-    match kind {
-        BuildingKind::Hq => NetBuildingKind::Hq,
-        BuildingKind::Generator => NetBuildingKind::Generator,
-        BuildingKind::Turret => NetBuildingKind::Turret,
-        BuildingKind::Barracks => NetBuildingKind::Barracks,
-        BuildingKind::Node => NetBuildingKind::Node,
-        BuildingKind::Engine => NetBuildingKind::Engine,
+    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
+}
+
+fn reconcile_teleport(cur: TeleportState, srv: Option<TeleportSnapshot>, ack: u32) -> TeleportState {
+    if let Some(tp) = srv {
+        return TeleportState::Charging {
+            target_x: tp.target_x,
+            target_y: tp.target_y,
+            remaining_sec: tp.remaining_sec,
+        };
+    }
+    match cur {
+        TeleportState::Pending { seq, .. } if ack < seq => cur,
+        _ => TeleportState::Idle,
     }
 }
 
-pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    match kind {
-        NetDroneKind::Raider => DroneKind::Raider,
-        NetDroneKind::Shooter => DroneKind::Shooter,
-        NetDroneKind::Titan => DroneKind::Titan,
-    }
-}
-
-fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    match kind {
-        DroneKind::Raider => NetDroneKind::Raider,
-        DroneKind::Shooter => NetDroneKind::Shooter,
-        DroneKind::Titan => NetDroneKind::Titan,
-    }
+fn apply_my_base_snapshot(entry: &BaseSnapshot, base: &mut BaseGrid, balance: &BalanceConfig) {
+    let buildings = entry
+        .buildings
+        .iter()
+        .filter_map(|b| {
+            let slot = decode_slot(b.slot)?;
+            let kind = decode_kind(b.kind);
+            let state = match kind {
+                BuildingKind::Barracks => ModuleState::Barracks {
+                    paused: b.barracks_paused,
+                    drone: DroneKind::from_u8(b.barracks_drone.to_u8()).unwrap_or(DroneKind::Raider),
+                    spawn_timer_sec: 0.0,
+                },
+                BuildingKind::Turret => ModuleState::Turret {
+                    mode: TurretMode::from_u8(b.turret_mode).unwrap_or(TurretMode::Autocannon),
+                    cooldown_sec: 0.0,
+                },
+                _ => ModuleState::Passive,
+            };
+            Some((
+                slot,
+                Building {
+                    kind,
+                    level: b.level,
+                    hp: b.hp,
+                    max_hp: b.max_hp,
+                    energy_invested: b.energy_invested,
+                    essence_invested: b.essence_invested,
+                    repair: b.repair.map(|r| RepairProgress {
+                        remaining_hp: r.remaining_hp,
+                        hp_per_sec: r.hp_per_sec,
+                    }),
+                    state,
+                },
+            ))
+        })
+        .collect();
+    let ruins = entry
+        .ruins
+        .iter()
+        .filter_map(|r| Some((decode_slot(r.slot)?, r.remaining_sec)))
+        .collect();
+    base.apply_snapshot(buildings, ruins, balance);
 }
 
 fn format_error_code(code: ErrorCode, seq: u32) -> String {
@@ -462,7 +436,7 @@ fn format_error_code(code: ErrorCode, seq: u32) -> String {
         ErrorCode::NotEnoughResources => "NotEnoughResources",
     };
     if seq == 0 {
-        format!("Join error: {label}")
+        format!("Action rejected: {label}")
     } else {
         format!("Action #{seq} rejected: {label}")
     }

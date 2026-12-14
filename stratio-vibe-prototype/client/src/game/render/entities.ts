@@ -660,21 +660,31 @@ export function drawProjectiles(
       ctx.fill();
       ctx.stroke();
     } else if (p.kind === 2) {
-      // Plasma mortar orb
-      ctx.fillStyle = isOwn ? "rgba(56, 189, 248, 0.28)" : isHive ? "rgba(74, 222, 128, 0.28)" : "rgba(251, 113, 133, 0.28)";
+      // Plasma ball lightning: wide pulsing radiation aura + glowing core
+      const pulse = 1 + 0.06 * Math.sin(performance.now() * 0.015 + p.id);
+      const auraR = 72 * pulse;
+      ctx.fillStyle = isOwn ? "rgba(56, 189, 248, 0.11)" : isHive ? "rgba(74, 222, 128, 0.11)" : "rgba(251, 113, 133, 0.11)";
+      ctx.strokeStyle = isOwn ? "rgba(56, 189, 248, 0.42)" : isHive ? "rgba(74, 222, 128, 0.42)" : "rgba(251, 113, 133, 0.42)";
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
-      ctx.arc(x, y, 10, 0, Math.PI * 2);
+      ctx.arc(x, y, auraR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isOwn ? "rgba(56, 189, 248, 0.34)" : isHive ? "rgba(74, 222, 128, 0.34)" : "rgba(251, 113, 133, 0.34)";
+      ctx.beginPath();
+      ctx.arc(x, y, 13 * pulse, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = isOwn ? "#38bdf8" : isHive ? "#4ade80" : "#fb7185";
       ctx.strokeStyle = "#0e1013";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(x, y, 6.2, 0, Math.PI * 2);
+      ctx.arc(x, y, 7.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = "#f0f9ff";
       ctx.beginPath();
-      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+      ctx.arc(x, y, 3.0, 0, Math.PI * 2);
       ctx.fill();
     } else if (p.kind === 3) {
       // Siege railgun slug

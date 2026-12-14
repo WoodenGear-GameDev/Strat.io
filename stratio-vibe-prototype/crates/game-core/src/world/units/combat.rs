@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::telemetry::DST_BUILDING_OFFSET;
-use crate::types::{EntityId, PlayerId, Projectile, Unit};
+use crate::types::{PlayerId, Projectile, Unit};
 
 use super::super::hex::polar_move_dir;
 use super::super::World;
@@ -48,7 +48,7 @@ impl World {
                         new_projectiles.push(Projectile {
                             id: 0,
                             owner_id: u.owner_id,
-                            kind: 2,
+                            kind: 1,
                             src_tag: u.kind,
                             x: u.x,
                             y: u.y,
@@ -64,6 +64,7 @@ impl World {
                             splash_radius: 0.0,
                             splash_dmg_ratio: 0.0,
                             building_dmg_mult: 1.0,
+                            aura_tick_acc: 0.0,
                         });
                     } else {
                         unit_damage_events.push((ti, damage, u.owner_id, u.kind));
@@ -127,7 +128,7 @@ impl World {
                         new_projectiles.push(Projectile {
                             id: 0,
                             owner_id: u.owner_id,
-                            kind: 2,
+                            kind: 1,
                             src_tag: u.kind,
                             x: u.x,
                             y: u.y,
@@ -143,6 +144,7 @@ impl World {
                             splash_radius: 0.0,
                             splash_dmg_ratio: 0.0,
                             building_dmg_mult: 1.0,
+                            aura_tick_acc: 0.0,
                         });
                     } else {
                         building_damage_events.push((bi, b_dmg, u.owner_id, u.kind));
@@ -167,7 +169,6 @@ impl World {
         (vx, vy)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_unit_collisions(
         i: usize,
         u: &mut Unit,
@@ -175,10 +176,6 @@ impl World {
         my_r: f32,
         max_sep_query: f32,
         max_b_coll_r: f32,
-        coll_bounce_building: f32,
-        strict_manual: bool,
-        target_bid: EntityId,
-        is_bypassing: bool,
     ) {
         let ux0 = u.x;
         let uy0 = u.y;
@@ -234,7 +231,7 @@ impl World {
             let mut pushed = false;
             ctx.b_grid
                 .for_each_in_radius(ux1, uy1, max_b_coll_r, |bi, bx, by, _d2| {
-                    let Some((bid, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
+                    let Some((_, b_owner, _, _, br, bhp, _)) = ctx.building_snapshot[bi] else {
                         return;
                     };
                     if bhp == 0 || b_owner == u.owner_id {
@@ -256,15 +253,7 @@ impl World {
                         pushed = true;
 
                         let radial_kb = u.knockback_vx * nx + u.knockback_vy * ny;
-                        let is_target_b = !is_bypassing && target_bid != 0 && bid == target_bid;
-                        if !strict_manual && is_target_b {
-                            let bounce = coll_bounce_building;
-                            if radial_kb < bounce {
-                                let add = bounce - radial_kb;
-                                u.knockback_vx += nx * add;
-                                u.knockback_vy += ny * add;
-                            }
-                        } else if radial_kb < 0.0 {
+                        if radial_kb < 0.0 {
                             u.knockback_vx -= nx * radial_kb;
                             u.knockback_vy -= ny * radial_kb;
                         }
@@ -313,7 +302,9 @@ impl World {
         {
             let units = &mut self.units;
             let buildings = &mut self.buildings;
+            let players_ref = &self.players;
             let attractor_damage = &mut self.attractor_damage;
+            let hive_hq_damage = &mut self.hive_hq_damage;
 
             for (ti, dmg, attacker, src_kind) in unit_damage_events {
                 if let Some(target) = units.get_mut(ti) {
@@ -356,6 +347,13 @@ impl World {
                     } else if target.owner_id != 0 {
                         damaged_owners.insert(target.owner_id, attacker);
                         if target.kind == 0 && dealt > 0 {
+                            if players_ref.get(&target.owner_id).is_some_and(|pl| pl.is_hive) {
+                                *hive_hq_damage
+                                    .entry(target.id)
+                                    .or_default()
+                                    .entry(attacker)
+                                    .or_insert(0) += u32::from(dealt);
+                            }
                             hq_dmg_by_owner.push((target.owner_id, u32::from(dealt), false));
                         }
                     }

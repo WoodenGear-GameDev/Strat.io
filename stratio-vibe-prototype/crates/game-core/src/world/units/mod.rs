@@ -4,36 +4,17 @@ mod squads;
 mod targeting;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
 
 use crate::spatial::SpatialGrid;
 use crate::types::{EntityId, PlayerId, PlayerState};
 
 use super::{BuildingSnap, UnitSnap};
 
-#[inline]
-pub(super) fn formation_offset(slot: u16) -> (f32, f32) {
-    static TABLE: OnceLock<[(f32, f32); 64]> = OnceLock::new();
-    let tbl = TABLE.get_or_init(|| {
-        std::array::from_fn(|s| {
-            if s == 0 {
-                (0.0, 0.0)
-            } else {
-                let angle = (s as f32) * 2.399963_f32;
-                let r = 28.0 * (s as f32).sqrt();
-                (angle.cos() * r, angle.sin() * r)
-            }
-        })
-    });
-    let idx = usize::from(slot);
-    if idx < tbl.len() {
-        tbl[idx]
-    } else {
-        let angle = (slot as f32) * 2.399963_f32;
-        let r = 28.0 * (slot as f32).sqrt();
-        (angle.cos() * r, angle.sin() * r)
-    }
-}
+pub(super) type BuildingTarget = (EntityId, usize, PlayerId, f32, f32, f32, u8);
+
+pub(super) const ORDER_ENGAGE_R: f32 = 220.0;
+pub(super) const ORDER_SEARCH_R: f32 = 260.0;
+pub(super) const ORDER_LEASH_R: f32 = 300.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct PatrolZone {
@@ -45,6 +26,7 @@ pub(super) struct PatrolZone {
 
 pub(super) struct UnitStepCtx<'a> {
     pub aggro_r: f32,
+    pub map_r: f32,
     pub ring1_r2: f32,
     pub players: &'a HashMap<PlayerId, PlayerState>,
     pub grid: &'a SpatialGrid,
@@ -55,6 +37,8 @@ pub(super) struct UnitStepCtx<'a> {
     pub unit_hostile_to: &'a [PlayerId],
     pub building_shooting_owner: &'a [PlayerId],
     pub hostile_turret_senders: &'a HashSet<(PlayerId, PlayerId)>,
+    pub focus_targets: &'a HashMap<(PlayerId, u8), BuildingTarget>,
+    pub shielded_zones: &'a [(PlayerId, f32, f32, f32)],
 }
 
 impl UnitStepCtx<'_> {
