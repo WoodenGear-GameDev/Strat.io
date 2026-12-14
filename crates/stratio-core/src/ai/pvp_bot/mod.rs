@@ -76,6 +76,12 @@ impl PvpBotState {
             rng_seed: world::mix_seed(match_seed ^ PVP_BOT_SALT),
         }
     }
+
+    /// Возвращает индекс архетипа живого (или только что погибшего в этом тике) PvP-бота
+    /// в `balance.ai.archetypes`, либо `None`, если `bot_id` не является PvP-ботом.
+    pub fn archetype_index(&self, bot_id: u32) -> Option<usize> {
+        self.memories.get(&bot_id).map(|mem| mem.archetype_idx)
+    }
 }
 
 /// Выполняет шаг восприятия и принятия решений (`1` команда за цикл) для всех живых PvP-ботов.

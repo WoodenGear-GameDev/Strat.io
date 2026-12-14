@@ -33,6 +33,11 @@ impl AiState {
             pvp: pvp_bot::PvpBotState::with_seed(match_seed),
         }
     }
+
+    /// Возвращает индекс архетипа PvP-бота `player_id` в `balance.ai.archetypes` (для отчётов/логов).
+    pub fn bot_archetype_index(&self, player_id: u32) -> Option<usize> {
+        self.pvp.archetype_index(player_id)
+    }
 }
 
 /// Фаза 1 тика: собирает игровые команды ИИ (`GameCommand`) и системные действия директора (`RoomAction`).
