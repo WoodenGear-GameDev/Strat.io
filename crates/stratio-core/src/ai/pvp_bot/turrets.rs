@@ -27,7 +27,7 @@ pub fn pick_action(
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let in_combat = base.last_attacked_sec < 4.0;
+    let in_combat = base.combat.last_attacked_sec < 4.0;
     let cap = economy::energy_cap(&base.grid, balance).max(1.0);
     let low_energy = in_combat && base.economy.energy < cap * balance.ai.tactics.turret_low_energy_ratio;
 

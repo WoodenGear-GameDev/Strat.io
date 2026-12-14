@@ -1,12 +1,17 @@
 //! Гиперпрыжок базы: формула цены, валидация точки, зарядка `1.05` с и стягивание патруля.
 //! Опирается на docs/architecture.md §7 и §8.
 
-use crate::building::{BaseGrid, BuildingKind};
+use std::collections::HashMap;
+
+use crate::building::{ActionError, BaseGrid, BuildingKind};
+use crate::combat::BaseShield;
 use crate::config::BalanceConfig;
 use crate::drone::{Drone, DroneState};
 use crate::grid;
+use crate::world::PlayerBase;
 
-use super::push::BaseDisk;
+use super::engine::BaseMotion;
+use super::push::{self, BaseDisk};
 use super::rings;
 
 /// Круг обзора для проверки `has_vision_at` при валидации точки Гиперпрыжка и тумана войны.
@@ -15,6 +20,58 @@ pub struct VisionArea {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
+}
+
+/// Пытается запустить зарядку Гиперпрыжка (`1.05` с): проверяет обзор, клиренсы и Энергию,
+/// списывает цену, немедленно сбрасывает щит и переводит `motion` в `BaseMotion::Teleporting`.
+pub fn start_teleport(
+    bases: &mut HashMap<u32, PlayerBase>,
+    drones: &[Drone],
+    player_id: u32,
+    to_x: f32,
+    to_y: f32,
+    balance: &BalanceConfig,
+) -> Result<(), ActionError> {
+    let Some(base) = bases.get(&player_id) else {
+        return Err(ActionError::InvalidSlot);
+    };
+    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
+        return Err(ActionError::InvalidSlot);
+    }
+
+    let vision = collect_player_vision(player_id, base.x, base.y, &base.grid, drones, balance);
+    let mut all_disks = Vec::new();
+    for (&id, other) in bases.iter() {
+        if id != player_id {
+            all_disks.extend(push::collect_base_disks(
+                id,
+                other.x,
+                other.y,
+                &other.grid,
+                balance,
+            ));
+        }
+    }
+    if !can_teleport_to(player_id, &base.grid, to_x, to_y, &vision, &all_disks, balance) {
+        return Err(ActionError::InvalidSlot);
+    }
+
+    let cost = teleport_cost(&base.grid, base.x, base.y, to_x, to_y, balance);
+    let Some(base_mut) = bases.get_mut(&player_id) else {
+        return Err(ActionError::InvalidSlot);
+    };
+    if base_mut.economy.energy < cost {
+        return Err(ActionError::NotEnoughResources);
+    }
+
+    base_mut.economy.energy -= cost;
+    base_mut.combat.shield = BaseShield::None;
+    base_mut.motion = BaseMotion::Teleporting {
+        target_x: to_x,
+        target_y: to_y,
+        remaining_sec: balance.world.teleport_charge_sec,
+    };
+    Ok(())
 }
 
 /// Вычисляет стоимость Гиперпрыжка в Энергии по формуле прототипа:

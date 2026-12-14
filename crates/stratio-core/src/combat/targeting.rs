@@ -76,7 +76,7 @@ pub fn pick_turret_target(
     let owner_id = owner_base.id;
 
     // 1. Ручной фокус (если простреливается и в дальности).
-    if let Some(focus) = owner_base.manual_focus
+    if let Some(focus) = owner_base.combat.manual_focus
         && let Some(hit) =
             resolve_focused_hit(owner_id, focus, turret_x, turret_y, range, bases, balance)
     {
@@ -169,7 +169,7 @@ pub fn pick_aggro_target(
     if let Some(focus) = focus_building
         && focus.owner_id != drone.owner_id
         && let Some(tb) = bases.get(&focus.owner_id)
-        && !tb.shield.is_active()
+        && !tb.combat.has_shield()
         && tb.grid.buildings().get(&focus.slot).is_some_and(|b| b.hp > 0.0)
     {
         return Some(building_world_pos(tb, focus.slot, hex_size));
@@ -223,7 +223,7 @@ fn resolve_focused_hit(
         return None;
     }
     let target_base = bases.get(&focus.owner_id)?;
-    if target_base.shield.is_active() {
+    if target_base.combat.has_shield() {
         return None;
     }
     let hit_slot =
@@ -272,7 +272,7 @@ fn find_nearest_enemy_building(
     let mut best: Option<(TargetSlot, u8, f32)> = None;
 
     for (&other_id, other_base) in bases {
-        if other_id == owner_id || other_base.shield.is_active() {
+        if other_id == owner_id || other_base.combat.has_shield() {
             continue;
         }
         let welzl = other_base.grid.welzl();

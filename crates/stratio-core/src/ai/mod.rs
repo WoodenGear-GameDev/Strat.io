@@ -3,7 +3,7 @@
 //! а все изменения жизненного цикла комнаты идут строго через `RoomAction`.
 
 mod director;
-mod hive;
+pub mod hive;
 mod pvp_bot;
 
 use crate::config::BalanceConfig;

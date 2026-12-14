@@ -8,8 +8,8 @@ use std::f32::consts::TAU;
 use crate::building::BuildingKind;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone::DroneKind;
-use crate::movement;
-use crate::world::{BaseMotion, GameCommand, PlayerBase};
+use crate::movement::{self, BaseMotion};
+use crate::world::{GameCommand, PlayerBase};
 
 use super::perception::{self, BotView, Point, VisibleBase};
 use super::{BotMemory, next_unit_f32};
@@ -58,7 +58,7 @@ pub fn pick_teleport(
     }
 
     // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, динамический остаток энергии после прыжка).
-    if my_turrets >= 2 && mem.combat_ready && base.last_attacked_sec >= 2.0 {
+    if my_turrets >= 2 && mem.combat_ready && base.combat.last_attacked_sec >= 2.0 {
         let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
         let post_reserve = dynamic_attack_tp_reserve(base, balance);
         for vb in &view.visible_bases {
@@ -131,7 +131,7 @@ pub fn pick_move(
     // 1. Отход и кайт (`speed >= kite_min_speed = 55`).
     if speed >= tac.kite_min_speed {
         if let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance) {
-            if base.manual_focus.is_some() {
+            if base.combat.manual_focus.is_some() {
                 return Some(GameCommand::ClearFocus);
             }
             let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
@@ -139,7 +139,7 @@ pub fn pick_move(
             return issue_move_if_far(base, pt);
         }
         if !mem.combat_ready {
-            return base.manual_focus.map(|_| GameCommand::ClearFocus);
+            return base.combat.manual_focus.map(|_| GameCommand::ClearFocus);
         }
     }
 
@@ -306,7 +306,7 @@ fn find_visible_threat(
     if speed >= 120.0 || arch.character.preservation >= 0.40 {
         for d in &view.enemy_drones {
             if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= my_zr + 280.0
-                && (d.kind == DroneKind::Titan || base.last_attacked_sec < 2.0)
+                && (d.kind == DroneKind::Titan || base.combat.last_attacked_sec < 2.0)
             {
                 return Some(d.pos);
             }

@@ -69,10 +69,10 @@ fn step_hives(
     balance: &BalanceConfig,
     actions: &mut Vec<RoomAction>,
 ) {
-    // 1. Проверяем, какие привязанные Ульи погибли (исчезли из `world.bases()`).
+    // 1. Проверяем, какие привязанные Ульи погибли (исчезли из `world.bases`).
     for slot in &mut state.hive_slots {
         if let Some(id) = slot.base_id
-            && !world.bases().contains_key(&id)
+            && !world.bases.contains_key(&id)
         {
             slot.base_id = None;
             slot.respawn_timer_sec = balance.pve.hive.respawn_sec;
@@ -80,7 +80,7 @@ fn step_hives(
     }
 
     // 2. Привязываем свежезаспавненные базы Улья к свободным слотам.
-    for (&base_id, base) in world.bases() {
+    for (&base_id, base) in &world.bases {
         if !base.is_hive() {
             continue;
         }
@@ -122,8 +122,8 @@ fn step_bots(
     actions: &mut Vec<RoomAction>,
 ) {
     let dir = &balance.ai.director;
-    let humans = world.bases().values().filter(|b| b.is_human()).count();
-    let bots = world.bases().values().filter(|b| b.is_bot()).count();
+    let humans = world.bases.values().filter(|b| b.is_human()).count();
+    let bots = world.bases.values().filter(|b| b.is_bot()).count();
     let total = humans + bots;
 
     // Стартовое заполнение комнаты на первом тике, чтобы арена сразу была живой.
@@ -154,10 +154,10 @@ fn step_bots(
     if total > dir.target_participants && bots > 0 {
         // `f32::total_cmp` безопасно сравнивает float (обычный `Ord` для `f32` в Rust не реализован из-за `NaN`).
         let candidate = world
-            .bases()
+            .bases
             .values()
-            .filter(|b| b.is_bot() && b.last_attacked_sec >= dir.despawn_grace_sec)
-            .max_by(|a, b| a.last_attacked_sec.total_cmp(&b.last_attacked_sec));
+            .filter(|b| b.is_bot() && b.combat.last_attacked_sec >= dir.despawn_grace_sec)
+            .max_by(|a, b| a.combat.last_attacked_sec.total_cmp(&b.combat.last_attacked_sec));
 
         if let Some(bot) = candidate {
             actions.push(RoomAction::DespawnBot { player_id: bot.id });

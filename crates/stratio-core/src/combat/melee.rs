@@ -86,7 +86,7 @@ pub fn step_melee(
         let spec = balance.drones.spec(d.kind);
 
         for (&other_id, other_base) in bases.iter_mut() {
-            if other_id == d.owner_id || other_base.shield.is_active() {
+            if other_id == d.owner_id || other_base.combat.has_shield() {
                 continue;
             }
             let welzl = other_base.grid.welzl();
@@ -136,7 +136,7 @@ pub fn step_melee(
                 } else {
                     0.0
                 };
-                other_base.last_attacked_sec = 0.0;
+                other_base.combat.last_attacked_sec = 0.0;
                 d.attack_cooldown_sec = spec.attack_cooldown_sec;
                 d.recoil_vx = nx * spec.bounce_building;
                 d.recoil_vy = ny * spec.bounce_building;

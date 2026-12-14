@@ -28,7 +28,7 @@ pub fn pick_action(
     let cfg = &balance.ai.base_build;
     let ch = &arch.character;
     let hq_lv = base.grid.hq_level();
-    let in_combat = base.last_attacked_sec < balance.pve.hive.combat_pause_sec;
+    let in_combat = base.combat.last_attacked_sec < balance.pve.hive.combat_pause_sec;
     let reserve = economy_ai::compute_energy_reserve(base, arch, in_combat, balance);
     let spendable = (base.economy.energy - reserve).max(0.0);
     let cap = economy::energy_cap(&base.grid, balance).max(1.0);

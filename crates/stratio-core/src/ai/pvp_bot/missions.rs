@@ -113,7 +113,7 @@ pub fn pick_action(
 
     // 4. Синхронизация флага `SquadSetAutoReinforce` (строго по `BotView` + `seen_bases`).
     let want_reinforce = should_auto_reinforce(view, mem, arch, balance);
-    if base.auto_reinforce != want_reinforce {
+    if base.squad.auto_reinforce != want_reinforce {
         return Some((
             GameCommand::SquadSetAutoReinforce {
                 enabled: want_reinforce,
@@ -123,7 +123,7 @@ pub fn pick_action(
     }
 
     // 5. Исполнение миссии + слияние гарнизона (`>= 4` дронов дома при выключенном `auto_reinforce`).
-    let need_merge = !base.auto_reinforce
+    let need_merge = !base.squad.auto_reinforce
         && !squad_drones.is_empty()
         && garrison_count >= 4
         && garrison_count >= squad_drones.len();
@@ -257,7 +257,7 @@ fn execute_mission(
     let tac = &balance.ai.tactics;
     match mem.mission {
         SquadMission::DefendHome | SquadMission::Rally => {
-            if !matches!(base.squad_order, SquadOrder::None) {
+            if !matches!(base.squad.order, SquadOrder::None) {
                 return Some(GameCommand::SquadRecallHome);
             }
             None
@@ -273,7 +273,7 @@ fn execute_mission(
                 && let Some(slot) = pick_visible_target_module(vb, view, arch, is_hive, balance)
             {
                 let already = matches!(
-                    base.squad_order,
+                    base.squad.order,
                     SquadOrder::Active {
                         target: SquadTarget::Entity {
                             target_player_id,
@@ -306,9 +306,9 @@ fn execute_mission(
 fn recall_to_rally(base: &PlayerBase, mem: &mut BotMemory) -> Option<(GameCommand, bool)> {
     mem.mission = SquadMission::Rally;
     mem.mission_hold_sec = 2.0;
-    if base.auto_reinforce {
+    if base.squad.auto_reinforce {
         Some((GameCommand::SquadSetAutoReinforce { enabled: false }, false))
-    } else if !matches!(base.squad_order, SquadOrder::None) {
+    } else if !matches!(base.squad.order, SquadOrder::None) {
         Some((GameCommand::SquadRecallHome, false))
     } else {
         None
@@ -326,7 +326,7 @@ fn issue_point_order(
         && let SquadOrder::Active {
             target: SquadTarget::Point { x: cx, y: cy },
             ..
-        } = base.squad_order
+        } = base.squad.order
         && (cx - pos.x).hypot(cy - pos.y) < tac.order_antispam_dist
         && mem.last_order_age_sec < tac.order_antispam_sec
     {
@@ -500,7 +500,7 @@ fn is_mission_valid(
     seen_bases: &HashMap<u32, SeenBase>,
 ) -> bool {
     match mission {
-        SquadMission::DefendHome => view.me.last_attacked_sec < 4.0,
+        SquadMission::DefendHome => view.me.combat.last_attacked_sec < 4.0,
         SquadMission::ContestBeacon { attractor_id } => {
             view.attractors.iter().any(|a| a.id == attractor_id)
         }

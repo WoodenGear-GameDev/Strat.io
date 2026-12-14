@@ -164,7 +164,7 @@ pub fn step_hitscan(
         let owner_color = bases.get(&drone.owner_id).map_or(0, |b| b.color_id);
         let focus = bases.get(&drone.owner_id).and_then(|b| {
             if drone.state.is_squad() {
-                match b.squad_order.target() {
+                match b.squad.order.target() {
                     Some(SquadTarget::Entity {
                         target_player_id,
                         slot,
@@ -176,7 +176,7 @@ pub fn step_hitscan(
                     _ => None,
                 }
             } else {
-                b.manual_focus
+                b.combat.manual_focus
             }
         });
 
@@ -252,7 +252,7 @@ fn apply_hitscan_damage(
                 } else {
                     0.0
                 };
-                base.last_attacked_sec = 0.0;
+                base.combat.last_attacked_sec = 0.0;
                 hits.push(HitAttribution {
                     attacker_id,
                     x: pos.0,

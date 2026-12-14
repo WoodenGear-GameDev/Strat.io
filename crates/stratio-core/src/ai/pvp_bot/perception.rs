@@ -111,7 +111,7 @@ pub fn build_view<'a>(
         me.x,
         me.y,
         &me.grid,
-        world.drones(),
+        &world.drones.items,
         balance,
     );
     let pad = balance.world.server_fog_pad;
@@ -120,7 +120,8 @@ pub fn build_view<'a>(
     update_seen_bases(world, &visible_bases, &vision, pad, seen_bases, dt_sec, balance);
 
     let attractors = world
-        .attractors()
+        .attractors
+        .items
         .iter()
         .map(|a| VisibleAttractor {
             id: a.id,
@@ -132,7 +133,8 @@ pub fn build_view<'a>(
         })
         .collect();
     let red_fog = world
-        .red_fog()
+        .combat
+        .red_fog
         .iter()
         .map(|spot| Point { x: spot.x, y: spot.y })
         .collect();
@@ -184,7 +186,7 @@ fn collect_visible_drones(
 ) -> (Vec<VisibleDrone>, Vec<VisibleDrone>) {
     let mut mine = Vec::new();
     let mut enemies = Vec::new();
-    for d in world.drones() {
+    for d in &world.drones.items {
         let entry = VisibleDrone {
             kind: d.kind,
             state: d.state,
@@ -210,7 +212,7 @@ fn collect_visible_bases(
     let hex_size = balance.world.hex_size;
     let mut result = Vec::new();
 
-    for (&other_id, other) in world.bases() {
+    for (&other_id, other) in &world.bases {
         if other_id == me.id {
             continue;
         }
@@ -255,7 +257,7 @@ fn collect_visible_bases(
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с ней.
         let def_r = movement::zone_radius(other.grid.hq_level(), balance) + 220.0;
-        for d in world.drones() {
+        for d in &world.drones.items {
             if d.owner_id == other_id
                 && (d.x - other.x).hypot(d.y - other.y) <= def_r
                 && is_point_visible(d.x, d.y, vision, pad)
@@ -280,7 +282,7 @@ fn collect_visible_bases(
             hq_level: center_visible.then(|| other.grid.hq_level()),
             zone_radius: movement::zone_radius(other.grid.hq_level(), balance),
             is_hive: other.is_hive(),
-            has_shield: other.has_shield(),
+            has_shield: other.combat.has_shield(),
             visible_modules,
             visible_turret_count,
             visible_engine_count,
@@ -301,7 +303,7 @@ fn collect_top_leader_points(
 ) -> Vec<Point> {
     let min_score = balance.world.minimap_leader_min_score;
     let mut ranked: Vec<&PlayerBase> = world
-        .bases()
+        .bases
         .values()
         .filter(|b| !b.is_hive() && b.score >= min_score)
         .collect();
@@ -321,14 +323,14 @@ fn collect_intruder_ping_points(
     balance: &BalanceConfig,
 ) -> Vec<Point> {
     let mut pings = Vec::new();
-    for d in world.drones() {
+    for d in &world.drones.items {
         if d.owner_id == my_id {
             continue;
         }
-        let Some(owner) = world.bases().get(&d.owner_id) else {
+        let Some(owner) = world.bases.get(&d.owner_id) else {
             continue;
         };
-        if owner.shield.is_ring_pressure_immune() {
+        if owner.combat.shield.is_ring_pressure_immune() {
             continue;
         }
         let min_border = movement::min_ring_border(owner.grid.hq_level(), balance);
@@ -363,7 +365,7 @@ fn update_seen_bases(
                     && (vb.pos.x - entry.pos.x).hypot(vb.pos.y - entry.pos.y)
                         <= movement::zone_radius(entry.hq_level, balance) + pad
             });
-            still_there && world.bases().contains_key(&other_id)
+            still_there && world.bases.contains_key(&other_id)
         } else {
             true
         }

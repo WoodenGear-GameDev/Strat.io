@@ -89,10 +89,10 @@ pub fn step(
 
     state
         .memories
-        .retain(|id, _| world.bases().get(id).is_some_and(|b| b.is_bot()));
+        .retain(|id, _| world.bases.get(id).is_some_and(|b| b.is_bot()));
 
     let mut bot_ids: Vec<u32> = world
-        .bases()
+        .bases
         .values()
         .filter(|b| b.is_bot())
         .map(|b| b.id)
@@ -101,7 +101,7 @@ pub fn step(
 
     let pacing = &balance.ai.pacing;
     for bot_id in bot_ids {
-        let Some(base) = world.bases().get(&bot_id) else {
+        let Some(base) = world.bases.get(&bot_id) else {
             continue;
         };
         let mem = state.memories.entry(bot_id).or_insert_with(|| BotMemory {
@@ -135,7 +135,7 @@ pub fn step(
         let arch = &balance.ai.archetypes[mem.archetype_idx];
         let urgent_defend = is_urgent_home_threat(&view, mem, arch, balance);
         if urgent_defend
-            && !matches!(base.squad_order, SquadOrder::None)
+            && !matches!(base.squad.order, SquadOrder::None)
             && mem.mission != SquadMission::DefendHome
         {
             mem.focus = FocusArea::Squad;
