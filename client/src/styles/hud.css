@@ -908,3 +908,141 @@
     display: none;
   }
 }
+
+
+/* --- Базовый фон, канвас и системные оверлеи (миникарта, сеть, тост, телепорт, GameOver) --- */
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--md-surface);
+  font-family: "Inter", system-ui, -apple-system, sans-serif;
+}
+
+canvas {
+  display: block;
+  touch-action: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#minimap {
+  position: fixed;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  right: calc(12px + env(safe-area-inset-right));
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  border: 1px solid var(--md-outline-variant);
+  z-index: 10;
+  cursor: pointer;
+}
+
+#conn-banner {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: var(--md-radius-squircle);
+  border: 1px solid var(--md-error);
+  background: rgba(110, 34, 32, 0.94);
+  color: var(--md-on-error-container);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+#toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(150px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 18;
+  color: var(--md-on-error-container);
+  background: rgba(110, 34, 32, 0.94);
+  border: 1px solid var(--md-error);
+  padding: 6px 14px;
+  border-radius: var(--md-radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+#confirm-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(146px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 18;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: var(--md-radius-pill);
+  border: 1px solid var(--md-primary);
+  background: rgba(31, 34, 39, 0.94);
+  color: var(--md-on-surface);
+  font-size: 12px;
+  font-weight: 600;
+  pointer-events: auto;
+}
+
+#damage-vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  opacity: 0;
+  transition: opacity 0.2s;
+  box-shadow: inset 0 0 90px rgba(239, 68, 68, 0.75);
+}
+
+#damage-vignette.active {
+  opacity: 1;
+}
+
+#gameover-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(13, 14, 17, 0.86);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--md-on-surface);
+}
+
+.gameover-card {
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-error);
+  border-radius: var(--md-radius-card);
+  padding: 24px 28px;
+  text-align: center;
+  max-width: 360px;
+}
+
+.gameover-stats {
+  margin: 12px 0 18px;
+  color: var(--md-on-surface-variant);
+  white-space: pre-line;
+  line-height: 1.5;
+}
+
+.tool-cost {
+  font-size: 10px;
+  color: var(--md-on-surface-variant);
+  line-height: 1;
+}
+
+.tool-btn.unaffordable {
+  opacity: 0.48;
+}
