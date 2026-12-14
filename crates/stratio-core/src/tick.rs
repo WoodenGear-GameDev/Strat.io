@@ -1,10 +1,11 @@
 //! Оркестратор 6-фазного цикла симуляции тика `20` Гц (`docs/architecture.md` §8).
 //! Координирует подсистемы `pve`, `building`, `movement`, `drone`, `combat` и `vision` над `WorldState`.
 
-use crate::building;
+use crate::building::{self, BaseGrid};
 use crate::combat::{self, HitAttribution};
 use crate::config::BalanceConfig;
 use crate::drone;
+use crate::economy::EconomyState;
 use crate::movement;
 use crate::pve;
 use crate::vision;
@@ -29,6 +30,23 @@ pub fn step_tick_with_events(
     phase_destructions(world, &hits, dt_sec, balance, events);
 }
 
+/// Детерминированный локальный шаг одной базы: пассивный доход Энергии, плавный ремонт и руины.
+/// Переиспользуется и сервером (`phase_economy` на 20 Гц), и WASM-клиентом (`step_frame` на 60 FPS).
+pub fn step_base_local(
+    grid: &mut BaseGrid,
+    economy: &mut EconomyState,
+    is_hive: bool,
+    dt_sec: f32,
+    balance: &BalanceConfig,
+) {
+    let income = building::income_per_sec(grid, balance);
+    let cap = building::effective_energy_cap(grid, is_hive, balance);
+    economy.add_energy(income * dt_sec, cap);
+    economy.clamp_energy(cap);
+    building::step_repairs(grid, dt_sec);
+    building::step_ruins(grid, dt_sec);
+}
+
 /// Фаза 2: инкремент тика, очистка буферов боя, таймеры, щиты, доход, ремонты, руины, спавн Казарм и Аттракторы.
 pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfig) {
     world.tick = world.tick.wrapping_add(1);
@@ -40,13 +58,8 @@ pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfi
         base.combat.shield.tick(dt_sec);
         base.combat.last_attacked_sec = (base.combat.last_attacked_sec + dt_sec).min(999.0);
 
-        let income = building::income_per_sec(&base.grid, balance);
-        let cap = building::effective_energy_cap(&base.grid, base.is_hive(), balance);
-        base.economy.add_energy(income * dt_sec, cap);
-        base.economy.clamp_energy(cap);
-
-        building::step_repairs(&mut base.grid, dt_sec);
-        building::step_ruins(&mut base.grid, dt_sec);
+        let is_hive = base.is_hive();
+        step_base_local(&mut base.grid, &mut base.economy, is_hive, dt_sec, balance);
         drone::step_barracks_for_base(&mut world.drones, base, dt_sec, balance);
     }
 }

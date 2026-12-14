@@ -113,6 +113,7 @@ impl ClientApp {
                 self.s.mode = InteractionMode::neutral();
             }
             self.s.smoother.sync(SyncInput {
+                server_tick: self.s.net.data.server_tick,
                 my_id: self.s.net.my_player_id(),
                 my_origin: self.s.base_origin,
                 my_base: &self.s.base,
@@ -133,17 +134,21 @@ impl ClientApp {
     pub fn unit_hex_vertices(&self) -> Vec<f32> { views::unit_hex_vertices() }
     pub fn unit_rhombus_vertices(&self, sector: u8) -> Vec<f32> { views::unit_rhombus_vertices(sector) }
 
-    /// Покадровый шаг (60–144 FPS): сглаживание, камера, и единый `FrameView` для PixiJS.
+    /// Покадровый шаг (60–144 FPS): локальный тик базы, сглаживание, камера, и единый `FrameView`.
     pub fn step_frame(&mut self, dt_sec: f32) -> FrameView {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         tactics::step_hud_timers(&mut self.s, dt);
-        self.s.smoother.step(
-            dt,
-            self.s.net.my_player_id(),
-            self.s.base_origin,
-            &self.s.net.data.other_bases,
-            &self.s.net.data.drones,
-        );
+        if self.s.net.is_active() {
+            self.s.net.data.since_snapshot_sec += dt;
+            stratio_core::tick::step_base_local(
+                &mut self.s.base,
+                &mut self.s.economy,
+                false,
+                dt,
+                &self.s.balance,
+            );
+        }
+        self.s.smoother.step(dt);
         tactics::rebuild_vision_cache(&mut self.s);
 
         if let Some((dx, dy)) = self.s.controls.move_direction() {

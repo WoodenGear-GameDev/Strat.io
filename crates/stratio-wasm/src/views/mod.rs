@@ -171,21 +171,25 @@ fn build_vision_circles(s: &ClientState) -> Vec<f32> {
 
 fn build_attractors(s: &ClientState) -> Vec<AttractorView> {
     let total_telegraph = s.balance.pve.attractor.telegraph_sec.max(0.1);
+    let elapsed = s.net.data.since_snapshot_sec;
     s.net
         .data
         .attractors
         .iter()
-        .map(|a| AttractorView {
-            x: a.x,
-            y: a.y,
-            radius: a.radius,
-            hp_ratio: hp_ratio(a.hp, a.max_hp),
-            telegraph_progress: if a.telegraph_remaining_sec > 0.0 {
-                (1.0 - a.telegraph_remaining_sec / total_telegraph).clamp(0.01, 1.0)
-            } else {
-                0.0
-            },
-            ring: a.ring,
+        .map(|a| {
+            let rem = (a.telegraph_remaining_sec - elapsed).max(0.0);
+            AttractorView {
+                x: a.x,
+                y: a.y,
+                radius: a.radius,
+                hp_ratio: hp_ratio(a.hp, a.max_hp),
+                telegraph_progress: if a.telegraph_remaining_sec > 0.0 && rem > 0.0 {
+                    (1.0 - rem / total_telegraph).clamp(0.01, 1.0)
+                } else {
+                    0.0
+                },
+                ring: a.ring,
+            }
         })
         .collect()
 }
@@ -221,26 +225,35 @@ fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
 fn build_shields(s: &ClientState) -> Vec<ShieldView> {
     let w = &s.balance.world;
     let extra = w.shield_push_extra_radius;
+    let elapsed = s.net.data.since_snapshot_sec;
     let make = |origin: (f32, f32), zr: f32, is_mine: bool, sh: stratio_protocol::ShieldSnapshot| {
+        let rem = (sh.remaining_sec - elapsed).max(0.0);
+        if rem <= 0.0 {
+            return None;
+        }
         let max_sec = if sh.is_upgrade { w.hq_upgrade_shield_sec } else { w.spawn_protection_sec };
-        ShieldView {
+        Some(ShieldView {
             x: origin.0,
             y: origin.1,
             radius: zr + extra,
             is_mine,
             is_upgrade: sh.is_upgrade,
-            ratio: (sh.remaining_sec / max_sec.max(0.1)).clamp(0.0, 1.0),
-        }
+            ratio: (rem / max_sec.max(0.1)).clamp(0.0, 1.0),
+        })
     };
 
     let mut out = Vec::new();
-    if let Some(sh) = s.net.data.my_shield {
-        out.push(make(s.my_render_origin(), s.net.data.my_zone_radius, true, sh));
+    if let Some(sh) = s.net.data.my_shield
+        && let Some(view) = make(s.my_render_origin(), s.net.data.my_zone_radius, true, sh)
+    {
+        out.push(view);
     }
     for other in &s.net.data.other_bases {
         if let Some(sh) = other.shield {
             let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
-            out.push(make(origin, other.zone_radius, false, sh));
+            if let Some(view) = make(origin, other.zone_radius, false, sh) {
+                out.push(view);
+            }
         }
     }
     out
@@ -249,9 +262,11 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
 fn build_teleport(s: &ClientState) -> Option<TeleportView> {
     let origin = s.my_render_origin();
     let charge_sec = s.balance.world.teleport_charge_sec.max(0.1);
+    let elapsed = s.net.data.since_snapshot_sec;
     let (to_x, to_y, progress, valid) = match s.net.data.teleport {
         TeleportState::Charging { target_x, target_y, remaining_sec } => {
-            (target_x, target_y, (1.0 - remaining_sec / charge_sec).clamp(0.0, 1.0), true)
+            let rem = (remaining_sec - elapsed).max(0.0);
+            (target_x, target_y, (1.0 - rem / charge_sec).clamp(0.0, 1.0), true)
         }
         TeleportState::Pending { target_x, target_y, .. } => (target_x, target_y, 0.05, true),
         TeleportState::Idle => match s.mode {

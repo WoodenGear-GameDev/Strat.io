@@ -95,15 +95,13 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                 ));
             }
         }
+        let elapsed = s.net.data.since_snapshot_sec;
         for r in &other.ruins {
-            if let Some(slot) = net::decode_slot(r.slot) {
-                list.push(ruin_view(
-                    o_origin,
-                    slot,
-                    hex_size,
-                    false,
-                    (r.remaining_sec / ruin_max).clamp(0.0, 1.0),
-                ));
+            let rem = (r.remaining_sec - elapsed).max(0.0);
+            if rem > 0.0
+                && let Some(slot) = net::decode_slot(r.slot)
+            {
+                list.push(ruin_view(o_origin, slot, hex_size, false, (rem / ruin_max).clamp(0.0, 1.0)));
             }
         }
     }

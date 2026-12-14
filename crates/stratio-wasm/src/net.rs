@@ -63,6 +63,8 @@ pub struct PacketOutcome {
 #[derive(Default)]
 pub struct MatchData {
     pub server_tick: u32,
+    /// Сколько секунд прошло на клиенте с прихода последнего `WorldSnapshot` (для плавных 60 FPS таймеров).
+    pub since_snapshot_sec: f32,
     /// Точный TPS сервера, присланный в последнем `ServerMsg::Pong`.
     pub server_tps: f32,
     pub score: u32,
@@ -246,6 +248,7 @@ impl NetClient {
             ServerMsg::Snapshot(snap) => {
                 *economy = EconomyState::from_values(snap.energy, snap.essence);
                 self.data.server_tick = snap.tick;
+                self.data.since_snapshot_sec = 0.0;
                 self.data.score = snap.score;
                 self.data.under_attack = snap.under_attack;
                 self.data.drones = snap.drones;
