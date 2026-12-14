@@ -4,5 +4,6 @@ members = [
     "crates/stratio-protocol",
     "crates/stratio-game",
     "crates/stratio-wasm",
+    "crates/stratio-sim",
 ]
 resolver = "2"

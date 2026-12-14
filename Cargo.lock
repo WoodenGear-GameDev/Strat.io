@@ -707,6 +707,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stratio-sim"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "stratio-core",
+]
+
+[[package]]
 name = "stratio-wasm"
 version = "0.1.0"
 dependencies = [
