@@ -1,433 +1,314 @@
-//! Мобильность базы и режимы Турелей PvP-бота: `SetTurretMode` (`2.0` с), `BaseMove` (отход/кайт,
-//! подлёт к Аттрактору, сближение с более слабой базой) и `BaseTeleport` (`8.0` с, побег/атака/`border_bully`).
+//! Мобильность базы PvP-бота: `BaseMove` (кайт/отход, подлёт к Аттрактору, сближение),
+//! `ClearFocus` при отходе/остановке и `BaseTeleport` (побег с приоритетом Движков, атакующий
+//! прыжок с динамическим запасом энергии и позиционный прыжок `border_bully`).
+//! Работает строго поверх `&BotView` и `mem.seen_bases` (без доступа к `&WorldState`).
 
 use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::building::BuildingKind;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone::DroneKind;
-use crate::economy;
-use crate::grid;
-use crate::movement::{self, VisionArea};
-use crate::world::{BaseMotion, GameCommand, PlayerBase, WorldState};
+use crate::movement;
+use crate::world::{BaseMotion, GameCommand, PlayerBase};
 
-use super::{BotMemory, tactics};
+use super::perception::{self, BotView, Point, VisibleBase};
+use super::{BotMemory, next_unit_f32};
 
-/// Выбирает приоритетное действие мобильности или переключения режима Турели внутри фокуса `Base`.
-/// Исполняется до обычной стройки, чтобы побег и переключение Турелей не задерживались.
-pub fn pick_action(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
-    mem: &mut BotMemory,
+/// Кандидат точки побега для Гиперпрыжка с минимальной дистанцией до известных врагов.
+struct EscapeCandidate {
+    pos: Point,
+    min_enemy_dist: f32,
+}
+
+/// Защитный побег, атакующий турель-дроп или позиционный прыжок `border_bully` (`BaseTeleport`).
+pub fn pick_teleport(
+    view: &BotView<'_>,
+    mem: &BotMemory,
     arch: &BotArchetypeConfig,
     rng_seed: &mut u64,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
-    // 1. Защитный или атакующий Гиперпрыжок (`teleport_cooldown_sec = 8.0` с).
-    if !matches!(base.motion, BaseMotion::Teleporting { .. }) && mem.teleport_cooldown_sec <= 0.0 {
-        if let Some(cmd) = pick_teleport_action(world, base, vision, mem, arch, rng_seed, balance) {
-            mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
-            return Some(cmd);
-        }
-    }
-
-    // 2. Переключение режимов Турелей (`Auto` / `Plasma` / `Siege`, `turret_mode_cooldown_sec = 2.0` с).
-    if mem.turret_mode_cooldown_sec <= 0.0 {
-        if let Some(cmd) = pick_turret_mode_action(world, base, vision, arch, balance) {
-            mem.turret_mode_cooldown_sec = balance.ai.pacing.turret_mode_cooldown_sec;
-            return Some(cmd);
-        }
-    }
-
-    // 3. Движение базы на Движках (`BaseMove`: отход/кайт, подлёт к Аттрактору, сближение).
-    pick_base_move_action(world, base, vision, mem, arch, balance)
-}
-
-/// Переключает до `1` Турели `Lv2+` (внешние первыми, без перекидывания `Siege <-> Plasma`, пока есть `Auto`).
-fn pick_turret_mode_action(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
-    arch: &BotArchetypeConfig,
-    balance: &BalanceConfig,
-) -> Option<GameCommand> {
-    let in_combat = base.last_attacked_sec < 4.0;
-    let cap = economy::energy_cap(&base.grid, balance).max(1.0);
-    let low_energy = in_combat && base.economy.energy < cap * 0.15;
-
-    // Собираем Турели `Lv2+` от внешних к внутренним (в бою повреждённые не трогаем).
-    let mut turrets: Vec<(SlotId, u8, u8, f32)> = base
-        .grid
-        .buildings()
-        .iter()
-        .filter_map(|(&slot, b)| {
-            let mode = b.turret_mode()?;
-            if b.level < 2 || (in_combat && b.hp < b.max_hp * 0.90) {
-                return None;
-            }
-            let (lx, ly) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
-            Some((slot, b.level, mode.to_u8(), lx.hypot(ly)))
-        })
-        .collect();
-    if turrets.is_empty() {
-        return None;
-    }
-    turrets.sort_by(|a, b| b.3.total_cmp(&a.3));
-
-    // Энергосбережение: при критически низкой энергии возвращаем дорогие режимы в `Auto` (`0`).
-    if low_energy {
-        if let Some(&(slot, _, _, _)) = turrets.iter().find(|t| t.2 != 0) {
-            return Some(GameCommand::SetTurretMode { slot, mode: 0 });
-        }
+    let base = view.me;
+    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
         return None;
     }
 
-    // Оцениваем видимых врагов в радиусе огня вокруг базы.
-    let scan_r = movement::zone_radius(base.grid.hq_level(), balance) + 420.0;
-    let mut enemy_swarm = 0usize;
-    let mut enemy_titans = 0usize;
-    for d in world.drones() {
-        if d.owner_id != base.id
-            && (d.x - base.x).hypot(d.y - base.y) <= scan_r
-            && tactics::is_point_visible(d.x, d.y, vision)
-        {
-            enemy_swarm += 1;
-            if d.kind == DroneKind::Titan {
-                enemy_titans += 1;
-            }
-        }
-    }
-    let enemy_base_near = world.bases().values().any(|other| {
-        other.id != base.id
-            && !other.has_shield()
-            && (other.x - base.x).hypot(other.y - base.y) <= scan_r + 120.0
-            && tactics::is_point_visible(other.x, other.y, vision)
+    let tac = &balance.ai.tactics;
+    let speed = movement::base_move_speed(&base.grid, balance);
+    let hq_ratio = hq_hp_ratio(base);
+    let my_turrets = base.grid.count_kind(BuildingKind::Turret);
+    let my_t_power = my_turret_power(base, balance);
+    let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
+
+    // 1. Защитный побег (с приоритетом Движков, если база быстрая и Ядро ещё целое).
+    let hp_range = tac.escape_hq_hp_range;
+    let panic_threshold = hp_range[0] + (hp_range[1] - hp_range[0]) * arch.character.preservation;
+    let stronger_close = view.visible_bases.iter().any(|vb| {
+        !vb.is_hive
+            && !vb.has_shield
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= my_zr + 320.0
+            && vb.visible_turret_power > my_t_power * 1.15
     });
+    let need_escape = (hq_ratio < panic_threshold || (stronger_close && hq_ratio < 0.76))
+        && !(speed >= tac.escape_engine_min_speed && hq_ratio > 0.65);
 
-    let total = turrets.len();
-    let lv3_count = turrets.iter().filter(|t| t.1 >= 3).count();
-    let cur_plasma = turrets.iter().filter(|t| t.2 == 1).count();
-    let cur_siege = turrets.iter().filter(|t| t.2 == 2).count();
-    let has_auto = turrets.iter().any(|t| t.2 == 0);
+    if need_escape {
+        return pick_escape_point(view, mem, rng_seed, balance)
+            .map(|pt| GameCommand::BaseTeleport { x: pt.x, y: pt.y });
+    }
 
-    let desired_siege = if lv3_count == 0 {
-        0
-    } else if arch.role.turret_share >= 0.70 || enemy_base_near || enemy_titans > 0 {
-        ((lv3_count as f32) * 0.65).ceil() as usize
-    } else {
-        (lv3_count / 3).max(if enemy_titans > 0 { 1 } else { 0 })
-    };
-    let desired_plasma = if enemy_swarm >= 6 {
-        ((total.saturating_sub(desired_siege)) as f32 * 0.60).ceil() as usize
-    } else if enemy_swarm >= 3 {
-        1.min(total.saturating_sub(desired_siege))
-    } else {
-        0
-    };
-
-    // 1. Нужно больше `Siege` (`2`): берём внешнюю Lv3-турель (в `Auto`, если есть свободные `Auto`).
-    if cur_siege < desired_siege {
-        if let Some(&(slot, _, _, _)) = turrets
-            .iter()
-            .find(|t| t.1 >= 3 && t.2 != 2 && (!has_auto || t.2 == 0))
-        {
-            return Some(GameCommand::SetTurretMode { slot, mode: 2 });
+    // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, динамический остаток энергии после прыжка).
+    if my_turrets >= 2 && mem.combat_ready && base.last_attacked_sec >= 2.0 {
+        let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
+        let post_reserve = dynamic_attack_tp_reserve(base, balance);
+        for vb in &view.visible_bases {
+            if vb.is_hive || vb.has_shield {
+                continue;
+            }
+            if my_turrets <= vb.visible_turret_count || my_t_power < vb.visible_turret_power * power_mult {
+                continue;
+            }
+            let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
+            if speed > 1.0 && dist / speed <= 6.0 {
+                continue;
+            }
+            let stand_off = my_zr + vb.zone_radius + balance.world.teleport_zone_clearance + 14.0;
+            let angle = (base.y - vb.pos.y).atan2(base.x - vb.pos.x);
+            let jitter = tac.teleport_jitter_px;
+            let pt = Point {
+                x: vb.pos.x + angle.cos() * stand_off + (next_unit_f32(rng_seed) - 0.5) * jitter,
+                y: vb.pos.y + angle.sin() * stand_off + (next_unit_f32(rng_seed) - 0.5) * jitter,
+            };
+            let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
+            if perception::is_point_visible(pt.x, pt.y, &view.vision, 0.0)
+                && base.economy.energy >= cost + post_reserve
+                && is_clear_of_known_bases(view, mem, pt, my_zr, balance)
+            {
+                return Some(GameCommand::BaseTeleport { x: pt.x, y: pt.y });
+            }
         }
     }
-    // 2. Нужно больше `Plasma` (`1`): берём `Auto` (не перекидываем `Siege`, пока есть `Auto`).
-    if cur_plasma < desired_plasma {
-        if let Some(&(slot, _, _, _)) = turrets
-            .iter()
-            .find(|t| t.2 != 1 && (!has_auto || t.2 == 0))
-        {
-            return Some(GameCommand::SetTurretMode { slot, mode: 1 });
-        }
-    }
-    // 3. Лишние `Plasma` без роя возвращаем в экономичный `Auto`.
-    if cur_plasma > desired_plasma && enemy_swarm == 0 {
-        if let Some(&(slot, _, _, _)) = turrets.iter().find(|t| t.2 == 1) {
-            return Some(GameCommand::SetTurretMode { slot, mode: 0 });
+
+    // 3. `border_bully`: прыжок к внутренней границе своего кольца на `Lv2+`.
+    let min_r = movement::min_ring_border(base.grid.hq_level(), balance);
+    if arch.role.prefer_border_camp && min_r > 0.0 && mem.combat_ready {
+        if base.x.hypot(base.y) > min_r + 650.0 {
+            let angle = base.y.atan2(base.x);
+            let target_r = min_r + my_zr + 60.0;
+            let pt = Point {
+                x: target_r * angle.cos(),
+                y: target_r * angle.sin(),
+            };
+            let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
+            let post_reserve = dynamic_attack_tp_reserve(base, balance);
+            if perception::is_point_visible(pt.x, pt.y, &view.vision, 0.0)
+                && base.economy.energy >= cost + post_reserve
+                && is_clear_of_known_bases(view, mem, pt, my_zr, balance)
+            {
+                return Some(GameCommand::BaseTeleport { x: pt.x, y: pt.y });
+            }
         }
     }
     None
 }
 
-/// Движение базы на Движках (`BaseMove`): (1) отход/кайт, (2) подлёт к Аттрактору, (3) сближение с врагом.
-fn pick_base_move_action(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
+/// Движение базы на Движках (`BaseMove`): (1) отход/кайт (+ `ClearFocus`), (2) Аттрактор, (3) сближение.
+pub fn pick_move(
+    view: &BotView<'_>,
     mem: &BotMemory,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
+    let base = view.me;
     let speed = movement::base_move_speed(&base.grid, balance);
-    if speed < 45.0 {
-        return None;
-    }
-
+    let tac = &balance.ai.tactics;
     let my_turrets = base.grid.count_kind(BuildingKind::Turret);
-    let my_t_power = turret_power(base);
+    let my_t_power = my_turret_power(base, balance);
     let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
     let min_r = movement::min_ring_border(base.grid.hq_level(), balance);
     let max_r = balance.world.map_radius - my_zr - 40.0;
 
-    // 1. Отход и кайт (`speed >= 55`).
-    if speed >= 55.0 {
-        let threat_center = find_base_threat_center(world, base, vision, my_t_power, speed, arch, balance);
-        if let Some((tx, ty)) = threat_center {
-            let away_angle = (base.y - ty).atan2(base.x - tx);
-            let best_pt = pick_best_kite_point(world, base, away_angle, min_r, max_r);
-            return issue_move_if_far(base, best_pt.0, best_pt.1);
+    // 1. Отход и кайт (`speed >= kite_min_speed = 55`).
+    if speed >= tac.kite_min_speed {
+        if let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance) {
+            if base.manual_focus.is_some() {
+                return Some(GameCommand::ClearFocus);
+            }
+            let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
+            let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r);
+            return issue_move_if_far(base, pt);
         }
         if !mem.combat_ready {
-            return None;
+            return base.manual_focus.map(|_| GameCommand::ClearFocus);
         }
     }
 
-    if my_turrets < 2 || !mem.combat_ready {
+    if speed < 45.0 || my_turrets < 2 || !mem.combat_ready {
         return None;
     }
 
-    // 2. Подлёт к Аттрактору (включая телеграф `<= 15` с), если рядом нет более сильной вражеской базы.
-    for attr in world.attractors() {
-        if attr.telegraph_remaining_sec > balance.ai.tactics.beacon_telegraph_lead_sec {
+    // 2. Подлёт к Аттрактору (включая телеграф `<= 15` с), если рядом нет более сильной видимой базы.
+    for attr in &view.attractors {
+        if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
             continue;
         }
-        let dist = (attr.x - base.x).hypot(attr.y - base.y);
+        let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
         if dist > 1500.0 {
             continue;
         }
-        let rival_near = world.bases().values().any(|other| {
-            other.id != base.id
-                && !other.is_hive()
-                && (other.x - attr.x).hypot(other.y - attr.y) <= 440.0
-                && tactics::is_point_visible(other.x, other.y, vision)
-                && turret_power(other) >= my_t_power
+        let rival_near = view.visible_bases.iter().any(|vb| {
+            !vb.is_hive
+                && (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
+                && vb.visible_turret_power >= my_t_power
         });
         if rival_near {
             continue;
         }
         let desired_dist = my_zr + 175.0;
         if dist > desired_dist + 45.0 {
-            let angle = (base.y - attr.y).atan2(base.x - attr.x);
-            let gx = attr.x + angle.cos() * desired_dist;
-            let gy = attr.y + angle.sin() * desired_dist;
-            return issue_move_if_far(base, gx, gy);
+            let angle = (base.y - attr.pos.y).atan2(base.x - attr.pos.x);
+            let pt = Point {
+                x: attr.pos.x + angle.cos() * desired_dist,
+                y: attr.pos.y + angle.sin() * desired_dist,
+            };
+            return issue_move_if_far(base, pt);
         }
     }
 
-    // 3. Сближение с видимой базой врага без щита (не Улей), если своих турелей строго больше.
-    let mut best_target: Option<(&PlayerBase, f32)> = None;
-    for other in world.bases().values() {
-        if other.id == base.id || other.is_hive() || other.has_shield() {
+    // 3. Сближение с более слабой видимой базой без щита (не Улей).
+    let mut best_enemy: Option<&VisibleBase> = None;
+    let mut best_dist = f32::INFINITY;
+    for vb in &view.visible_bases {
+        if vb.is_hive || vb.has_shield {
             continue;
         }
-        if !tactics::is_point_visible(other.x, other.y, vision) {
+        if my_turrets <= vb.visible_turret_count || my_t_power <= vb.visible_turret_power * 1.10 {
             continue;
         }
-        let other_turrets = other.grid.count_kind(BuildingKind::Turret);
-        if my_turrets <= other_turrets || my_t_power <= turret_power(other) * 1.10 {
-            continue;
-        }
-        let dist = (other.x - base.x).hypot(other.y - base.y);
-        if dist <= 1300.0 && best_target.is_none_or(|(_, prev)| dist < prev) {
-            best_target = Some((other, dist));
+        let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
+        if dist <= 1300.0 && dist < best_dist {
+            best_dist = dist;
+            best_enemy = Some(vb);
         }
     }
-    if let Some((enemy, dist)) = best_target {
-        let stop_dist = my_zr + movement::zone_radius(enemy.grid.hq_level(), balance) + 140.0;
-        if dist > stop_dist + 40.0 {
-            let angle = (base.y - enemy.y).atan2(base.x - enemy.x);
-            let gx = enemy.x + angle.cos() * stop_dist;
-            let gy = enemy.y + angle.sin() * stop_dist;
-            return issue_move_if_far(base, gx, gy);
+    if let Some(enemy) = best_enemy {
+        let stop_dist = my_zr + enemy.zone_radius + 140.0;
+        if best_dist > stop_dist + 40.0 {
+            let angle = (base.y - enemy.pos.y).atan2(base.x - enemy.pos.x);
+            let pt = Point {
+                x: enemy.pos.x + angle.cos() * stop_dist,
+                y: enemy.pos.y + angle.sin() * stop_dist,
+            };
+            return issue_move_if_far(base, pt);
         }
     }
     None
 }
 
-/// Защитный побег, атакующий турель-дроп и позиционный прыжок `border_bully` (`BaseTeleport`).
-fn pick_teleport_action(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
+/// Динамический остаток энергии после атакующего ТП: `attack_tp_post_turret_sec` огня турелей
+/// плюс `50%` оценочной цены защитного побега на `Lv2+` (по §3.2 ревью).
+fn dynamic_attack_tp_reserve(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
+    let mut turret_eps = 0.0_f32;
+    for b in base.grid.buildings().values() {
+        if let Some(mode) = b.turret_mode() {
+            let stats = balance.combat.turret_level_stats(mode, b.level);
+            turret_eps += stats.shot_cost * stats.fire_rate;
+        }
+    }
+    let turret_part = turret_eps * balance.ai.tactics.attack_tp_post_turret_sec;
+    let escape_part = if base.grid.hq_level() >= 2 {
+        let est_dist = balance.ai.base_build.escape_tp_estimate_dist_px;
+        movement::teleport_cost(&base.grid, base.x, base.y, base.x + est_dist, base.y, balance) * 0.5
+    } else {
+        0.0
+    };
+    turret_part + escape_part
+}
+
+fn pick_escape_point(
+    view: &BotView<'_>,
     mem: &BotMemory,
-    arch: &BotArchetypeConfig,
     rng_seed: &mut u64,
     balance: &BalanceConfig,
-) -> Option<GameCommand> {
-    let speed = movement::base_move_speed(&base.grid, balance);
-    let hq_ratio = hq_hp_ratio(base);
-    let pres = arch.character.preservation;
-    let my_turrets = base.grid.count_kind(BuildingKind::Turret);
-    let my_t_power = turret_power(base);
-    let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
-    let jitter = balance.ai.tactics.teleport_jitter_px;
-
-    // 1. Защитный побег (с приоритетом Движков, если база быстрая `>= 85` и Ядро `> 65%`).
-    let panic_hq = hq_ratio < (0.42 + 0.14 * pres);
-    let stronger_base_close = world.bases().values().any(|other| {
-        other.id != base.id
-            && !other.is_hive()
-            && !other.has_shield()
-            && (other.x - base.x).hypot(other.y - base.y) <= my_zr + 320.0
-            && tactics::is_point_visible(other.x, other.y, vision)
-            && turret_power(other) > my_t_power * 1.15
-    });
-    let need_escape = (panic_hq || (stronger_base_close && hq_ratio < 0.76))
-        && !(speed >= 85.0 && hq_ratio > 0.65);
-
-    if need_escape {
-        if let Some((tx, ty)) = pick_escape_teleport_point(world, base, vision, rng_seed, jitter, balance) {
-            return Some(GameCommand::BaseTeleport { x: tx, y: ty });
-        }
-        return None;
-    }
-
-    // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, до врага лететь `> 6` с).
-    if my_turrets >= 2 && mem.combat_ready && base.last_attacked_sec >= 2.0 {
-        let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
-        for other in world.bases().values() {
-            if other.id == base.id || other.is_hive() || other.has_shield() {
-                continue;
-            }
-            if !tactics::is_point_visible(other.x, other.y, vision) {
-                continue;
-            }
-            let other_turrets = other.grid.count_kind(BuildingKind::Turret);
-            if my_turrets <= other_turrets || my_t_power < turret_power(other) * power_mult {
-                continue;
-            }
-            let dist = (other.x - base.x).hypot(other.y - base.y);
-            if speed > 1.0 && dist / speed <= 6.0 {
-                continue;
-            }
-            let enemy_zr = movement::zone_radius(other.grid.hq_level(), balance);
-            let stand_off = my_zr + enemy_zr + balance.world.teleport_zone_clearance + 14.0;
-            let angle = (base.y - other.y).atan2(base.x - other.x);
-            let tx = other.x + angle.cos() * stand_off + (next_unit_f32(rng_seed) - 0.5) * jitter;
-            let ty = other.y + angle.sin() * stand_off + (next_unit_f32(rng_seed) - 0.5) * jitter;
-            let cost = movement::teleport_cost(&base.grid, base.x, base.y, tx, ty, balance);
-            if tactics::is_point_visible(tx, ty, vision)
-                && base.economy.energy >= cost + 80.0
-                && is_clear_of_bases(world, base.id, tx, ty, my_zr, balance)
-            {
-                return Some(GameCommand::BaseTeleport { x: tx, y: ty });
-            }
-        }
-    }
-
-    // 3. `border_bully`: на `Lv2+` прыжок к внутренней границе своего кольца, если улетел далеко.
-    let min_r = movement::min_ring_border(base.grid.hq_level(), balance);
-    if arch.role.prefer_border_camp && min_r > 0.0 && mem.combat_ready {
-        let cur_r = base.x.hypot(base.y);
-        if cur_r > min_r + 650.0 {
-            let angle = base.y.atan2(base.x);
-            let target_r = min_r + my_zr + 60.0;
-            let tx = target_r * angle.cos();
-            let ty = target_r * angle.sin();
-            let cost = movement::teleport_cost(&base.grid, base.x, base.y, tx, ty, balance);
-            if tactics::is_point_visible(tx, ty, vision)
-                && base.economy.energy >= cost + 120.0
-                && is_clear_of_bases(world, base.id, tx, ty, my_zr, balance)
-            {
-                return Some(GameCommand::BaseTeleport { x: tx, y: ty });
-            }
-        }
-    }
-    None
-}
-
-fn pick_escape_teleport_point(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
-    rng_seed: &mut u64,
-    jitter: f32,
-    balance: &BalanceConfig,
-) -> Option<(f32, f32)> {
+) -> Option<Point> {
+    let base = view.me;
     let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
     let min_r = movement::min_ring_border(base.grid.hq_level(), balance);
     let max_r = balance.world.map_radius - my_zr - 40.0;
+    let jitter = balance.ai.tactics.teleport_jitter_px;
 
-    let mut candidates: Vec<(f32, f32)> = Vec::new();
-    // Позиции своих дронов на дистанции `400..900` px.
-    for d in world.drones() {
-        if d.owner_id == base.id {
-            let dist = (d.x - base.x).hypot(d.y - base.y);
-            if (400.0..=900.0).contains(&dist) {
-                candidates.push((d.x, d.y));
-            }
+    let mut candidates: Vec<Point> = Vec::new();
+    for d in &view.my_drones {
+        let dist = (d.pos.x - base.x).hypot(d.pos.y - base.y);
+        if (400.0..=900.0).contains(&dist) {
+            candidates.push(d.pos);
         }
     }
-    // 8 направлений по краю обзора базы.
-    let base_vis = vision.first().map_or(400.0, |v| (v.radius - 40.0).max(200.0));
+    let base_vis = view
+        .vision
+        .first()
+        .map_or(400.0, |v| (v.radius - 40.0).max(200.0));
     for i in 0..8 {
         let ang = (i as f32) * (TAU / 8.0);
-        candidates.push((base.x + ang.cos() * base_vis, base.y + ang.sin() * base_vis));
+        candidates.push(Point {
+            x: base.x + ang.cos() * base_vis,
+            y: base.y + ang.sin() * base_vis,
+        });
     }
 
-    let mut best: Option<(f32, f32, f32)> = None;
-    for (cx, cy) in candidates {
-        let tx = cx + (next_unit_f32(rng_seed) - 0.5) * jitter;
-        let ty = cy + (next_unit_f32(rng_seed) - 0.5) * jitter;
-        let r = tx.hypot(ty);
+    let mut best: Option<EscapeCandidate> = None;
+    for cand in candidates {
+        let pt = Point {
+            x: cand.x + (next_unit_f32(rng_seed) - 0.5) * jitter,
+            y: cand.y + (next_unit_f32(rng_seed) - 0.5) * jitter,
+        };
+        let r = pt.x.hypot(pt.y);
         if r < min_r + 20.0 || r > max_r {
             continue;
         }
-        if !tactics::is_point_visible(tx, ty, vision)
-            || !is_clear_of_bases(world, base.id, tx, ty, my_zr, balance)
+        if !perception::is_point_visible(pt.x, pt.y, &view.vision, 0.0)
+            || !is_clear_of_known_bases(view, mem, pt, my_zr, balance)
         {
             continue;
         }
-        let cost = movement::teleport_cost(&base.grid, base.x, base.y, tx, ty, balance);
+        let cost = movement::teleport_cost(&base.grid, base.x, base.y, pt.x, pt.y, balance);
         if base.economy.energy < cost {
             continue;
         }
-        let min_enemy_dist = world
-            .bases()
-            .values()
-            .filter(|o| o.id != base.id && tactics::is_point_visible(o.x, o.y, vision))
-            .map(|o| (tx - o.x).hypot(ty - o.y))
-            .fold(f32::INFINITY, f32::min);
-        if best.is_none_or(|(_, _, prev)| min_enemy_dist > prev) {
-            best = Some((tx, ty, min_enemy_dist));
+        let min_enemy_dist = min_dist_to_known_bases(view, mem, pt);
+        if best.as_ref().is_none_or(|prev| min_enemy_dist > prev.min_enemy_dist) {
+            best = Some(EscapeCandidate {
+                pos: pt,
+                min_enemy_dist,
+            });
         }
     }
-    best.map(|(x, y, _)| (x, y))
+    best.map(|c| c.pos)
 }
 
-fn find_base_threat_center(
-    world: &WorldState,
-    base: &PlayerBase,
-    vision: &[VisionArea],
+fn find_visible_threat(
+    view: &BotView<'_>,
     my_t_power: f32,
     speed: f32,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
-) -> Option<(f32, f32)> {
+) -> Option<Point> {
+    let base = view.me;
     let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
-    for other in world.bases().values() {
-        if other.id == base.id || other.has_shield() {
-            continue;
-        }
-        if (other.x - base.x).hypot(other.y - base.y) <= my_zr + 380.0
-            && tactics::is_point_visible(other.x, other.y, vision)
-            && turret_power(other) > my_t_power
+    for vb in &view.visible_bases {
+        if !vb.has_shield
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= my_zr + 380.0
+            && vb.visible_turret_power > my_t_power
         {
-            return Some((other.x, other.y));
+            return Some(vb.pos);
         }
     }
     if speed >= 120.0 || arch.character.preservation >= 0.40 {
-        for d in world.drones() {
-            if d.owner_id != base.id
-                && (d.x - base.x).hypot(d.y - base.y) <= my_zr + 280.0
-                && tactics::is_point_visible(d.x, d.y, vision)
+        for d in &view.enemy_drones {
+            if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= my_zr + 280.0
                 && (d.kind == DroneKind::Titan || base.last_attacked_sec < 2.0)
             {
-                return Some((d.x, d.y));
+                return Some(d.pos);
             }
         }
     }
@@ -435,80 +316,84 @@ fn find_base_threat_center(
 }
 
 fn pick_best_kite_point(
-    world: &WorldState,
-    base: &PlayerBase,
+    view: &BotView<'_>,
+    mem: &BotMemory,
     away_angle: f32,
     min_r: f32,
     max_r: f32,
-) -> (f32, f32) {
+) -> Point {
+    let base = view.me;
     let offsets = [0.0_f32, 0.45, -0.45, 0.90, -0.90];
-    let mut best = (base.x, base.y);
+    let mut best = Point { x: base.x, y: base.y };
     let mut best_score = f32::NEG_INFINITY;
     for off in offsets {
         let ang = away_angle + off;
-        let x = base.x + ang.cos() * 380.0;
-        let y = base.y + ang.sin() * 380.0;
-        let r = x.hypot(y);
+        let pt = Point {
+            x: base.x + ang.cos() * 380.0,
+            y: base.y + ang.sin() * 380.0,
+        };
+        let r = pt.x.hypot(pt.y);
         if r < min_r + 40.0 || r > max_r {
             continue;
         }
-        let min_other = world
-            .bases()
-            .values()
-            .filter(|o| o.id != base.id)
-            .map(|o| (x - o.x).hypot(y - o.y))
-            .fold(f32::INFINITY, f32::min);
-        let score = min_other - off.abs() * 120.0;
+        let score = min_dist_to_known_bases(view, mem, pt) - off.abs() * 120.0;
         if score > best_score {
             best_score = score;
-            best = (x, y);
+            best = pt;
         }
     }
     best
 }
 
-fn issue_move_if_far(base: &PlayerBase, x: f32, y: f32) -> Option<GameCommand> {
-    if let BaseMotion::MoveTo { x: mx, y: my } = base.motion
-        && (mx - x).hypot(my - y) < 80.0
-    {
-        return None;
-    }
-    Some(GameCommand::BaseMove { x, y })
-}
-
-fn is_clear_of_bases(
-    world: &WorldState,
-    my_id: u32,
-    x: f32,
-    y: f32,
+fn is_clear_of_known_bases(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    pt: Point,
     my_zr: f32,
     balance: &BalanceConfig,
 ) -> bool {
     let clearance = balance.world.teleport_zone_clearance;
-    for other in world.bases().values() {
-        if other.id == my_id {
-            continue;
+    for vb in &view.visible_bases {
+        if (pt.x - vb.pos.x).hypot(pt.y - vb.pos.y) < my_zr + vb.zone_radius + clearance {
+            return false;
         }
-        let min_dist = my_zr + movement::zone_radius(other.grid.hq_level(), balance) + clearance;
-        if (x - other.x).hypot(y - other.y) < min_dist {
+    }
+    for seen in mem.seen_bases.values() {
+        let seen_zr = movement::zone_radius(seen.hq_level, balance);
+        if (pt.x - seen.pos.x).hypot(pt.y - seen.pos.y) < my_zr + seen_zr + clearance {
             return false;
         }
     }
     true
 }
 
-fn turret_power(base: &PlayerBase) -> f32 {
-    let mut total = 0.0_f32;
-    for b in base.grid.buildings().values() {
-        if b.kind == BuildingKind::Turret {
-            total += match b.level {
-                1 => 4.0,
-                2 => 7.5,
-                _ => 12.0,
-            };
-        }
+fn min_dist_to_known_bases(view: &BotView<'_>, mem: &BotMemory, pt: Point) -> f32 {
+    let mut min_d = f32::INFINITY;
+    for vb in &view.visible_bases {
+        min_d = min_d.min((pt.x - vb.pos.x).hypot(pt.y - vb.pos.y));
     }
-    total
+    for seen in mem.seen_bases.values() {
+        min_d = min_d.min((pt.x - seen.pos.x).hypot(pt.y - seen.pos.y));
+    }
+    min_d
+}
+
+fn issue_move_if_far(base: &PlayerBase, pt: Point) -> Option<GameCommand> {
+    if let BaseMotion::MoveTo { x: mx, y: my } = base.motion
+        && (mx - pt.x).hypot(my - pt.y) < 80.0
+    {
+        return None;
+    }
+    Some(GameCommand::BaseMove { x: pt.x, y: pt.y })
+}
+
+fn my_turret_power(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
+    base.grid
+        .buildings()
+        .values()
+        .filter(|b| b.turret_mode().is_some())
+        .map(|b| perception::turret_power_of_level(b.level, balance))
+        .sum()
 }
 
 fn hq_hp_ratio(base: &PlayerBase) -> f32 {
@@ -518,16 +403,4 @@ fn hq_hp_ratio(base: &PlayerBase) -> f32 {
         }
     }
     1.0
-}
-
-fn next_u64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-fn next_unit_f32(state: &mut u64) -> f32 {
-    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }

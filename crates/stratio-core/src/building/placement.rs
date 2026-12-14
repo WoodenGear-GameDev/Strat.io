@@ -76,7 +76,7 @@ pub fn can_place(grid: &BaseGrid, slot: SlotId, kind: BuildingKind) -> bool {
 /// Используется в двух местах:
 /// - в `can_place` — чтобы убедиться, что новый модуль примыкает хотя бы к одному живому модулю;
 /// - в `cascade::collapse_disconnected` — как рёбра графа для обхода базы в ширину (BFS) от Ядра.
-pub(super) fn adjacent_live_slots(grid: &BaseGrid, slot: SlotId) -> Vec<SlotId> {
+pub fn adjacent_live_slots(grid: &BaseGrid, slot: SlotId) -> Vec<SlotId> {
     let mut neighbors = Vec::new();
 
     match slot {

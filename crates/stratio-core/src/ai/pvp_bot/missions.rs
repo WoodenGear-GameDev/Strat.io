@@ -1,0 +1,585 @@
+//! Тактика отряда PvP-бота: 6 миссий с гистерезисом, оценка `win_ratio`, локальное отступление,
+//! отзыв из запретного нижнего кольца, автоподкрепление и слияние гарнизона.
+//! Работает строго поверх `&BotView` и `mem.seen_bases` (без доступа к `&WorldState`).
+
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+
+use crate::building::{BuildingKind, SlotId};
+use crate::config::{BalanceConfig, BotArchetypeConfig};
+use crate::drone::{DroneKind, SquadOrder, SquadTarget};
+use crate::movement;
+use crate::world::{GameCommand, PlayerBase};
+
+use super::BotMemory;
+use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
+
+/// 6 миссий отряда PvP-бота.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SquadMission {
+    DefendHome,
+    ContestBeacon { attractor_id: u32 },
+    SiegeBase { target_id: u32 },
+    RaidHive { target_id: u32 },
+    Scout,
+    Rally,
+}
+
+/// Выбранная миссия с её оценкой полезности.
+struct MissionChoice {
+    mission: SquadMission,
+    score: f32,
+}
+
+/// Выбирает до одной тактической команды отряда (`Squad`) за цикл.
+/// Возвращает `(GameCommand, triggered_urgent_defend)`.
+pub fn pick_action(
+    view: &BotView<'_>,
+    mem: &mut BotMemory,
+    arch: &BotArchetypeConfig,
+    urgent_defend: bool,
+    balance: &BalanceConfig,
+) -> Option<(GameCommand, bool)> {
+    let base = view.me;
+    let tac = &balance.ai.tactics;
+    let ch = &arch.character;
+    let squad_drones: Vec<VisibleDrone> = view
+        .my_drones
+        .iter()
+        .copied()
+        .filter(|d| d.state.is_squad())
+        .collect();
+    let garrison_count = view.my_drones.len().saturating_sub(squad_drones.len());
+
+    // 1. Принудительный отзыв из запретного нижнего кольца на Ядре `Lv2–3`.
+    let min_border = movement::min_ring_border(base.grid.hq_level(), balance);
+    if min_border > 0.0 && !squad_drones.is_empty() {
+        let center = squad_centroid(&squad_drones, base);
+        let depth_range = tac.inner_ring_max_depth_range;
+        let max_depth = depth_range[0] + (depth_range[1] - depth_range[0]) * ch.risk_tolerance;
+        if center.x.hypot(center.y) < min_border - max_depth {
+            return recall_to_rally(base, mem);
+        }
+    }
+
+    // 2. Локальное отступление отряда (`retreat_scan_radius = 320` px) и просадка армии.
+    let finishing_hp = current_target_hp_ratio(view, mem);
+    if !squad_drones.is_empty()
+        && !matches!(mem.mission, SquadMission::DefendHome | SquadMission::Rally)
+        && finishing_hp.is_none_or(|hp| hp >= tac.finish_no_retreat_hp)
+    {
+        let center = squad_centroid(&squad_drones, base);
+        let my_power = drones_power(&squad_drones, balance);
+        let enemy_local = enemy_power_near(&view.enemy_drones, center, tac.retreat_scan_radius, balance);
+        let r_range = tac.retreat_power_ratio_range;
+        let retreat_ratio = r_range[0] + (r_range[1] - r_range[0]) * ch.aggression;
+        let siege_depleted = matches!(
+            mem.mission,
+            SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
+        ) && squad_drones.len() < 3;
+        if enemy_local > my_power * retreat_ratio || siege_depleted {
+            return recall_to_rally(base, mem);
+        }
+    }
+
+    // 3. Выбор миссии с гистерезисом окон удержания (исключение на добивание `< 15%` HP).
+    let do_urgent_defend = urgent_defend && finishing_hp.is_none_or(|hp| hp >= tac.finish_no_defend_hp);
+    let desired = if do_urgent_defend {
+        MissionChoice {
+            mission: SquadMission::DefendHome,
+            score: 100.0,
+        }
+    } else {
+        evaluate_best_mission(view, mem, arch, balance)
+    };
+
+    let current_valid = is_mission_valid(view, mem.mission, &mem.seen_bases);
+    let should_switch = if do_urgent_defend && mem.mission != SquadMission::DefendHome {
+        true
+    } else if !current_valid {
+        true
+    } else if desired.mission != mem.mission && mem.mission_hold_sec <= 0.0 {
+        desired.score >= mem.mission_score * tac.mission_switch_mult
+    } else {
+        false
+    };
+
+    if should_switch {
+        mem.mission = desired.mission;
+        mem.mission_score = desired.score;
+        mem.mission_hold_sec = mission_hold_duration(desired.mission, balance);
+        mem.last_order_age_sec = tac.order_antispam_sec;
+    }
+
+    // 4. Синхронизация флага `SquadSetAutoReinforce` (строго по `BotView` + `seen_bases`).
+    let want_reinforce = should_auto_reinforce(view, mem, arch, balance);
+    if base.auto_reinforce != want_reinforce {
+        return Some((
+            GameCommand::SquadSetAutoReinforce {
+                enabled: want_reinforce,
+            },
+            false,
+        ));
+    }
+
+    // 5. Исполнение миссии + слияние гарнизона (`>= 4` дронов дома при выключенном `auto_reinforce`).
+    let need_merge = !base.auto_reinforce
+        && !squad_drones.is_empty()
+        && garrison_count >= 4
+        && garrison_count >= squad_drones.len();
+    execute_mission(view, mem, arch, balance, need_merge).map(|cmd| (cmd, do_urgent_defend))
+}
+
+/// Оценивает `ContestBeacon`, `SiegeBase`, `RaidHive` (строго на Lv1), `Scout` и `Rally`.
+fn evaluate_best_mission(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> MissionChoice {
+    let base = view.me;
+    let ch = &arch.character;
+    let tac = &balance.ai.tactics;
+    let hq_lv = base.grid.hq_level();
+    let supply_cap = total_supply_cap(base, balance).max(1);
+    let min_wave = if hq_lv == 1 {
+        2usize
+    } else {
+        ((supply_cap as f32) * (0.65 - 0.30 * ch.aggression))
+            .round()
+            .max(3.0) as usize
+    };
+    let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
+    let wave_ready = view.my_drones.len() >= min_wave || (in_field && view.my_drones.len() >= 2);
+    let my_power = drones_power(&view.my_drones, balance);
+    let has_ranged = view.my_drones.iter().any(|d| d.kind != DroneKind::Raider);
+
+    let mut best = MissionChoice {
+        mission: SquadMission::Rally,
+        score: 0.5,
+    };
+    if !mem.combat_ready && !in_field {
+        return best;
+    }
+
+    // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа).
+    if wave_ready {
+        for attr in &view.attractors {
+            if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
+                continue;
+            }
+            if hq_lv == 1 && !has_ranged && attr.hp_ratio >= 0.95 {
+                continue;
+            }
+            let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
+            let ring_ok = hq_lv > attr.ring || attr.ring + 1 == hq_lv;
+            if !ring_ok && dist > 1400.0 {
+                continue;
+            }
+            let score = (4.5 + ch.opportunism * 2.5) / (1.0 + dist / 1200.0);
+            if score > best.score {
+                best = MissionChoice {
+                    mission: SquadMission::ContestBeacon {
+                        attractor_id: attr.id,
+                    },
+                    score,
+                };
+            }
+        }
+    }
+
+    // B. `SiegeBase` и `RaidHive` (рейд Улья **строго на Ядре Lv1**).
+    if wave_ready && my_power > 0.0 {
+        let w_range = tac.siege_win_ratio_range;
+        let win_threshold = w_range[1] - (w_range[1] - w_range[0]) * ch.aggression;
+
+        for (&target_id, seen) in &mem.seen_bases {
+            if seen.has_shield {
+                continue;
+            }
+            if seen.is_hive && hq_lv != 1 {
+                continue;
+            }
+            let dist = (seen.pos.x - base.x).hypot(seen.pos.y - base.y);
+            let defense = if seen.is_hive {
+                seen.defense_power.max(tac.hive_min_defense_power)
+            } else {
+                seen.defense_power.max(3.0)
+            };
+            let threshold = if seen.is_hive && seen.hp_ratio < 0.85 {
+                win_threshold * 0.75
+            } else {
+                win_threshold
+            };
+            let win_ratio = my_power / defense;
+            if win_ratio < threshold {
+                continue;
+            }
+            let finish_bonus = (1.0 - seen.hp_ratio) * 2.5 * (0.5 + ch.opportunism);
+            let bare_bonus = if seen.turret_count == 0 {
+                1.4 * (0.5 + ch.opportunism)
+            } else {
+                0.0
+            };
+            let score = (2.2 * win_ratio + finish_bonus + bare_bonus) / (1.0 + dist / 1400.0);
+            let mission = if seen.is_hive {
+                SquadMission::RaidHive { target_id }
+            } else {
+                SquadMission::SiegeBase { target_id }
+            };
+            if score > best.score {
+                best = MissionChoice { mission, score };
+            }
+        }
+    }
+
+    // C. `Scout` — если армия есть, но более выгодной боевой цели не видно.
+    let can_scout = wave_ready || (arch.role.turret_share >= 0.70 && !view.my_drones.is_empty());
+    if can_scout && best.score < 1.6 {
+        best = MissionChoice {
+            mission: SquadMission::Scout,
+            score: 1.5,
+        };
+    }
+
+    best
+}
+
+/// Преобразует активную миссию в команду `GameCommand` (модули выбираются **только** из `VisibleBase`).
+fn execute_mission(
+    view: &BotView<'_>,
+    mem: &mut BotMemory,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+    force_resend: bool,
+) -> Option<GameCommand> {
+    let base = view.me;
+    let tac = &balance.ai.tactics;
+    match mem.mission {
+        SquadMission::DefendHome | SquadMission::Rally => {
+            if !matches!(base.squad_order, SquadOrder::None) {
+                return Some(GameCommand::SquadRecallHome);
+            }
+            None
+        }
+        SquadMission::ContestBeacon { attractor_id } => {
+            let attr = view.attractors.iter().find(|a| a.id == attractor_id)?;
+            issue_point_order(base, mem, attr.pos, tac, force_resend)
+        }
+        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
+            let is_hive = matches!(mem.mission, SquadMission::RaidHive { .. });
+            // Выбираем модуль **строго** из видимых прямо сейчас `visible_modules`!
+            if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id)
+                && let Some(slot) = pick_visible_target_module(vb, view, arch, is_hive, balance)
+            {
+                let already = matches!(
+                    base.squad_order,
+                    SquadOrder::Active {
+                        target: SquadTarget::Entity {
+                            target_player_id,
+                            slot: cur_slot,
+                            ..
+                        },
+                        ..
+                    } if target_player_id == target_id && cur_slot == slot
+                );
+                if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
+                    return None;
+                }
+                mem.last_order_age_sec = 0.0;
+                return Some(GameCommand::SquadOrderEntity {
+                    target_player_id: target_id,
+                    slot,
+                });
+            }
+            // Цель в тумане: летим в последнюю известную точку из `seen_bases` без подглядывания модулей.
+            let seen = mem.seen_bases.get(&target_id)?;
+            issue_point_order(base, mem, seen.pos, tac, force_resend)
+        }
+        SquadMission::Scout => {
+            let pt = pick_scout_point(view, mem, arch, balance);
+            issue_point_order(base, mem, pt, tac, force_resend)
+        }
+    }
+}
+
+fn recall_to_rally(base: &PlayerBase, mem: &mut BotMemory) -> Option<(GameCommand, bool)> {
+    mem.mission = SquadMission::Rally;
+    mem.mission_hold_sec = 2.0;
+    if base.auto_reinforce {
+        Some((GameCommand::SquadSetAutoReinforce { enabled: false }, false))
+    } else if !matches!(base.squad_order, SquadOrder::None) {
+        Some((GameCommand::SquadRecallHome, false))
+    } else {
+        None
+    }
+}
+
+fn issue_point_order(
+    base: &PlayerBase,
+    mem: &mut BotMemory,
+    pos: Point,
+    tac: &crate::config::BotTacticsConfig,
+    force_resend: bool,
+) -> Option<GameCommand> {
+    if !force_resend
+        && let SquadOrder::Active {
+            target: SquadTarget::Point { x: cx, y: cy },
+            ..
+        } = base.squad_order
+        && (cx - pos.x).hypot(cy - pos.y) < tac.order_antispam_dist
+        && mem.last_order_age_sec < tac.order_antispam_sec
+    {
+        return None;
+    }
+    mem.last_order_age_sec = 0.0;
+    Some(GameCommand::SquadOrderPoint { x: pos.x, y: pos.y })
+}
+
+/// Приоритеты модулей внутри видимой базы `vb` (только по `vb.visible_modules`).
+fn pick_visible_target_module(
+    vb: &VisibleBase,
+    view: &BotView<'_>,
+    arch: &BotArchetypeConfig,
+    is_hive: bool,
+    balance: &BalanceConfig,
+) -> Option<SlotId> {
+    let finish_hp = balance.ai.tactics.hq_finish_focus_hp;
+    if let Some(hq) = vb
+        .visible_modules
+        .iter()
+        .find(|m| m.kind == BuildingKind::Hq && m.hp_ratio < finish_hp)
+    {
+        return Some(hq.slot);
+    }
+
+    let raiders = view
+        .my_drones
+        .iter()
+        .filter(|d| d.kind == DroneKind::Raider)
+        .count();
+    let raiders_majority = !view.my_drones.is_empty() && raiders * 2 > view.my_drones.len();
+
+    vb.visible_modules
+        .iter()
+        .min_by_key(|m| {
+            if is_hive {
+                match m.kind {
+                    BuildingKind::Turret => 0,
+                    BuildingKind::Hq => 1,
+                    BuildingKind::Generator => 2,
+                    BuildingKind::Barracks => 3,
+                    _ => 4,
+                }
+            } else if arch.role.prefer_node_snipe {
+                if raiders_majority {
+                    match m.kind {
+                        BuildingKind::Generator => 0,
+                        BuildingKind::Node => 1,
+                        BuildingKind::Barracks => 2,
+                        BuildingKind::Engine => 3,
+                        _ => 4,
+                    }
+                } else {
+                    match m.kind {
+                        BuildingKind::Node => 0,
+                        BuildingKind::Generator => 1,
+                        BuildingKind::Barracks => 2,
+                        BuildingKind::Engine => 3,
+                        _ => 4,
+                    }
+                }
+            } else {
+                match m.kind {
+                    BuildingKind::Barracks => 0,
+                    BuildingKind::Engine => 1,
+                    BuildingKind::Turret => 2,
+                    BuildingKind::Node => 3,
+                    BuildingKind::Hq => 4,
+                    BuildingKind::Generator => 5,
+                }
+            }
+        })
+        .map(|m| m.slot)
+}
+
+/// Разведка строго по легальным глобальным маркерам (`intruder_pings`, `red_fog`, `top_leaders`)
+/// и обходу равновесного радиуса своего кольца.
+fn pick_scout_point(
+    view: &BotView<'_>,
+    mem: &mut BotMemory,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> Point {
+    let hq_lv = view.me.grid.hq_level();
+    let min_r = movement::min_ring_border(hq_lv, balance);
+    let max_r = match hq_lv {
+        1 => balance.world.ring1_radius,
+        2 => balance.world.ring2_radius,
+        _ => balance.world.map_radius - 160.0,
+    };
+    let in_my_ring = |pt: &Point| {
+        let r = pt.x.hypot(pt.y);
+        r >= min_r && r <= max_r
+    };
+
+    if arch.character.aggression >= 0.60
+        && let Some(&ping) = view.intruder_pings.iter().find(|p| in_my_ring(p))
+    {
+        return ping;
+    }
+    if arch.character.opportunism >= 0.55
+        && let Some(&spot) = view.red_fog.iter().find(|p| in_my_ring(p))
+    {
+        return spot;
+    }
+    if let Some(&leader) = view.top_leaders.iter().find(|p| in_my_ring(p)) {
+        return leader;
+    }
+
+    mem.scout_angle = (mem.scout_angle + 0.95).rem_euclid(TAU);
+    let radius = if arch.role.prefer_border_camp && min_r > 0.0 {
+        min_r + 120.0
+    } else {
+        movement::equilibrium_radius(hq_lv, balance)
+    };
+    Point {
+        x: radius * mem.scout_angle.cos(),
+        y: radius * mem.scout_angle.sin(),
+    }
+}
+
+fn should_auto_reinforce(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> bool {
+    if !arch.role.uses_reinforce {
+        return false;
+    }
+    let target_pos = match mem.mission {
+        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => view
+            .visible_bases
+            .iter()
+            .find(|b| b.id == target_id)
+            .map(|b| b.pos)
+            .or_else(|| mem.seen_bases.get(&target_id).map(|s| s.pos)),
+        SquadMission::ContestBeacon { attractor_id } => view
+            .attractors
+            .iter()
+            .find(|a| a.id == attractor_id && a.is_active)
+            .map(|a| a.pos),
+        _ => None,
+    };
+    let Some(pos) = target_pos else {
+        return false;
+    };
+    let min_border = movement::min_ring_border(view.me.grid.hq_level(), balance);
+    if min_border <= 0.0 {
+        return true;
+    }
+    !segment_enters_inner_circle(view.me.x, view.me.y, pos.x, pos.y, min_border)
+}
+
+fn segment_enters_inner_circle(ax: f32, ay: f32, bx: f32, by: f32, radius: f32) -> bool {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len_sq = dx * dx + dy * dy;
+    let t = if len_sq > 1e-4 {
+        (-(ax * dx + ay * dy) / len_sq).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (ax + dx * t).hypot(ay + dy * t) < radius
+}
+
+fn is_mission_valid(
+    view: &BotView<'_>,
+    mission: SquadMission,
+    seen_bases: &HashMap<u32, SeenBase>,
+) -> bool {
+    match mission {
+        SquadMission::DefendHome => view.me.last_attacked_sec < 4.0,
+        SquadMission::ContestBeacon { attractor_id } => {
+            view.attractors.iter().any(|a| a.id == attractor_id)
+        }
+        SquadMission::SiegeBase { target_id } => {
+            seen_bases.get(&target_id).is_some_and(|s| !s.has_shield)
+        }
+        SquadMission::RaidHive { target_id } => {
+            view.me.grid.hq_level() == 1 && seen_bases.contains_key(&target_id)
+        }
+        SquadMission::Scout | SquadMission::Rally => true,
+    }
+}
+
+fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 {
+    let tac = &balance.ai.tactics;
+    match mission {
+        SquadMission::DefendHome => tac.mission_hold_defend_sec,
+        SquadMission::ContestBeacon { .. } => tac.mission_hold_beacon_sec,
+        SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. } => tac.mission_hold_siege_sec,
+        SquadMission::Scout => tac.mission_hold_scout_sec,
+        SquadMission::Rally => 2.0,
+    }
+}
+
+fn current_target_hp_ratio(view: &BotView<'_>, mem: &BotMemory) -> Option<f32> {
+    match mem.mission {
+        SquadMission::ContestBeacon { attractor_id } => view
+            .attractors
+            .iter()
+            .find(|a| a.id == attractor_id)
+            .map(|a| a.hp_ratio),
+        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
+            mem.seen_bases.get(&target_id).map(|s| s.hp_ratio)
+        }
+        _ => None,
+    }
+}
+
+fn enemy_power_near(
+    enemies: &[VisibleDrone],
+    center: Point,
+    radius: f32,
+    balance: &BalanceConfig,
+) -> f32 {
+    enemies
+        .iter()
+        .filter(|d| (d.pos.x - center.x).hypot(d.pos.y - center.y) <= radius)
+        .map(|d| perception::drone_power(d.kind, balance))
+        .sum()
+}
+
+fn drones_power(drones: &[VisibleDrone], balance: &BalanceConfig) -> f32 {
+    drones
+        .iter()
+        .map(|d| perception::drone_power(d.kind, balance))
+        .sum()
+}
+
+fn total_supply_cap(base: &PlayerBase, balance: &BalanceConfig) -> usize {
+    base.grid
+        .buildings()
+        .values()
+        .filter(|b| b.kind == BuildingKind::Barracks)
+        .map(|b| balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap as usize)
+        .sum()
+}
+
+fn squad_centroid(drones: &[VisibleDrone], fallback: &PlayerBase) -> Point {
+    if drones.is_empty() {
+        return Point {
+            x: fallback.x,
+            y: fallback.y,
+        };
+    }
+    let n = drones.len() as f32;
+    let sx: f32 = drones.iter().map(|d| d.pos.x).sum();
+    let sy: f32 = drones.iter().map(|d| d.pos.y).sum();
+    Point {
+        x: sx / n,
+        y: sy / n,
+    }
+}

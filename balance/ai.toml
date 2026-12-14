@@ -25,33 +25,49 @@ teleport_cooldown_sec = 8.0
 combat_ready_enter_hp = 0.85
 combat_ready_exit_hp = 0.55
 combat_ready_enter_energy = 0.35
-# Максимум действий подряд в одном фокусе (Base / Squad) перед сменой фокуса.
+# Максимум действий подряд в одном фокусе (Base / Squad) перед сменой фокуса и быстрый возврат на Base.
 max_actions_per_focus = 3
+urgent_return_to_base_sec = 0.25
 
 [base_build]
 # Реалистичный энергобаланс (duty cycle): ожидаемая загрузка Турелей и Казарм.
 turret_duty_cycle = 0.40
 barracks_duty_cycle = 0.32
-# Боевой резерв энергии (потолок доли бака, множитель вне боя и освобождение на раннем старте).
-lv1_reserve_cap_ratio = 0.20
-lv23_reserve_cap_ratio = 0.45
+# Боевой резерв энергии (потолок доли бака, множитель вне боя, резерв под побег ТП и ранний старт).
+lv1_reserve_cap_ratio = 0.25
+lv23_reserve_cap_ratio = 0.60
 idle_reserve_mult = 0.35
+escape_tp_reserve_ratio = 0.80
+escape_tp_estimate_dist_px = 500.0
+escape_min_preservation = 0.05
 early_no_reserve_buildings = 6
-# Гистерезис снятия Казарм с паузы и период адаптации состава дронов.
+# Гистерезис снятия Казарм с паузы, адаптация состава дронов, ремонт и стоп лишних генераторов.
 barracks_resume_buffer = 25.0
 barracks_adapt_interval_sec = 6.0
-# Резервирование Эссенции под апгрейд Ядра и ворота постройки/апгрейда Движков.
+gen_stop_energy_ratio = 0.80
+repair_hp_range = [0.45, 0.88]
+# Ворота апгрейда Ядра, резервирование Эссенции, ранний анлок Стрелков и ворота Движков.
+hq_lv2_buildings_range = [2, 6]
+hq_lv3_buildings_range = [4, 10]
 hq_essence_reserve_tech_rush = 0.65
 hq_essence_reserve_ratio = 0.55
+early_shooter_save_ratio = 0.65
 engine_min_combat_modules = 2
 engine_per_combat_modules = 4
 engine_build_speed_ratio = 0.85
 engine_upgrade_speed_ratio = 0.92
 
 [tactics]
-# Память тумана войны, локальное отступление отряда и исключения на добивание.
-memory_ttl_sec = 35.0
+# Память тумана войны, веса боевой мощи и пороги осады/отступления.
+memory_ttl_sec = 40.0
+drone_power = [1.0, 2.2, 6.5]
+turret_power = [4.0, 7.5, 12.0]
+hive_min_defense_power = 16.0
+siege_win_ratio_range = [0.90, 1.25]
 retreat_scan_radius = 320.0
+retreat_power_ratio_range = [1.45, 2.00]
+inner_ring_max_depth_range = [80.0, 300.0]
+hq_finish_focus_hp = 0.35
 finish_no_retreat_hp = 0.25
 finish_no_defend_hp = 0.15
 # Гистерезис миссий (окна удержания и порог переключения) и анти-спам приказов.
@@ -63,6 +79,12 @@ mission_hold_scout_sec = 10.0
 order_antispam_dist = 110.0
 order_antispam_sec = 3.0
 beacon_telegraph_lead_sec = 15.0
+# Режимы Турелей, кайт на Движках и пороги Гиперпрыжка.
+turret_low_energy_ratio = 0.15
+kite_min_speed = 55.0
+escape_engine_min_speed = 85.0
+escape_hq_hp_range = [0.42, 0.56]
+attack_tp_post_turret_sec = 5.5
 teleport_jitter_px = 40.0
 
 # 7 архетипов PvP-ботов: вес выбора при спавне + 10 осей характера в диапазоне 0.0..=1.0.

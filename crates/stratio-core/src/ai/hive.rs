@@ -4,20 +4,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::building::{self, BaseGrid, BuildingKind, SlotId};
+use crate::building::{BuildingKind, SlotId};
 use crate::combat::{self, TargetSlot};
 use crate::config::BalanceConfig;
 use crate::drone::{DroneKind, SquadOrder, SquadTarget};
 use crate::economy;
-use crate::grid::{self, ALL_RHOMBUSES};
-use crate::world::{GameCommand, PlayerBase, WorldState};
-
-/// Интервал тактических решений Улья (самооборона и страж Кольца 1), чтобы не спамить приказами на `20` Гц.
-const TACTIC_INTERVAL_SEC: f32 = 0.4;
-/// Порог HP для запуска ремонта модуля (`< 85%` от `max_hp`).
-const REPAIR_HP_THRESHOLD: f32 = 0.85;
-/// Смещение приоритета в пикселях, чтобы в самообороне Улей фокусил вражеские Турели раньше остальных модулей.
-const TURRET_PRIORITY_BIAS_PX: f32 = 200.0;
+use crate::world::{GameCommand, PlayerBase, WorldState, spawn};
 
 /// Внешняя память системных Ульев (живёт внутри `AiState`, вне `WorldState`).
 pub struct HiveState {
@@ -71,10 +63,10 @@ pub fn step(
         }
     }
 
-    // 1. Тактический шаг (раз в `0.4` с): самооборона атакуемых Ульев + страж Кольца 1 для свободных.
+    // 1. Тактический шаг (раз в `tactic_interval_sec`): самооборона атакуемых Ульев + страж Кольца 1.
     state.tactic_timer_sec -= dt_sec;
     if state.tactic_timer_sec <= 0.0 {
-        state.tactic_timer_sec = TACTIC_INTERVAL_SEC;
+        state.tactic_timer_sec = balance.pve.hive.tactic_interval_sec;
         for &hive_id in &hive_ids {
             if threatened.contains(&hive_id)
                 && let Some(hive) = world.bases().get(&hive_id)
@@ -85,7 +77,7 @@ pub fn step(
         step_ring1_guardian(world, &hive_ids, &threatened, balance, commands);
     }
 
-    // 2. Ремонт и достройка вне опасности (раз в `regrow_interval_sec` ± разброс, за реальную энергию).
+    // 2. Ремонт и достройка вне опасности (раз в `regrow_interval_sec` ± `regrow_jitter_sec`, за реальную энергию).
     for &hive_id in &hive_ids {
         if threatened.contains(&hive_id) {
             continue;
@@ -98,7 +90,9 @@ pub fn step(
         if *timer > 0.0 {
             continue;
         }
-        let jitter = (next_unit_f32(&mut state.rng_seed) - 0.5) * 0.5;
+        let jitter = (spawn::next_unit_f32(&mut state.rng_seed) - 0.5)
+            * 2.0
+            * balance.pve.hive.regrow_jitter_sec;
         *timer = (balance.pve.hive.regrow_interval_sec + jitter).max(0.5);
 
         if let Some(hive) = world.bases().get(&hive_id) {
@@ -117,7 +111,7 @@ fn is_under_threat(world: &WorldState, hive: &PlayerBase, balance: &BalanceConfi
     if find_nearby_enemy_drone(world, hive, cfg.aggro_range).is_some() {
         return true;
     }
-    find_nearby_enemy_module(world, hive, cfg.aggro_range, balance.world.hex_size).is_some()
+    find_nearby_enemy_module(world, hive, cfg.aggro_range, balance).is_some()
 }
 
 /// Приоритет №1: отбивает турель-дроп (фокус + атака ближайшего вражеского модуля) или ближайших вражеских дронов.
@@ -129,7 +123,7 @@ fn step_self_defense(
 ) {
     let aggro = balance.pve.hive.aggro_range;
     if let Some((target_id, slot)) =
-        find_nearby_enemy_module(world, hive, aggro, balance.world.hex_size)
+        find_nearby_enemy_module(world, hive, aggro, balance)
     {
         if hive.manual_focus != Some(TargetSlot { owner_id: target_id, slot }) {
             commands.push((
@@ -261,7 +255,7 @@ fn step_repair_and_regrow(
             continue;
         }
         let ratio = b.hp / b.max_hp;
-        if ratio >= REPAIR_HP_THRESHOLD {
+        if ratio >= balance.pve.hive.repair_hp_threshold {
             continue;
         }
         let is_hq = b.kind == BuildingKind::Hq;
@@ -282,7 +276,7 @@ fn step_repair_and_regrow(
     if hive.grid.count_kind(BuildingKind::Turret) < cfg.target_turrets {
         let cost = economy::build_cost(&hive.grid, BuildingKind::Turret, balance);
         if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_outer_turret_slot(&hive.grid, balance.world.hex_size)
+            && let Some(slot) = spawn::pick_outer_turret_slot(&hive.grid, balance.world.hex_size)
         {
             commands.push((
                 hive.id,
@@ -305,18 +299,8 @@ fn step_repair_and_regrow(
         })
         .collect();
 
-    // Если есть >= 2 Казармы, но ни одна не производит Стрелков — переключаем одну на Стрелков.
-    if barracks.len() >= 2 && !barracks.iter().any(|(_, _, k)| *k == DroneKind::Shooter) {
-        commands.push((
-            hive.id,
-            GameCommand::SetBarracksMode {
-                slot: barracks[0].0,
-                paused: false,
-                drone_kind: DroneKind::Shooter,
-            },
-        ));
-        return;
-    }
+    // Сначала апгрейдим Казармы `Lv1 -> Lv2` (Стрелки открываются только с `Lv2`),
+    // и только среди `Lv2+` переключаем одну на Стрелков, чтобы не было дедлока.
     if let Some(&(slot, _, _)) = barracks.iter().find(|(_, lv, _)| *lv < 2) {
         let cost = economy::upgrade_cost(BuildingKind::Barracks, 2, balance);
         if hive.economy.can_afford(cost) {
@@ -324,10 +308,24 @@ fn step_repair_and_regrow(
         }
         return;
     }
+    if barracks.len() >= 2
+        && !barracks.iter().any(|(_, _, k)| *k == DroneKind::Shooter)
+        && let Some(&(slot, _, _)) = barracks.iter().find(|(_, lv, _)| *lv >= 2)
+    {
+        commands.push((
+            hive.id,
+            GameCommand::SetBarracksMode {
+                slot,
+                paused: false,
+                drone_kind: DroneKind::Shooter,
+            },
+        ));
+        return;
+    }
     if barracks.len() < cfg.target_barracks {
         let cost = economy::build_cost(&hive.grid, BuildingKind::Barracks, balance);
         if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_random_full_slot(&hive.grid, BuildingKind::Barracks, rng_seed)
+            && let Some(slot) = spawn::pick_random_full_slot(&hive.grid, BuildingKind::Barracks, rng_seed)
         {
             commands.push((
                 hive.id,
@@ -356,7 +354,7 @@ fn step_repair_and_regrow(
     if hive.grid.count_kind(BuildingKind::Generator) < cfg.target_generators {
         let cost = economy::build_cost(&hive.grid, BuildingKind::Generator, balance);
         if hive.economy.can_afford(cost)
-            && let Some(slot) = pick_random_generator_slot(&hive.grid, rng_seed)
+            && let Some(slot) = spawn::pick_random_generator_slot(&hive.grid, rng_seed)
         {
             commands.push((
                 hive.id,
@@ -391,14 +389,16 @@ fn find_nearby_enemy_module(
     world: &WorldState,
     hive: &PlayerBase,
     aggro_range: f32,
-    hex_size: f32,
+    balance: &BalanceConfig,
 ) -> Option<(u32, SlotId)> {
+    let hex_size = balance.world.hex_size;
+    let hive_cfg = &balance.pve.hive;
     let mut best: Option<(u32, SlotId, f32)> = None;
     for other in world.bases().values() {
         if other.is_hive() || other.has_shield() {
             continue;
         }
-        if (other.x - hive.x).hypot(other.y - hive.y) > aggro_range + 220.0 {
+        if (other.x - hive.x).hypot(other.y - hive.y) > aggro_range + hive_cfg.aggro_base_pad_px {
             continue;
         }
         for (&slot, b) in other.grid.buildings() {
@@ -408,7 +408,7 @@ fn find_nearby_enemy_module(
                 continue;
             }
             let score = if b.kind == BuildingKind::Turret {
-                dist - TURRET_PRIORITY_BIAS_PX
+                dist - hive_cfg.turret_priority_bias_px
             } else {
                 dist
             };
@@ -439,83 +439,4 @@ fn closest_generator_slot(
                 .total_cmp(&(bx - from_x).hypot(by - from_y))
         })
         .map(|(&slot, _)| slot)
-}
-
-fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing: Vec<(f32, f32)> = grid
-        .buildings()
-        .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Turret)
-        .map(|(&slot, _)| grid::axial_to_pixel(slot.coord(), hex_size))
-        .collect();
-
-    let mut best_slot: Option<SlotId> = None;
-    let mut best_score = f32::NEG_INFINITY;
-    for &coord in grid.open_hexes() {
-        let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, BuildingKind::Turret) {
-            continue;
-        }
-        let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let min_t = if existing.is_empty() {
-            0.0
-        } else {
-            existing
-                .iter()
-                .map(|&(tx, ty)| (x - tx).hypot(y - ty))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let score = x.hypot(y) + min_t;
-        if score > best_score {
-            best_score = score;
-            best_slot = Some(slot);
-        }
-    }
-    best_slot
-}
-
-fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) -> Option<SlotId> {
-    let mut slots: Vec<SlotId> = grid
-        .open_hexes()
-        .iter()
-        .map(|&c| SlotId::Full(c))
-        .filter(|&slot| building::can_place(grid, slot, kind))
-        .collect();
-    if slots.is_empty() {
-        return None;
-    }
-    slots.sort_by_key(|s| (s.coord().q, s.coord().r));
-    Some(slots[(next_u64(seed) as usize) % slots.len()])
-}
-
-fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
-    let mut slots: Vec<SlotId> = Vec::new();
-    for &coord in grid.open_hexes() {
-        for rh in ALL_RHOMBUSES {
-            let slot = SlotId::Rhombus(coord, rh);
-            if building::can_place(grid, slot, BuildingKind::Generator) {
-                slots.push(slot);
-            }
-        }
-    }
-    if slots.is_empty() {
-        return None;
-    }
-    slots.sort_by_key(|s| match *s {
-        SlotId::Rhombus(c, r) => (c.q, c.r, r as u8),
-        SlotId::Full(c) => (c.q, c.r, 255),
-    });
-    Some(slots[(next_u64(seed) as usize) % slots.len()])
-}
-
-fn next_u64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-fn next_unit_f32(state: &mut u64) -> f32 {
-    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }

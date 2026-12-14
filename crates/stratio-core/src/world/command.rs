@@ -33,7 +33,7 @@ pub enum GameCommand {
     },
     SetTurretMode {
         slot: SlotId,
-        mode: u8,
+        mode: TurretMode,
     },
     SquadOrderPoint {
         x: f32,
@@ -59,6 +59,7 @@ pub enum GameCommand {
         target_player_id: u32,
         slot: SlotId,
     },
+    ClearFocus,
 }
 
 /// Исполняет одну команду `GameCommand` от имени участника `player_id`.
@@ -112,6 +113,14 @@ pub fn apply_command(
             world.set_manual_focus(player_id, target_player_id, slot);
             true
         }
+        GameCommand::ClearFocus => {
+            if let Some(base) = world.base_mut(player_id) {
+                base.manual_focus = None;
+                true
+            } else {
+                false
+            }
+        }
         GameCommand::Build { slot, kind } => {
             let Some(base) = world.base_mut(player_id) else {
                 return false;
@@ -154,13 +163,10 @@ pub fn apply_command(
             building::set_barracks_mode(&mut base.grid, slot, paused, drone_kind, balance).is_ok()
         }
         GameCommand::SetTurretMode { slot, mode } => {
-            let Some(parsed) = TurretMode::from_u8(mode) else {
-                return false;
-            };
             let Some(base) = world.base_mut(player_id) else {
                 return false;
             };
-            building::set_turret_mode(&mut base.grid, slot, parsed, balance).is_ok()
+            building::set_turret_mode(&mut base.grid, slot, mode, balance).is_ok()
         }
     }
 }

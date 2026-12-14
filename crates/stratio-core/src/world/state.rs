@@ -8,9 +8,9 @@ use crate::attractor::{self, Attractor};
 use crate::building::{self, ActionError, BaseGrid, BuildingKind, SlotId};
 use crate::combat::{self, GameOverEvent, HitscanShotEvent, MeleeHitEvent, RedFogSpot, TargetSlot};
 use crate::config::BalanceConfig;
-use crate::drone::{self, Drone, DroneKind, DroneState, SquadOrder, SquadTarget};
+use crate::drone::{self, Drone, DroneState, SquadOrder, SquadTarget};
 use crate::economy::EconomyState;
-use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
+use crate::grid::AxialCoord;
 use crate::movement::{self, BaseDisk};
 
 use super::command::{self, GameCommand};
@@ -107,6 +107,20 @@ impl PlayerBase {
             remaining_sec: balance.world.hq_upgrade_shield_sec,
         };
     }
+
+    /// Улучшает модуль в слоте `slot`; при апе Ядра автоматически включает щит `15` с
+    /// внутри `stratio-core` (единое правило и для людей, и для ботов Трека C).
+    pub fn upgrade_module(
+        &mut self,
+        slot: SlotId,
+        balance: &BalanceConfig,
+    ) -> Result<BuildingKind, ActionError> {
+        let kind = building::upgrade(&mut self.grid, &mut self.economy, slot, balance)?;
+        if kind == BuildingKind::Hq {
+            self.on_hq_upgraded(balance);
+        }
+        Ok(kind)
+    }
 }
 
 /// Системное действие жизненного цикла комнаты, недоступное обычным игрокам (`docs/architecture.md` §9).
@@ -168,24 +182,6 @@ impl BaseShield {
             Self::Spawn { remaining_sec } => Some((remaining_sec, false)),
             Self::HqUpgrade { remaining_sec } => Some((remaining_sec, true)),
         }
-    }
-}
-
-impl PlayerBase {
-    /// Улучшает модуль в слоте `slot`; при апе Ядра автоматически включает щит `15` с
-    /// внутри `stratio-core` (единое правило и для людей, и для будущих ботов Трека C).
-    pub fn upgrade_module(
-        &mut self,
-        slot: SlotId,
-        balance: &BalanceConfig,
-    ) -> Result<BuildingKind, ActionError> {
-        let kind = building::upgrade(&mut self.grid, &mut self.economy, slot, balance)?;
-        if kind == BuildingKind::Hq {
-            self.shield = BaseShield::HqUpgrade {
-                remaining_sec: balance.world.hq_upgrade_shield_sec,
-            };
-        }
-        Ok(kind)
     }
 }
 
@@ -381,7 +377,7 @@ impl WorldState {
                 break;
             }
         }
-        seed_hive_outpost(&mut base.grid, &mut temp_economy, balance, &mut seed);
+        spawn::seed_hive_outpost(&mut base.grid, &mut temp_economy, balance, &mut seed);
 
         base.economy.energy = balance.pve.hive.energy_cap * 0.5;
         base.economy.essence = 0.0;
@@ -405,7 +401,7 @@ impl WorldState {
 
         let mid_angle = if hive_angles.is_empty() {
             let count = balance.pve.hive.count.max(1) as f32;
-            (slot_index as f32) * (TAU / count) + next_unit_f32(seed) * 0.5
+            (slot_index as f32) * (TAU / count) + spawn::next_unit_f32(seed) * 0.5
         } else if hive_angles.len() == 1 {
             (hive_angles[0] + TAU * 0.5).rem_euclid(TAU)
         } else {
@@ -436,8 +432,8 @@ impl WorldState {
         let mut best_min_dist = -1.0_f32;
 
         for _ in 0..8 {
-            let angle = mid_angle + (next_unit_f32(seed) - 0.5) * 0.44;
-            let radius = min_r + next_unit_f32(seed) * (max_r - min_r);
+            let angle = mid_angle + (spawn::next_unit_f32(seed) - 0.5) * 0.44;
+            let radius = min_r + spawn::next_unit_f32(seed) * (max_r - min_r);
             let x = radius * angle.cos();
             let y = radius * angle.sin();
             let min_dist = obstacles
@@ -874,139 +870,4 @@ impl WorldState {
         self.apply_room_action(RoomAction::SpawnAttractor { ring, x, y }, balance);
         self.attractor_spawn_timer_sec = balance.pve.attractor.spawn_interval_sec;
     }
-}
-
-/// Бесплатно собирает стартовый аванпост Улья: `target_barracks` Казарм Lv2 (2 Рейдера + 1 Стрелок),
-/// `target_generators` Генераторов Lv2 в случайных ромбах и `target_turrets` Турелей Lv1 на внешнем периметре.
-fn seed_hive_outpost(
-    grid: &mut BaseGrid,
-    temp_economy: &mut EconomyState,
-    balance: &BalanceConfig,
-    seed: &mut u64,
-) {
-    let hive = &balance.pve.hive;
-
-    // 1. Сначала ставим Казармы Lv2 в случайные свободные гексы (вторая на Стрелков, остальные на Рейдеров).
-    for i in 0..hive.target_barracks {
-        let Some(slot) = pick_random_full_slot(grid, BuildingKind::Barracks, seed) else {
-            break;
-        };
-        if building::build(grid, temp_economy, slot, BuildingKind::Barracks, balance).is_ok() {
-            let _ = building::upgrade(grid, temp_economy, slot, balance);
-            let drone_kind = if i == 1 {
-                DroneKind::Shooter
-            } else {
-                DroneKind::Raider
-            };
-            let _ = building::set_barracks_mode(grid, slot, false, drone_kind, balance);
-        }
-    }
-
-    // 2. Ставим Генераторы Lv2 в случайные свободные ромбы (примыкающие к Ядру/Казармам).
-    for _ in 0..hive.target_generators {
-        let Some(slot) = pick_random_generator_slot(grid, seed) else {
-            break;
-        };
-        if building::build(grid, temp_economy, slot, BuildingKind::Generator, balance).is_ok() {
-            let _ = building::upgrade(grid, temp_economy, slot, balance);
-        }
-    }
-
-    // 3. Турели Lv1 ставим последними: к этому моменту открыт внешний пояс,
-    // поэтому они ложатся на внешний край базы и разносятся подальше друг от друга.
-    for _ in 0..hive.target_turrets {
-        let Some(slot) = pick_outer_turret_slot(grid, balance.world.hex_size) else {
-            break;
-        };
-        let _ = building::build(grid, temp_economy, slot, BuildingKind::Turret, balance);
-    }
-}
-
-/// Выбирает случайный валидный целый гекс (`can_place`) для постройки модуля `kind`.
-fn pick_random_full_slot(grid: &BaseGrid, kind: BuildingKind, seed: &mut u64) -> Option<SlotId> {
-    let mut candidates: Vec<SlotId> = grid
-        .open_hexes()
-        .iter()
-        .map(|&c| SlotId::Full(c))
-        .filter(|&slot| building::can_place(grid, slot, kind))
-        .collect();
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by_key(|s| (s.coord().q, s.coord().r));
-    let idx = (next_u64(seed) as usize) % candidates.len();
-    Some(candidates[idx])
-}
-
-/// Выбирает случайный валидный ромб (`can_place`) для постройки Генератора.
-fn pick_random_generator_slot(grid: &BaseGrid, seed: &mut u64) -> Option<SlotId> {
-    let mut candidates: Vec<SlotId> = Vec::new();
-    for &coord in grid.open_hexes() {
-        for rh in ALL_RHOMBUSES {
-            let slot = SlotId::Rhombus(coord, rh);
-            if building::can_place(grid, slot, BuildingKind::Generator) {
-                candidates.push(slot);
-            }
-        }
-    }
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by_key(|s| match *s {
-        SlotId::Rhombus(c, r) => (c.q, c.r, r as u8),
-        SlotId::Full(c) => (c.q, c.r, 255),
-    });
-    let idx = (next_u64(seed) as usize) % candidates.len();
-    Some(candidates[idx])
-}
-
-/// Выбирает валидный гекс для Турели Улья на внешнем краю базы,
-/// одновременно максимально удалённый от Ядра и разнесённый подальше от уже стоящих Турелей.
-fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing_turrets: Vec<(f32, f32)> = grid
-        .buildings()
-        .iter()
-        .filter(|(_, b)| b.kind == BuildingKind::Turret)
-        .map(|(&slot, _)| grid::axial_to_pixel(slot.coord(), hex_size))
-        .collect();
-
-    let mut best_slot: Option<SlotId> = None;
-    let mut best_score = f32::NEG_INFINITY;
-
-    for &coord in grid.open_hexes() {
-        let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, BuildingKind::Turret) {
-            continue;
-        }
-        let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let dist_hq = x.hypot(y);
-        let min_turret_dist = if existing_turrets.is_empty() {
-            0.0
-        } else {
-            existing_turrets
-                .iter()
-                .map(|&(tx, ty)| (x - tx).hypot(y - ty))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let score = dist_hq + min_turret_dist;
-        if score > best_score {
-            best_score = score;
-            best_slot = Some(slot);
-        }
-    }
-    best_slot
-}
-
-/// Детерминированный шаг `splitmix64` (без зависимости от системного времени ОС).
-fn next_u64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
-/// Возвращает псевдослучайное число в диапазоне `[0.0, 1.0)`.
-fn next_unit_f32(state: &mut u64) -> f32 {
-    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }
