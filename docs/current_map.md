@@ -37,7 +37,7 @@
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
 | `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
-| `crates/stratio-wasm/src/{lib,state,net,camera,views,hud_view,arena_view}.rs` | WASM `ClientApp` (1 вызов `step_frame`), `tsify-next` кодген TS-типов, `NetClient`, `Camera`. |
+| `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp` (1 вызов `step_frame`), `tsify-next` кодген TS-типов, `NetClient`, `Camera`. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
 | `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |

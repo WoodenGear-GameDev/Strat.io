@@ -36,6 +36,17 @@ struct ReadyTurret {
     level: u8,
 }
 
+/// Параметры одного `hitscan`-выстрела для применения урона и опционального сплеша.
+struct HitscanShotSpec {
+    attacker_id: u32,
+    source: DamageSource,
+    target: CombatTarget,
+    base_damage: f32,
+    building_dmg_mult: f32,
+    splash_radius: f32,
+    splash_dmg_ratio: f32,
+}
+
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
 pub(crate) fn step_hitscan(
     bases: &mut BTreeMap<u32, PlayerBase>,
@@ -106,13 +117,15 @@ pub(crate) fn step_hitscan(
 
         let source = turret_damage_source(turret.mode);
         let (to_x, to_y) = apply_hitscan_damage(
-            turret.owner_id,
-            source,
-            target,
-            stats.damage,
-            stats.building_dmg_mult,
-            stats.splash_radius,
-            stats.splash_dmg_ratio,
+            HitscanShotSpec {
+                attacker_id: turret.owner_id,
+                source,
+                target,
+                base_damage: stats.damage,
+                building_dmg_mult: stats.building_dmg_mult,
+                splash_radius: stats.splash_radius,
+                splash_dmg_ratio: stats.splash_dmg_ratio,
+            },
             bases,
             drones,
             balance,
@@ -167,13 +180,15 @@ pub(crate) fn step_hitscan(
 
         drones[idx].attack_cooldown_sec = shooter_spec.attack_cooldown_sec;
         let (to_x, to_y) = apply_hitscan_damage(
-            drone.owner_id,
-            DamageSource::Shooter,
-            target,
-            shooter_spec.damage,
-            1.0,
-            0.0,
-            0.0,
+            HitscanShotSpec {
+                attacker_id: drone.owner_id,
+                source: DamageSource::Shooter,
+                target,
+                base_damage: shooter_spec.damage,
+                building_dmg_mult: 1.0,
+                splash_radius: 0.0,
+                splash_dmg_ratio: 0.0,
+            },
             bases,
             drones,
             balance,
@@ -294,15 +309,8 @@ pub(crate) fn turret_damage_source(mode: TurretMode) -> DamageSource {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_hitscan_damage(
-    attacker_id: u32,
-    source: DamageSource,
-    target: CombatTarget,
-    base_damage: f32,
-    building_dmg_mult: f32,
-    splash_radius: f32,
-    splash_dmg_ratio: f32,
+    shot: HitscanShotSpec,
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     balance: &BalanceConfig,
@@ -310,14 +318,14 @@ fn apply_hitscan_damage(
     mut events: Option<&mut Vec<CoreEvent>>,
 ) -> (f32, f32) {
     let mut skip_drone_idx = None;
-    let (to_x, to_y) = match target {
+    let (to_x, to_y) = match shot.target {
         CombatTarget::DroneIndex(idx) => {
             skip_drone_idx = Some(idx);
             apply_drone_damage(
-                attacker_id,
-                source,
+                shot.attacker_id,
+                shot.source,
                 idx,
-                base_damage,
+                shot.base_damage,
                 true,
                 drones,
                 hits,
@@ -327,18 +335,20 @@ fn apply_hitscan_damage(
         CombatTarget::Building(ts) => {
             if let Some(base) = bases.get_mut(&ts.owner_id) {
                 let pos = arena::slot_world_pos(base.x, base.y, ts.slot, balance.world.hex_size);
-                let (dealt, is_hq) = base.grid.apply_damage(ts.slot, base_damage * building_dmg_mult);
+                let (dealt, is_hq) = base
+                    .grid
+                    .apply_damage(ts.slot, shot.base_damage * shot.building_dmg_mult);
                 emit_damage_dealt(
                     events.as_deref_mut(),
-                    attacker_id,
+                    shot.attacker_id,
                     Some(ts.owner_id),
-                    source,
+                    shot.source,
                     dealt,
                     is_hq,
                 );
                 base.combat.last_attacked_sec = 0.0;
                 hits.push(HitAttribution {
-                    attacker_id,
+                    attacker_id: shot.attacker_id,
                     x: pos.0,
                     y: pos.1,
                     target: HitTarget::DamagedBuilding(ts),
@@ -351,14 +361,14 @@ fn apply_hitscan_damage(
         }
     };
 
-    if splash_radius > 0.0 && splash_dmg_ratio > 0.0 {
+    if shot.splash_radius > 0.0 && shot.splash_dmg_ratio > 0.0 {
         apply_turret_splash(
-            attacker_id,
-            source,
+            shot.attacker_id,
+            shot.source,
             to_x,
             to_y,
-            splash_radius,
-            base_damage * splash_dmg_ratio,
+            shot.splash_radius,
+            shot.base_damage * shot.splash_dmg_ratio,
             skip_drone_idx,
             drones,
             hits,

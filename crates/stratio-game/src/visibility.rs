@@ -36,14 +36,7 @@ pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
 
 /// Типобезопасное преобразование сетевого вида модуля в доменный `BuildingKind`.
 pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
-    match kind {
-        NetBuildingKind::Hq => BuildingKind::Hq,
-        NetBuildingKind::Generator => BuildingKind::Generator,
-        NetBuildingKind::Turret => BuildingKind::Turret,
-        NetBuildingKind::Barracks => BuildingKind::Barracks,
-        NetBuildingKind::Node => BuildingKind::Node,
-        NetBuildingKind::Engine => BuildingKind::Engine,
-    }
+    BuildingKind::from_u8(kind as u8).unwrap_or(BuildingKind::Hq)
 }
 
 /// Типобезопасное преобразование сетевого типа дрона в доменный `DroneKind`.
@@ -329,37 +322,17 @@ fn encode_slot(slot: SlotId) -> NetSlot {
 }
 
 fn encode_building_kind(kind: BuildingKind) -> NetBuildingKind {
-    match kind {
-        BuildingKind::Hq => NetBuildingKind::Hq,
-        BuildingKind::Generator => NetBuildingKind::Generator,
-        BuildingKind::Turret => NetBuildingKind::Turret,
-        BuildingKind::Barracks => NetBuildingKind::Barracks,
-        BuildingKind::Node => NetBuildingKind::Node,
-        BuildingKind::Engine => NetBuildingKind::Engine,
-    }
+    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
 }
 
 fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    match kind {
-        DroneKind::Raider => NetDroneKind::Raider,
-        DroneKind::Shooter => NetDroneKind::Shooter,
-        DroneKind::Titan => NetDroneKind::Titan,
-    }
+    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
 }
 
 fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
-    match mode {
-        TurretMode::Autocannon => NetTurretMode::Autocannon,
-        TurretMode::Plasma => NetTurretMode::Plasma,
-        TurretMode::Siege => NetTurretMode::Siege,
-    }
+    NetTurretMode::from_u8(mode.to_u8()).unwrap_or(NetTurretMode::Autocannon)
 }
 
 fn encode_weapon_type(weapon_type: u8) -> NetWeaponType {
-    match weapon_type {
-        0 => NetWeaponType::Autocannon,
-        1 => NetWeaponType::Plasma,
-        2 => NetWeaponType::Siege,
-        _ => NetWeaponType::Shooter,
-    }
+    NetWeaponType::from_u8(weapon_type).unwrap_or(NetWeaponType::Shooter)
 }

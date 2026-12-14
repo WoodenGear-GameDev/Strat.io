@@ -359,14 +359,7 @@ pub fn encode_slot(slot: SlotId) -> NetSlot {
 }
 
 pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
-    match kind {
-        NetBuildingKind::Hq => BuildingKind::Hq,
-        NetBuildingKind::Generator => BuildingKind::Generator,
-        NetBuildingKind::Turret => BuildingKind::Turret,
-        NetBuildingKind::Barracks => BuildingKind::Barracks,
-        NetBuildingKind::Node => BuildingKind::Node,
-        NetBuildingKind::Engine => BuildingKind::Engine,
-    }
+    BuildingKind::from_u8(kind as u8).unwrap_or(BuildingKind::Hq)
 }
 
 pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
@@ -382,30 +375,15 @@ pub fn is_turret_weapon(weapon: NetWeaponType) -> bool {
 }
 
 fn encode_building_kind(kind: BuildingKind) -> NetBuildingKind {
-    match kind {
-        BuildingKind::Hq => NetBuildingKind::Hq,
-        BuildingKind::Generator => NetBuildingKind::Generator,
-        BuildingKind::Turret => NetBuildingKind::Turret,
-        BuildingKind::Barracks => NetBuildingKind::Barracks,
-        BuildingKind::Node => NetBuildingKind::Node,
-        BuildingKind::Engine => NetBuildingKind::Engine,
-    }
+    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
 }
 
 fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    match kind {
-        DroneKind::Raider => NetDroneKind::Raider,
-        DroneKind::Shooter => NetDroneKind::Shooter,
-        DroneKind::Titan => NetDroneKind::Titan,
-    }
+    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
 }
 
 fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
-    match mode {
-        TurretMode::Autocannon => NetTurretMode::Autocannon,
-        TurretMode::Plasma => NetTurretMode::Plasma,
-        TurretMode::Siege => NetTurretMode::Siege,
-    }
+    NetTurretMode::from_u8(mode.to_u8()).unwrap_or(NetTurretMode::Autocannon)
 }
 
 fn push_capped<T>(buf: &mut Vec<T>, incoming: Vec<T>) {

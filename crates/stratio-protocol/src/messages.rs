@@ -62,6 +62,54 @@ pub enum NetWeaponType {
     Shooter = 3,
 }
 
+impl NetBuildingKind {
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hq),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Turret),
+            3 => Some(Self::Barracks),
+            4 => Some(Self::Node),
+            5 => Some(Self::Engine),
+            _ => None,
+        }
+    }
+}
+
+impl NetDroneKind {
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Raider),
+            1 => Some(Self::Shooter),
+            2 => Some(Self::Titan),
+            _ => None,
+        }
+    }
+}
+
+impl NetTurretMode {
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Autocannon),
+            1 => Some(Self::Plasma),
+            2 => Some(Self::Siege),
+            _ => None,
+        }
+    }
+}
+
+impl NetWeaponType {
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Autocannon),
+            1 => Some(Self::Plasma),
+            2 => Some(Self::Siege),
+            3 => Some(Self::Shooter),
+            _ => None,
+        }
+    }
+}
+
 /// Короткий код отказа сервера в ответ на вход или действие игрока.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ErrorCode {

@@ -79,6 +79,18 @@ impl BuildingKind {
     pub fn to_u8(self) -> u8 {
         self as u8
     }
+
+    pub fn from_u8(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Hq),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Turret),
+            3 => Some(Self::Barracks),
+            4 => Some(Self::Node),
+            5 => Some(Self::Engine),
+            _ => None,
+        }
+    }
 }
 
 impl TurretMode {

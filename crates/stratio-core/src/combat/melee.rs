@@ -10,6 +10,26 @@ use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
 
 use super::hitscan::{HitAttribution, HitTarget, apply_drone_damage, emit_damage_dealt};
 
+/// Параметры контактного удара одного дрона по другому.
+struct MeleePairHit {
+    attacker_idx: usize,
+    victim_idx: usize,
+    nx: f32,
+    ny: f32,
+}
+
+/// Информация о столкновении дрона с конкретным вражеским зданием.
+struct BuildingCollision {
+    slot: crate::types::SlotId,
+    kind: BuildingKind,
+    bx: f32,
+    by: f32,
+    nx: f32,
+    ny: f32,
+    dist: f32,
+    min_dist: f32,
+}
+
 /// Выполняет фазу контактного боя Рейдеров и Титанов (удар по дронам и зданиям + отскок).
 pub(crate) fn step_melee(
     bases: &mut BTreeMap<u32, PlayerBase>,
@@ -27,7 +47,19 @@ pub(crate) fn step_melee(
         }
     }
 
-    // Контактный бой дрон ↔ дрон (разные владельцы).
+    step_drone_vs_drone_melee(drones, balance, &mut events, &mut hits, core_events.as_deref_mut());
+    step_drone_vs_building_melee(bases, drones, balance, &mut events, &mut hits, core_events);
+
+    (events, hits)
+}
+
+fn step_drone_vs_drone_melee(
+    drones: &mut [Drone],
+    balance: &BalanceConfig,
+    events: &mut Vec<MeleeHitEvent>,
+    hits: &mut Vec<HitAttribution>,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     let len = drones.len();
     for i in 0..len {
         if drones[i].hp <= 0.0 {
@@ -47,17 +79,13 @@ pub(crate) fn step_melee(
             }
 
             let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-
             if drones[i].kind != DroneKind::Shooter && drones[i].attack_cooldown_sec <= 0.0 {
                 apply_melee_drone_hit(
-                    i,
-                    j,
-                    nx,
-                    ny,
+                    MeleePairHit { attacker_idx: i, victim_idx: j, nx, ny },
                     drones,
                     balance,
-                    &mut events,
-                    &mut hits,
+                    events,
+                    hits,
                     core_events.as_deref_mut(),
                 );
             }
@@ -66,22 +94,26 @@ pub(crate) fn step_melee(
                 && drones[j].attack_cooldown_sec <= 0.0
             {
                 apply_melee_drone_hit(
-                    j,
-                    i,
-                    -nx,
-                    -ny,
+                    MeleePairHit { attacker_idx: j, victim_idx: i, nx: -nx, ny: -ny },
                     drones,
                     balance,
-                    &mut events,
-                    &mut hits,
+                    events,
+                    hits,
                     core_events.as_deref_mut(),
                 );
             }
         }
     }
+}
 
-    // Контактный бой и столкновение дрон ↔ вражеское здание.
-    let hex_size = balance.world.hex_size;
+fn step_drone_vs_building_melee(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    drones: &mut [Drone],
+    balance: &BalanceConfig,
+    events: &mut Vec<MeleeHitEvent>,
+    hits: &mut Vec<HitAttribution>,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     for d in drones.iter_mut() {
         if d.hp <= 0.0 {
             continue;
@@ -94,43 +126,17 @@ pub(crate) fn step_melee(
             if other_id == d.owner_id || (other_base.combat.has_shield() && !attacker_is_hive) {
                 continue;
             }
-            let welzl = other_base.grid.welzl();
-            if (other_base.x + welzl.x - d.x).hypot(other_base.y + welzl.y - d.y)
-                > welzl.radius + spec.radius + 36.0
-            {
-                continue;
-            }
-
-            let mut collision = None;
-            for (&slot, b) in other_base.grid.buildings() {
-                if b.hp <= 0.0 {
-                    continue;
-                }
-                let b_radius = balance.buildings.spec(b.kind).radius;
-                let (bx, by) = arena::slot_world_pos(other_base.x, other_base.y, slot, hex_size);
-                let dx = d.x - bx;
-                let dy = d.y - by;
-                let dist = dx.hypot(dy);
-                let min_dist = spec.radius + b_radius;
-                if dist <= min_dist + 2.0 {
-                    let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-                    collision = Some((slot, b.kind, bx, by, nx, ny, dist, min_dist));
-                    break;
-                }
-            }
-
-            let Some((slot, b_kind, bx, by, nx, ny, dist, min_dist)) = collision else {
+            let Some(col) = find_building_collision(d, spec.radius, other_base, balance) else {
                 continue;
             };
-
-            if dist < min_dist {
-                d.x = bx + nx * min_dist;
-                d.y = by + ny * min_dist;
+            if col.dist < col.min_dist {
+                d.x = col.bx + col.nx * col.min_dist;
+                d.y = col.by + col.ny * col.min_dist;
             }
-
-            if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
-                let dmg_mult = raider_building_mult(d.kind, b_kind, balance);
-                let (dealt, is_hq) = other_base.grid.apply_damage(slot, spec.damage * dmg_mult);
+            let is_attack = d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0;
+            if is_attack {
+                let dmg_mult = raider_building_mult(d.kind, col.kind, balance);
+                let (dealt, is_hq) = other_base.grid.apply_damage(col.slot, spec.damage * dmg_mult);
                 emit_damage_dealt(
                     core_events.as_deref_mut(),
                     d.owner_id,
@@ -140,25 +146,61 @@ pub(crate) fn step_melee(
                     is_hq,
                 );
                 other_base.combat.last_attacked_sec = 0.0;
-                apply_melee_static_recoil(d, spec, nx, ny, bx, by, true, &mut events);
                 hits.push(HitAttribution {
                     attacker_id: d.owner_id,
-                    x: bx,
-                    y: by,
+                    x: col.bx,
+                    y: col.by,
                     target: HitTarget::DamagedBuilding(TargetSlot {
                         owner_id: other_id,
-                        slot,
+                        slot: col.slot,
                     }),
                     damage: dealt,
                 });
-            } else {
-                apply_melee_static_recoil(d, spec, nx, ny, bx, by, false, &mut events);
             }
+            apply_melee_static_recoil(d, spec, col.nx, col.ny, col.bx, col.by, is_attack, events);
             break;
         }
     }
+}
 
-    (events, hits)
+fn find_building_collision(
+    d: &Drone,
+    drone_radius: f32,
+    other_base: &PlayerBase,
+    balance: &BalanceConfig,
+) -> Option<BuildingCollision> {
+    let welzl = other_base.grid.welzl();
+    if (other_base.x + welzl.x - d.x).hypot(other_base.y + welzl.y - d.y)
+        > welzl.radius + drone_radius + 36.0
+    {
+        return None;
+    }
+    let hex_size = balance.world.hex_size;
+    for (&slot, b) in other_base.grid.buildings() {
+        if b.hp <= 0.0 {
+            continue;
+        }
+        let b_radius = balance.buildings.spec(b.kind).radius;
+        let (bx, by) = arena::slot_world_pos(other_base.x, other_base.y, slot, hex_size);
+        let dx = d.x - bx;
+        let dy = d.y - by;
+        let dist = dx.hypot(dy);
+        let min_dist = drone_radius + b_radius;
+        if dist <= min_dist + 2.0 {
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+            return Some(BuildingCollision {
+                slot,
+                kind: b.kind,
+                bx,
+                by,
+                nx,
+                ny,
+                dist,
+                min_dist,
+            });
+        }
+    }
+    None
 }
 
 /// Применяет КД, импульс отскока и событие `MeleeHitEvent` при контакте дрона со статичной целью.
@@ -195,28 +237,24 @@ fn encode_dir_u8(dx: f32, dy: f32) -> u8 {
     ((angle / TAU) * 256.0).round() as u8
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_melee_drone_hit(
-    attacker_idx: usize,
-    victim_idx: usize,
-    nx: f32,
-    ny: f32,
+    hit: MeleePairHit,
     drones: &mut [Drone],
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
     hits: &mut Vec<HitAttribution>,
     core_events: Option<&mut Vec<CoreEvent>>,
 ) {
-    let attacker_id = drones[attacker_idx].owner_id;
-    let attacker_kind = drones[attacker_idx].kind;
-    let victim_kind = drones[victim_idx].kind;
+    let attacker_id = drones[hit.attacker_idx].owner_id;
+    let attacker_kind = drones[hit.attacker_idx].kind;
+    let victim_kind = drones[hit.victim_idx].kind;
     let spec = balance.drones.spec(attacker_kind);
 
-    drones[attacker_idx].attack_cooldown_sec = spec.attack_cooldown_sec;
+    drones[hit.attacker_idx].attack_cooldown_sec = spec.attack_cooldown_sec;
     let (hit_x, hit_y) = apply_drone_damage(
         attacker_id,
         melee_damage_source(attacker_kind),
-        victim_idx,
+        hit.victim_idx,
         spec.damage,
         true,
         drones,
@@ -226,14 +264,14 @@ fn apply_melee_drone_hit(
 
     let attacker_mult = titan_recoil_mult(attacker_kind, victim_kind, balance);
     let victim_mult = titan_recoil_mult(victim_kind, attacker_kind, balance);
-    drones[attacker_idx].recoil_vx = -nx * spec.recoil_unit * attacker_mult;
-    drones[attacker_idx].recoil_vy = -ny * spec.recoil_unit * attacker_mult;
-    drones[victim_idx].recoil_vx = nx * spec.recoil_unit * victim_mult;
-    drones[victim_idx].recoil_vy = ny * spec.recoil_unit * victim_mult;
+    drones[hit.attacker_idx].recoil_vx = -hit.nx * spec.recoil_unit * attacker_mult;
+    drones[hit.attacker_idx].recoil_vy = -hit.ny * spec.recoil_unit * attacker_mult;
+    drones[hit.victim_idx].recoil_vx = hit.nx * spec.recoil_unit * victim_mult;
+    drones[hit.victim_idx].recoil_vy = hit.ny * spec.recoil_unit * victim_mult;
 
     events.push(MeleeHitEvent {
-        drone_id: drones[attacker_idx].id,
-        dir_u8: encode_dir_u8(nx, ny),
+        drone_id: drones[hit.attacker_idx].id,
+        dir_u8: encode_dir_u8(hit.nx, hit.ny),
         x: hit_x,
         y: hit_y,
     });

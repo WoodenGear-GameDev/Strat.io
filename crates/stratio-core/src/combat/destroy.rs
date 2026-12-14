@@ -53,8 +53,38 @@ pub(crate) fn resolve_destructions(
         record_red_fog(red_fog, hit.x, hit.y, balance);
     }
 
-    let mut drone_killers: BTreeMap<usize, u32> = BTreeMap::new();
-    let mut building_killers: BTreeMap<(u32, SlotId), u32> = BTreeMap::new();
+    let (drone_killers, building_killers) = collect_hit_killers(bases, hits);
+    resolve_dead_drones(bases, drones, &drone_killers, balance, core_events.as_deref_mut());
+
+    let (dead_hq_players, destroyed_modules) = collect_dead_buildings(bases, &building_killers);
+    let hive_module_kills = resolve_destroyed_modules(
+        bases,
+        &destroyed_modules,
+        &dead_hq_players,
+        balance,
+        core_events.as_deref_mut(),
+    );
+    let (game_overs, hive_hq_kills) = resolve_dead_hqs(
+        bases,
+        drones,
+        &dead_hq_players,
+        balance,
+        core_events.as_deref_mut(),
+    );
+
+    DestroyOutcome {
+        game_overs,
+        hive_module_kills,
+        hive_hq_kills,
+    }
+}
+
+fn collect_hit_killers(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    hits: &[HitAttribution],
+) -> (BTreeMap<usize, u32>, BTreeMap<(u32, SlotId), u32>) {
+    let mut drone_killers = BTreeMap::new();
+    let mut building_killers = BTreeMap::new();
     for hit in hits {
         match hit.target {
             HitTarget::KilledDrone(idx) => {
@@ -62,26 +92,40 @@ pub(crate) fn resolve_destructions(
             }
             HitTarget::DamagedBuilding(ts) => {
                 building_killers.insert((ts.owner_id, ts.slot), hit.attacker_id);
-                if hit.damage > 0.0
-                    && let Some(victim) = bases.get_mut(&ts.owner_id)
-                    && victim.is_hive()
-                    && victim
-                        .grid
-                        .buildings()
-                        .get(&ts.slot)
-                        .is_some_and(|b| b.kind == BuildingKind::Hq)
-                {
-                    *victim
-                        .combat
-                        .hq_damage_by_player
-                        .entry(hit.attacker_id)
-                        .or_insert(0.0) += hit.damage;
-                }
+                record_hive_hq_damage(bases, ts, hit.attacker_id, hit.damage);
             }
             HitTarget::DamagedDrone => {}
         }
     }
+    (drone_killers, building_killers)
+}
 
+fn record_hive_hq_damage(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    ts: TargetSlot,
+    attacker_id: u32,
+    damage: f32,
+) {
+    if damage <= 0.0 {
+        return;
+    }
+    let Some(victim) = bases.get_mut(&ts.owner_id) else {
+        return;
+    };
+    if victim.is_hive()
+        && victim.grid.buildings().get(&ts.slot).is_some_and(|b| b.kind == BuildingKind::Hq)
+    {
+        *victim.combat.hq_damage_by_player.entry(attacker_id).or_insert(0.0) += damage;
+    }
+}
+
+fn resolve_dead_drones(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    drones: &mut DronesState,
+    drone_killers: &BTreeMap<usize, u32>,
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     if let Some(ev) = core_events.as_deref_mut() {
         for (idx, d) in drones.items.iter().enumerate() {
             if d.hp <= 0.0 {
@@ -94,42 +138,51 @@ pub(crate) fn resolve_destructions(
             }
         }
     }
-    for (idx, killer_id) in drone_killers {
-        if let Some(d) = drones.items.get(idx)
-            && let Some(killer) = bases.get_mut(&killer_id)
-        {
-            let spec = balance.drones.spec(d.kind);
-            let ring_mult = ring_bonus_mult(d.x, d.y, balance);
-            let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
-            let energy_back = spec.cost * balance.combat.unit_kill_energy_refund_ratio;
-            killer.economy.add_energy(energy_back, cap);
-            killer
-                .economy
-                .add_essence(spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult);
-            killer.score += (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round();
-        }
+    for (&idx, &killer_id) in drone_killers {
+        let (Some(d), Some(killer)) = (drones.items.get(idx), bases.get_mut(&killer_id)) else {
+            continue;
+        };
+        let spec = balance.drones.spec(d.kind);
+        let ring_mult = ring_bonus_mult(d.x, d.y, balance);
+        let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
+        killer.economy.add_energy(spec.cost * balance.combat.unit_kill_energy_refund_ratio, cap);
+        killer.economy.add_essence(spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult);
+        killer.score += (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round();
     }
     drones.items.retain(|d| d.hp > 0.0);
+}
 
-    let mut dead_hq_players: Vec<(u32, Option<u32>)> = Vec::new();
-    let mut destroyed_modules: Vec<(TargetSlot, Option<u32>)> = Vec::new();
-    for (&owner_id, base) in bases.iter() {
+fn collect_dead_buildings(
+    bases: &BTreeMap<u32, PlayerBase>,
+    building_killers: &BTreeMap<(u32, SlotId), u32>,
+) -> (Vec<(u32, Option<u32>)>, Vec<(TargetSlot, Option<u32>)>) {
+    let mut dead_hq_players = Vec::new();
+    let mut destroyed_modules = Vec::new();
+    for (&owner_id, base) in bases {
         for (&slot, b) in base.grid.buildings() {
-            if b.hp <= 0.0 {
-                let killer_id = building_killers.get(&(owner_id, slot)).copied();
-                if b.kind == BuildingKind::Hq {
-                    dead_hq_players.push((owner_id, killer_id));
-                } else {
-                    destroyed_modules.push((TargetSlot { owner_id, slot }, killer_id));
-                }
+            if b.hp > 0.0 {
+                continue;
+            }
+            let killer_id = building_killers.get(&(owner_id, slot)).copied();
+            if b.kind == BuildingKind::Hq {
+                dead_hq_players.push((owner_id, killer_id));
+            } else {
+                destroyed_modules.push((TargetSlot { owner_id, slot }, killer_id));
             }
         }
     }
+    (dead_hq_players, destroyed_modules)
+}
 
+fn resolve_destroyed_modules(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    destroyed_modules: &[(TargetSlot, Option<u32>)],
+    dead_hq_players: &[(u32, Option<u32>)],
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) -> Vec<HiveModuleKill> {
     let mut hive_module_kills = Vec::new();
-    let mut hive_hq_kills = Vec::new();
-
-    for (ts, killer_id) in destroyed_modules {
+    for &(ts, killer_id) in destroyed_modules {
         if dead_hq_players.iter().any(|(id, _)| *id == ts.owner_id) {
             continue;
         }
@@ -143,13 +196,12 @@ pub(crate) fn resolve_destructions(
         let (victim_x, victim_y) = (victim.x, victim.y);
         let (bx, by) = arena::slot_world_pos(victim_x, victim_y, ts.slot, balance.world.hex_size);
         let cascade_lost = building::destroy_building(&mut victim.grid, ts.slot, balance);
-
-        let next_focus =
-            targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
+        let next_focus = targeting::find_next_focus_toward_hq(victim, ts.slot, balance.world.hex_size);
         let ring_mult = ring_bonus_mult(bx, by, balance);
-        let all_lost = std::iter::once((ts.slot, removed_info, false))
+
+        let all_lost: Vec<_> = std::iter::once((ts.slot, removed_info, false))
             .chain(cascade_lost.into_iter().map(|(s, b)| (s, b, true)))
-            .collect::<Vec<_>>();
+            .collect();
 
         if let Some(ev) = core_events.as_deref_mut() {
             for &(_, info, via_cascade) in &all_lost {
@@ -162,48 +214,68 @@ pub(crate) fn resolve_destructions(
         }
 
         if let Some(kid) = killer_id {
-            if victim_is_hive {
-                for &(_, info, _) in &all_lost {
-                    hive_module_kills.push(HiveModuleKill {
-                        killer_id: kid,
-                        kind: info.kind,
-                    });
-                }
-            } else if let Some(killer) = bases.get_mut(&kid) {
-                for &(_, info, via_cascade) in &all_lost {
-                    let mult = if via_cascade {
-                        balance.combat.cascade_kill_reward_mult
-                    } else {
-                        1.0
-                    };
-                    award_module_kill(
-                        killer,
-                        info.kind,
-                        info.energy_invested,
-                        info.essence_invested,
-                        mult,
-                        ring_mult,
-                        balance,
-                    );
-                }
-            }
+            award_lost_modules(
+                bases,
+                kid,
+                victim_is_hive,
+                &all_lost,
+                ring_mult,
+                balance,
+                &mut hive_module_kills,
+            );
         }
 
         for &(lost_slot, _, _) in &all_lost {
-            let lost_pos =
-                arena::slot_world_pos(victim_x, victim_y, lost_slot, balance.world.hex_size);
-            retarget_attackers(
-                bases,
-                ts.owner_id,
-                Some(lost_slot),
-                next_focus,
-                Some(lost_pos),
-            );
+            let lost_pos = arena::slot_world_pos(victim_x, victim_y, lost_slot, balance.world.hex_size);
+            retarget_attackers(bases, ts.owner_id, Some(lost_slot), next_focus, Some(lost_pos));
         }
     }
+    hive_module_kills
+}
 
+fn award_lost_modules(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    killer_id: u32,
+    victim_is_hive: bool,
+    all_lost: &[(SlotId, crate::building::Building, bool)],
+    ring_mult: f32,
+    balance: &BalanceConfig,
+    hive_module_kills: &mut Vec<HiveModuleKill>,
+) {
+    if victim_is_hive {
+        for &(_, info, _) in all_lost {
+            hive_module_kills.push(HiveModuleKill { killer_id, kind: info.kind });
+        }
+        return;
+    }
+    let Some(killer) = bases.get_mut(&killer_id) else {
+        return;
+    };
+    for &(_, info, via_cascade) in all_lost {
+        let mult = if via_cascade { balance.combat.cascade_kill_reward_mult } else { 1.0 };
+        award_module_kill(
+            killer,
+            info.kind,
+            info.energy_invested,
+            info.essence_invested,
+            mult,
+            ring_mult,
+            balance,
+        );
+    }
+}
+
+fn resolve_dead_hqs(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    drones: &mut DronesState,
+    dead_hq_players: &[(u32, Option<u32>)],
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) -> (Vec<GameOverEvent>, Vec<HiveHqKill>) {
     let mut game_overs = Vec::new();
-    for (victim_id, killer_id) in dead_hq_players {
+    let mut hive_hq_kills = Vec::new();
+
+    for &(victim_id, killer_id) in dead_hq_players {
         let Some(victim) = bases.remove(&victim_id) else {
             continue;
         };
@@ -230,26 +302,8 @@ pub(crate) fn resolve_destructions(
                 damage_by_player: victim.combat.hq_damage_by_player,
             });
             String::new()
-        } else if let Some(kid) = killer_id
-            && let Some(killer) = bases.get_mut(&kid)
-        {
-            let hq_idx = (victim.grid.hq_level().clamp(1, 3) - 1) as usize;
-            let ring_mult = ring_bonus_mult(victim.x, victim.y, balance);
-            let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
-            let energy_reward = balance.combat.hq_kill_energy_min.max(
-                victim.economy.energy() * balance.combat.building_kill_energy_refund_ratio,
-            );
-            killer.economy.add_energy(energy_reward, cap);
-            let essence_reward = (balance.combat.hq_kill_essence_base_by_level[hq_idx]
-                + victim.economy.essence() * balance.combat.hq_kill_essence_vault_share)
-                * ring_mult;
-            killer.economy.add_essence(essence_reward);
-            killer.score += balance.combat.hq_kill_score_by_level[hq_idx] * ring_mult;
-            killer.kills += 1;
-            killer.buildings_destroyed += 1;
-            killer.nickname.clone()
         } else {
-            "Арена".to_string()
+            award_pvp_hq_kill(bases, &victim, killer_id, balance)
         };
 
         retarget_attackers(bases, victim_id, None, None, None);
@@ -265,12 +319,33 @@ pub(crate) fn resolve_destructions(
             });
         }
     }
+    (game_overs, hive_hq_kills)
+}
 
-    DestroyOutcome {
-        game_overs,
-        hive_module_kills,
-        hive_hq_kills,
-    }
+fn award_pvp_hq_kill(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    victim: &PlayerBase,
+    killer_id: Option<u32>,
+    balance: &BalanceConfig,
+) -> String {
+    let Some(killer) = killer_id.and_then(|kid| bases.get_mut(&kid)) else {
+        return "Арена".to_string();
+    };
+    let hq_idx = (victim.grid.hq_level().clamp(1, 3) - 1) as usize;
+    let ring_mult = ring_bonus_mult(victim.x, victim.y, balance);
+    let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
+    let energy_reward = balance.combat.hq_kill_energy_min.max(
+        victim.economy.energy() * balance.combat.building_kill_energy_refund_ratio,
+    );
+    killer.economy.add_energy(energy_reward, cap);
+    let essence_reward = (balance.combat.hq_kill_essence_base_by_level[hq_idx]
+        + victim.economy.essence() * balance.combat.hq_kill_essence_vault_share)
+        * ring_mult;
+    killer.economy.add_essence(essence_reward);
+    killer.score += balance.combat.hq_kill_score_by_level[hq_idx] * ring_mult;
+    killer.kills += 1;
+    killer.buildings_destroyed += 1;
+    killer.nickname.clone()
 }
 
 /// Переводит `manual_focus` (в `combat`) и `SquadTarget::Entity` (через `drone::retarget_squads`)

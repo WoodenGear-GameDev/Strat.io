@@ -33,20 +33,49 @@ pub(crate) fn step_attractor_combat(
         return;
     }
 
-    // 1. Турели, не стрелявшие по PvP-целям на этом тике.
+    step_turrets_vs_attractors(
+        bases,
+        drones,
+        attractors,
+        shots,
+        hits,
+        balance,
+        core_events.as_deref_mut(),
+    );
+    step_shooters_vs_attractors(
+        bases,
+        drones,
+        attractors,
+        shots,
+        balance,
+        core_events.as_deref_mut(),
+    );
+    step_melee_vs_attractors(
+        drones,
+        attractors,
+        melee_events,
+        balance,
+        core_events.as_deref_mut(),
+    );
+    resolve_destroyed_attractors(bases, attractors, balance);
+}
+
+fn step_turrets_vs_attractors(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    drones: &mut [Drone],
+    attractors: &mut [Attractor],
+    shots: &mut Vec<HitscanShotEvent>,
+    hits: &mut Vec<HitAttribution>,
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     let hex_size = balance.world.hex_size;
     for (&owner_id, base) in bases.iter_mut() {
         let color_id = base.color_id;
         let slots: Vec<_> = base.grid.buildings().keys().copied().collect();
         for slot in slots {
-            let (mode, level) = match base.grid.buildings().get(&slot) {
-                Some(b) if b.kind == BuildingKind::Turret && b.hp > 0.0 => match b.state {
-                    ModuleState::Turret { mode, cooldown_sec } if cooldown_sec <= 0.0 => {
-                        (mode, b.level)
-                    }
-                    _ => continue,
-                },
-                _ => continue,
+            let Some((mode, level)) = ready_turret_info(base, slot) else {
+                continue;
             };
             let stats = balance.combat.turret_level_stats(mode, level);
             if base.economy.energy() < stats.shot_cost {
@@ -56,19 +85,16 @@ pub(crate) fn step_attractor_combat(
             let Some(idx) = find_nearest_active_attractor(tx, ty, stats.range, attractors) else {
                 continue;
             };
-
             if !base.economy.spend_energy(stats.shot_cost) {
                 continue;
             }
-            base.grid
-                .set_turret_cooldown(slot, 1.0 / stats.fire_rate.max(0.1));
+            base.grid.set_turret_cooldown(slot, 1.0 / stats.fire_rate.max(0.1));
 
             let source = combat::turret_damage_source(mode);
             let attr = &mut attractors[idx];
             let (ax, ay) = (attr.x, attr.y);
             let dealt = apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
             combat::emit_damage_dealt(core_events.as_deref_mut(), owner_id, None, source, dealt, false);
-            // Общий сплеш Плазменной Турели по вражеским дронам вокруг Аттрактора.
             if stats.splash_radius > 0.0 && stats.splash_dmg_ratio > 0.0 {
                 combat::apply_turret_splash(
                     owner_id,
@@ -93,8 +119,27 @@ pub(crate) fn step_attractor_combat(
             });
         }
     }
+}
 
-    // 2. Дроны-Стрелки, не стрелявшие по PvP-целям.
+fn ready_turret_info(base: &PlayerBase, slot: crate::types::SlotId) -> Option<(crate::types::TurretMode, u8)> {
+    let b = base.grid.buildings().get(&slot)?;
+    if b.kind != BuildingKind::Turret || b.hp <= 0.0 {
+        return None;
+    }
+    match b.state {
+        ModuleState::Turret { mode, cooldown_sec } if cooldown_sec <= 0.0 => Some((mode, b.level)),
+        _ => None,
+    }
+}
+
+fn step_shooters_vs_attractors(
+    bases: &BTreeMap<u32, PlayerBase>,
+    drones: &mut [Drone],
+    attractors: &mut [Attractor],
+    shots: &mut Vec<HitscanShotEvent>,
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for d in drones.iter_mut() {
         if d.kind != DroneKind::Shooter
@@ -104,8 +149,7 @@ pub(crate) fn step_attractor_combat(
         {
             continue;
         }
-        let Some(idx) = find_nearest_active_attractor(d.x, d.y, shooter_spec.range, attractors)
-        else {
+        let Some(idx) = find_nearest_active_attractor(d.x, d.y, shooter_spec.range, attractors) else {
             continue;
         };
 
@@ -130,55 +174,75 @@ pub(crate) fn step_attractor_combat(
             owner_color,
         });
     }
+}
 
-    // 3. Контактный бой Рейдеров/Титанов и выталкивание дронов от Аттрактора.
+fn step_melee_vs_attractors(
+    drones: &mut [Drone],
+    attractors: &mut [Attractor],
+    melee_events: &mut Vec<MeleeHitEvent>,
+    balance: &BalanceConfig,
+    mut core_events: Option<&mut Vec<CoreEvent>>,
+) {
     for d in drones.iter_mut() {
         if d.hp <= 0.0 {
             continue;
         }
         let spec = balance.drones.spec(d.kind);
-        for attr in attractors.iter_mut() {
-            if !attr.is_active() {
-                continue;
-            }
-            let dx = d.x - attr.x;
-            let dy = d.y - attr.y;
-            let dist = dx.hypot(dy);
-            let min_dist = spec.radius + attr.radius;
-            if dist > min_dist + 2.0 {
-                continue;
-            }
-
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            if dist < min_dist {
-                d.x = attr.x + nx * min_dist;
-                d.y = attr.y + ny * min_dist;
-            }
-
-            if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
-                let dmg_mult = if d.kind == DroneKind::Raider {
-                    balance.combat.raider_fortified_dmg_mult
-                } else {
-                    1.0
-                };
-                let dealt = apply_damage(attr, d.owner_id, spec.damage * dmg_mult);
-                combat::emit_damage_dealt(
-                    core_events.as_deref_mut(),
-                    d.owner_id,
-                    None,
-                    combat::melee_damage_source(d.kind),
-                    dealt,
-                    false,
-                );
-                combat::apply_melee_static_recoil(d, spec, nx, ny, attr.x, attr.y, true, melee_events);
+        let Some((attr, nx, ny)) = push_drone_from_attractor(d, spec.radius, attractors) else {
+            continue;
+        };
+        let is_attack = d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0;
+        if is_attack {
+            let dmg_mult = if d.kind == DroneKind::Raider {
+                balance.combat.raider_fortified_dmg_mult
             } else {
-                combat::apply_melee_static_recoil(d, spec, nx, ny, attr.x, attr.y, false, melee_events);
-            }
-            break;
+                1.0
+            };
+            let dealt = apply_damage(attr, d.owner_id, spec.damage * dmg_mult);
+            combat::emit_damage_dealt(
+                core_events.as_deref_mut(),
+                d.owner_id,
+                None,
+                combat::melee_damage_source(d.kind),
+                dealt,
+                false,
+            );
         }
+        combat::apply_melee_static_recoil(d, spec, nx, ny, attr.x, attr.y, is_attack, melee_events);
     }
+}
 
-    // 4. Начисление прямых наград за разрушенные Аттракторы и их удаление.
+fn push_drone_from_attractor<'a>(
+    d: &mut Drone,
+    drone_radius: f32,
+    attractors: &'a mut [Attractor],
+) -> Option<(&'a mut Attractor, f32, f32)> {
+    for attr in attractors.iter_mut() {
+        if !attr.is_active() {
+            continue;
+        }
+        let dx = d.x - attr.x;
+        let dy = d.y - attr.y;
+        let dist = dx.hypot(dy);
+        let min_dist = drone_radius + attr.radius;
+        if dist > min_dist + 2.0 {
+            continue;
+        }
+        let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+        if dist < min_dist {
+            d.x = attr.x + nx * min_dist;
+            d.y = attr.y + ny * min_dist;
+        }
+        return Some((attr, nx, ny));
+    }
+    None
+}
+
+fn resolve_destroyed_attractors(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    attractors: &mut Vec<Attractor>,
+    balance: &BalanceConfig,
+) {
     let cfg = &balance.pve.attractor;
     for attr in attractors.iter() {
         if attr.hp > 0.0 {
