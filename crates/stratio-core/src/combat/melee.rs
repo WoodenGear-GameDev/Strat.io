@@ -1,31 +1,17 @@
-//! Контактный бой Рейдера и Титана с гибридным отскоком (docs/architecture.md §8).
-//! Сервер выдаёт короткий импульс `recoil_vel` (с массой Титана `0.45 / 1.45`)
-//! и компактное событие `MeleeHitEvent { drone_id, dir_u8 }` для резкой клиентской анимации.
+//! Контактный бой Рейдера и Титана с гибридным отскоком (`docs/architecture.md` §8).
 
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use crate::building::BuildingKind;
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind};
-use crate::world::PlayerBase;
+use crate::types::{BuildingKind, DroneKind, TargetSlot};
+use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
 
 use super::hitscan::{HitAttribution, HitTarget};
-use super::state::{CoreEvent, DamageSource};
-use super::targeting::{self, TargetSlot};
-
-/// Одноразовое событие контактного удара для резкого клиентского рывка/искр.
-#[derive(Clone, Copy)]
-pub struct MeleeHitEvent {
-    pub drone_id: u32,
-    /// Направление удара, закодированное в 1 байт (`0..=255` → `0..2π`).
-    pub dir_u8: u8,
-    pub x: f32,
-    pub y: f32,
-}
 
 /// Выполняет фазу контактного боя Рейдеров и Титанов (удар по дронам и зданиям + отскок).
-pub fn step_melee(
+pub(crate) fn step_melee(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     dt_sec: f32,
@@ -35,14 +21,13 @@ pub fn step_melee(
     let mut events = Vec::new();
     let mut hits = Vec::new();
 
-    // 1. Тикаем перезарядку ближнего боя у всех Рейдеров и Титанов.
     for d in drones.iter_mut() {
         if d.kind != DroneKind::Shooter {
             d.attack_cooldown_sec = (d.attack_cooldown_sec - dt_sec).max(0.0);
         }
     }
 
-    // 2. Контактный бой дрон ↔ дрон (разные владельцы).
+    // Контактный бой дрон ↔ дрон (разные владельцы).
     let len = drones.len();
     for i in 0..len {
         if drones[i].hp <= 0.0 {
@@ -99,16 +84,18 @@ pub fn step_melee(
         }
     }
 
-    // 3. Контактный бой и столкновение дрон ↔ вражеское здание (без промежуточного `Vec<SlotId>`).
+    // Контактный бой и столкновение дрон ↔ вражеское здание.
     let hex_size = balance.world.hex_size;
     for d in drones.iter_mut() {
         if d.hp <= 0.0 {
             continue;
         }
         let spec = balance.drones.spec(d.kind);
+        let attacker_is_hive = bases.get(&d.owner_id).is_some_and(|b| b.is_hive());
 
         for (&other_id, other_base) in bases.iter_mut() {
-            if other_id == d.owner_id || other_base.combat.has_shield() {
+            // Дроны Улья пробивают щиты игроков (`docs/architecture.md` §7).
+            if other_id == d.owner_id || (other_base.combat.has_shield() && !attacker_is_hive) {
                 continue;
             }
             let welzl = other_base.grid.welzl();
@@ -124,7 +111,7 @@ pub fn step_melee(
                     continue;
                 }
                 let b_radius = balance.buildings.spec(b.kind).radius;
-                let (bx, by) = targeting::building_world_pos(other_base, slot, hex_size);
+                let (bx, by) = arena::slot_world_pos(other_base.x, other_base.y, slot, hex_size);
                 let dx = d.x - bx;
                 let dy = d.y - by;
                 let dist = dx.hypot(dy);
@@ -151,13 +138,7 @@ pub fn step_melee(
 
             if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
                 let dmg_mult = raider_building_mult(d.kind, b_kind, balance);
-                let dealt = if let Some(bm) = other_base.grid.building_mut(slot) {
-                    let applied = (spec.damage * dmg_mult).min(bm.hp.max(0.0));
-                    bm.hp = (bm.hp - applied).max(0.0);
-                    applied
-                } else {
-                    0.0
-                };
+                let (dealt, is_hq) = other_base.grid.apply_damage(slot, spec.damage * dmg_mult);
                 if dealt > 0.0
                     && let Some(ev) = core_events.as_deref_mut()
                 {
@@ -166,7 +147,7 @@ pub fn step_melee(
                         victim_id: Some(other_id),
                         source: melee_damage_source(d.kind),
                         amount: dealt,
-                        target_is_hq: b_kind == BuildingKind::Hq,
+                        target_is_hq: is_hq,
                     });
                 }
                 other_base.combat.last_attacked_sec = 0.0;
@@ -199,6 +180,12 @@ pub fn step_melee(
     }
 
     (events, hits)
+}
+
+/// Кодирует направление вектора `(dx, dy)` в 1 байт (`0..=255` → `0..2π`) для `MeleeHitEvent`.
+pub(crate) fn encode_dir_u8(dx: f32, dy: f32) -> u8 {
+    let angle = dy.atan2(dx).rem_euclid(TAU);
+    ((angle / TAU) * 256.0).round() as u8
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -261,7 +248,6 @@ fn apply_melee_drone_hit(
     });
 }
 
-/// Множитель отдачи для `self_kind` при контакте с `other_kind` (`0.45` Титан / `1.45` против Титана).
 fn titan_recoil_mult(self_kind: DroneKind, other_kind: DroneKind, balance: &BalanceConfig) -> f32 {
     if self_kind == DroneKind::Titan {
         balance.combat.titan_self_recoil_mult
@@ -272,7 +258,6 @@ fn titan_recoil_mult(self_kind: DroneKind, other_kind: DroneKind, balance: &Bala
     }
 }
 
-/// Множители контактного урона Рейдера (`0.45x` по Ядру/Турели/Узлу, `1.70x` по Генератору, `1.0x` остальные).
 fn raider_building_mult(drone_kind: DroneKind, b_kind: BuildingKind, balance: &BalanceConfig) -> f32 {
     if drone_kind != DroneKind::Raider {
         return 1.0;
@@ -292,12 +277,4 @@ fn melee_damage_source(kind: DroneKind) -> DamageSource {
         DroneKind::Raider => DamageSource::Raider,
         DroneKind::Shooter => DamageSource::Shooter,
     }
-}
-
-fn encode_dir_u8(dx: f32, dy: f32) -> u8 {
-    let mut angle = dy.atan2(dx);
-    if angle < 0.0 {
-        angle += TAU;
-    }
-    ((angle / TAU) * 256.0).round() as u8
 }

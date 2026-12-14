@@ -2,17 +2,13 @@
 //! Все операции возвращают `Result<_, ActionError>`, исключая двойную валидацию в сетевом слое.
 
 use crate::config::BalanceConfig;
-use crate::drone::DroneKind;
-use crate::economy::{self, EconomyState};
+use crate::economy::EconomyState;
+use crate::types::{ActionError, BuildingKind, DroneKind, SlotId, TurretMode};
 
-use super::cascade;
-use super::model::{
-    ActionError, BaseGrid, Building, BuildingKind, ModuleState, RepairProgress, SlotId, TurretMode,
-};
+use super::costs;
+use super::destruction;
+use super::model::{BaseGrid, Building, ModuleState, RepairProgress};
 use super::placement;
-
-/// Минимальный объём ремонта (HP), ниже которого микро-ремонт не запускается.
-const MIN_REPAIR_HEAL_HP: f32 = 0.5;
 
 /// Строит новый модуль Lv1 в слот `slot`, списывая стоимость (включая `1.45^N` для Узлов и Движков).
 pub fn build(
@@ -25,10 +21,8 @@ pub fn build(
     if !placement::can_place(grid, slot, kind) {
         return Err(ActionError::InvalidSlot);
     }
-    let cost = economy::build_cost(grid, kind, balance);
-    if !economy.spend(cost) {
-        return Err(ActionError::NotEnoughResources);
-    }
+    let cost = costs::build_cost(grid, kind, balance);
+    economy.try_spend(cost)?;
 
     let lv1_hp = balance.buildings.level(kind, 1).hp;
     grid.buildings_mut().insert(
@@ -63,10 +57,8 @@ pub fn upgrade(
         let building = &grid.buildings()[&slot];
         (building.kind, building.level + 1)
     };
-    let cost = economy::upgrade_cost(kind, next_level, balance);
-    if !economy.spend(cost) {
-        return Err(ActionError::NotEnoughResources);
-    }
+    let cost = costs::upgrade_cost(kind, next_level, balance);
+    economy.try_spend(cost)?;
 
     let next_spec = balance.buildings.level(kind, next_level);
     if let Some(building) = grid.buildings_mut().get_mut(&slot) {
@@ -84,34 +76,33 @@ pub fn upgrade(
 }
 
 /// Добровольно продаёт модуль в слоте `slot` (Ядро продать нельзя).
+/// Возвращает список всех удалённых слотов (проданный первым + все каскадно отвалившиеся)
+/// без создания руин; возврат ресурсов начисляется только за сам проданный модуль.
 pub fn sell(
     grid: &mut BaseGrid,
     economy: &mut EconomyState,
     slot: SlotId,
     balance: &BalanceConfig,
-) -> Result<(), ActionError> {
+) -> Result<Vec<(SlotId, Building)>, ActionError> {
     let Some(building) = grid.buildings().get(&slot) else {
         return Err(ActionError::InvalidSlot);
     };
     if building.kind == BuildingKind::Hq {
         return Err(ActionError::InvalidSlot);
     }
-    let Some(removed) = grid.buildings_mut().remove(&slot) else {
+
+    let Some((removed, collapsed)) = destruction::remove_and_collapse(grid, slot, balance) else {
         return Err(ActionError::InvalidSlot);
     };
 
-    if removed.kind == BuildingKind::Node {
-        grid.rebuild_open_hexes(balance);
-    }
-    cascade::collapse_disconnected(grid, false, balance);
+    let refund = costs::sell_refund(&removed, balance);
+    let cap = costs::energy_cap(grid, balance);
+    economy.refund(refund, cap);
 
-    let hp_ratio = (removed.hp / removed.max_hp).clamp(0.0, 1.0);
-    let energy_refund = removed.energy_invested * balance.economy.sell_refund_ratio * hp_ratio;
-    let essence_refund =
-        removed.essence_invested * balance.economy.essence_sell_refund_ratio * hp_ratio;
-    economy.add_energy(energy_refund, grid, balance);
-    economy.essence += essence_refund;
-    Ok(())
+    let mut all_removed = Vec::with_capacity(1 + collapsed.len());
+    all_removed.push((slot, removed));
+    all_removed.extend(collapsed);
+    Ok(all_removed)
 }
 
 /// Запускает плавный ремонт повреждённого модуля в слоте `slot` (если хватает хотя бы на `0.5` HP).
@@ -129,13 +120,14 @@ pub fn start_repair(
     }
 
     let missing_hp = building.max_hp - building.hp;
-    let energy_per_hp = balance.economy.repair_energy_per_hp;
-    let heal = missing_hp.min(economy.energy / energy_per_hp);
-    if heal < MIN_REPAIR_HEAL_HP.min(missing_hp) {
+    let Some(heal) = costs::repair_heal_amount(missing_hp, economy.energy(), balance) else {
+        return Err(ActionError::NotEnoughResources);
+    };
+
+    let energy_cost = heal * balance.economy.repair_energy_per_hp;
+    if !economy.spend_energy(energy_cost) {
         return Err(ActionError::NotEnoughResources);
     }
-
-    economy.energy = (economy.energy - heal * energy_per_hp).max(0.0);
     let duration = ((heal / building.max_hp) * balance.economy.repair_full_duration_sec).clamp(
         balance.economy.repair_min_duration_sec,
         balance.economy.repair_full_duration_sec,
@@ -148,7 +140,7 @@ pub fn start_repair(
 }
 
 /// Продвигает плавный ремонт всех чинящихся модулей базы на шаг `dt_sec`.
-pub fn step_repairs(grid: &mut BaseGrid, dt_sec: f32) {
+pub(crate) fn step_repairs(grid: &mut BaseGrid, dt_sec: f32) {
     if dt_sec <= 0.0 {
         return;
     }

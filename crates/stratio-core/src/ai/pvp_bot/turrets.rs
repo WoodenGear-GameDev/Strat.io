@@ -1,17 +1,16 @@
 //! Переключение режимов Турелей `Lv2+` PvP-бота (`Autocannon` / `Plasma` / `Siege`).
-//! Работает строго поверх `&BotView` (без доступа к `&WorldState`), с кулдауном `2.0` с.
+//! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`), с кулдауном `2.0` с.
 
-use crate::building::{SlotId, TurretMode};
+use crate::arena;
+use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::drone::DroneKind;
-use crate::economy;
 use crate::grid;
-use crate::movement;
-use crate::world::GameCommand;
+use crate::types::{DroneKind, SlotId, TurretMode};
 
+use super::memory::EnergyBudget;
 use super::perception::BotView;
 
-/// Описание одной Турели `Lv2+` для сортировки от внешних к внутренним.
+/// Описание одной Турели с открытыми режимами для сортировки от внешних к внутренним.
 struct TurretEntry {
     slot: SlotId,
     level: u8,
@@ -23,13 +22,16 @@ struct TurretEntry {
 /// возврат в `Autocannon` при энергоголоде, без перекидывания `Siege <-> Plasma`, пока есть `Autocannon`).
 pub fn pick_action(
     view: &BotView<'_>,
+    budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
+    let plasma_min_lv = balance.combat.turret_mode(TurretMode::Plasma).min_level;
+    let siege_min_lv = balance.combat.turret_mode(TurretMode::Siege).min_level;
     let in_combat = base.combat.last_attacked_sec < 4.0;
-    let cap = economy::energy_cap(&base.grid, balance).max(1.0);
-    let low_energy = in_combat && base.economy.energy < cap * balance.ai.tactics.turret_low_energy_ratio;
+    let low_energy = in_combat
+        && base.economy.energy() < budget.cap * balance.ai.tactics.turret_low_energy_ratio;
 
     let mut turrets: Vec<TurretEntry> = base
         .grid
@@ -37,7 +39,7 @@ pub fn pick_action(
         .iter()
         .filter_map(|(&slot, b)| {
             let mode = b.turret_mode()?;
-            if b.level < 2
+            if b.level < plasma_min_lv
                 || (in_combat && b.hp < b.max_hp * balance.ai.tactics.turret_combat_reconfig_hp)
             {
                 return None;
@@ -67,7 +69,7 @@ pub fn pick_action(
         return None;
     }
 
-    let scan_r = movement::zone_radius(base.grid.hq_level(), balance) + 420.0;
+    let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + 420.0;
     let mut enemy_swarm = 0usize;
     let mut enemy_titans = 0usize;
     for d in &view.enemy_drones {
@@ -83,17 +85,17 @@ pub fn pick_action(
     });
 
     let total = turrets.len();
-    let lv3_count = turrets.iter().filter(|t| t.level >= 3).count();
+    let siege_capable = turrets.iter().filter(|t| t.level >= siege_min_lv).count();
     let cur_plasma = turrets.iter().filter(|t| t.mode == TurretMode::Plasma).count();
     let cur_siege = turrets.iter().filter(|t| t.mode == TurretMode::Siege).count();
     let has_auto = turrets.iter().any(|t| t.mode == TurretMode::Autocannon);
 
-    let desired_siege = if lv3_count == 0 {
+    let desired_siege = if siege_capable == 0 {
         0
     } else if arch.role.turret_share >= 0.70 || enemy_base_near || enemy_titans > 0 {
-        ((lv3_count as f32) * 0.65).ceil() as usize
+        ((siege_capable as f32) * 0.65).ceil() as usize
     } else {
-        lv3_count / 3
+        siege_capable / 3
     };
     let desired_plasma = if enemy_swarm >= 6 {
         ((total.saturating_sub(desired_siege)) as f32 * 0.60).ceil() as usize
@@ -103,35 +105,36 @@ pub fn pick_action(
         0
     };
 
-    if cur_siege < desired_siege {
-        if let Some(t) = turrets
-            .iter()
-            .find(|t| t.level >= 3 && t.mode != TurretMode::Siege && (!has_auto || t.mode == TurretMode::Autocannon))
-        {
-            return Some(GameCommand::SetTurretMode {
-                slot: t.slot,
-                mode: TurretMode::Siege,
-            });
-        }
+    if cur_siege < desired_siege
+        && let Some(t) = turrets.iter().find(|t| {
+            t.level >= siege_min_lv
+                && t.mode != TurretMode::Siege
+                && (!has_auto || t.mode == TurretMode::Autocannon)
+        })
+    {
+        return Some(GameCommand::SetTurretMode {
+            slot: t.slot,
+            mode: TurretMode::Siege,
+        });
     }
-    if cur_plasma < desired_plasma {
-        if let Some(t) = turrets
+    if cur_plasma < desired_plasma
+        && let Some(t) = turrets
             .iter()
             .find(|t| t.mode != TurretMode::Plasma && (!has_auto || t.mode == TurretMode::Autocannon))
-        {
-            return Some(GameCommand::SetTurretMode {
-                slot: t.slot,
-                mode: TurretMode::Plasma,
-            });
-        }
+    {
+        return Some(GameCommand::SetTurretMode {
+            slot: t.slot,
+            mode: TurretMode::Plasma,
+        });
     }
-    if cur_plasma > desired_plasma && enemy_swarm == 0 {
-        if let Some(t) = turrets.iter().find(|t| t.mode == TurretMode::Plasma) {
-            return Some(GameCommand::SetTurretMode {
-                slot: t.slot,
-                mode: TurretMode::Autocannon,
-            });
-        }
+    if cur_plasma > desired_plasma
+        && enemy_swarm == 0
+        && let Some(t) = turrets.iter().find(|t| t.mode == TurretMode::Plasma)
+    {
+        return Some(GameCommand::SetTurretMode {
+            slot: t.slot,
+            mode: TurretMode::Autocannon,
+        });
     }
     None
 }

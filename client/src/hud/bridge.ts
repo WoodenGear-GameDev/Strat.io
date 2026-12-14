@@ -2,8 +2,9 @@
  * Контракт `HudBridge` (`docs/client_and_controls.md` §2):
  * изолирует DOM-слой HUD от WASM-контроллера `ClientApp`, WebSocket и PixiJS.
  */
-import type { UiState } from "../renderer/types";
-import type { ClientApp } from "../wasm-pkg/stratio_wasm";
+import type { ClientApp, UiState } from "../wasm-pkg/stratio_wasm";
+
+export type { UiState };
 
 /** Колбэки всех интерактивных кнопок HUD (DOM вызывает их, не зная про WASM). */
 export interface HudActions {

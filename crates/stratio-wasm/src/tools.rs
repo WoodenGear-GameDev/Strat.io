@@ -2,9 +2,10 @@
 //! Опирается на docs/client_and_controls.md §5 (единые клик/свайп-инструменты и умный ромб).
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{self, BaseGrid, BuildingKind, SlotId};
-use stratio_core::economy::{self, EconomyState};
+use stratio_core::building::{self, BaseGrid};
+use stratio_core::economy::EconomyState;
 use stratio_core::grid::{self, ALL_RHOMBUSES, AxialCoord};
+use stratio_core::types::{BuildingKind, SlotId};
 
 use crate::net::{NetClient, PendingAction};
 
@@ -122,7 +123,7 @@ impl EditTool {
     ) -> bool {
         match self {
             Self::Build(kind) => {
-                let cost = economy::build_cost(base, kind, balance);
+                let cost = building::build_cost(base, kind, balance);
                 building::can_place(base, slot, kind) && economy.can_afford(cost)
             }
             Self::Upgrade => {
@@ -130,12 +131,10 @@ impl EditTool {
                     return false;
                 }
                 let b = &base.buildings()[&slot];
-                let cost = economy::upgrade_cost(b.kind, b.level + 1, balance);
+                let cost = building::upgrade_cost(b.kind, b.level + 1, balance);
                 economy.can_afford(cost)
             }
-            Self::Repair => base.buildings().get(&slot).is_some_and(|b| {
-                b.repair.is_none() && b.hp < b.max_hp && economy.energy > 0.0
-            }),
+            Self::Repair => building::can_start_repair(base, economy, slot, balance),
             Self::Sell => base
                 .buildings()
                 .get(&slot)

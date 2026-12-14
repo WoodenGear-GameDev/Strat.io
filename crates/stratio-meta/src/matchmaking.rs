@@ -12,9 +12,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+use stratio_protocol::{HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims};
 use tokio::sync::RwLock;
 
 use crate::{auth, db};
@@ -32,8 +32,6 @@ const NICKNAME_MIN_LEN: usize = 2;
 const NICKNAME_MAX_LEN: usize = 24;
 /// Гостевой ник по умолчанию, если клиент не передал имя.
 const DEFAULT_GUEST_NICKNAME: &str = "Guest";
-/// Имя заголовка для межсерверной авторизации внутренних маршрутов.
-const INTERNAL_SECRET_HEADER: &str = "x-internal-secret";
 /// Идентификатор единственной игровой комнаты на старте.
 const DEFAULT_ROOM_ID: u32 = 0;
 
@@ -56,25 +54,10 @@ struct MatchmakingState {
     internal_secret: String,
 }
 
-/// Входное тело для `POST /internal/heartbeat` от игровой ноды `stratio-game`.
-#[derive(Deserialize)]
-struct HeartbeatPayload {
-    players_online: u32,
-}
-
 /// Входное тело для `POST /api/join` (для гостя можно передать `nickname`).
 #[derive(Deserialize, Default)]
 struct JoinPayload {
     nickname: Option<String>,
-}
-
-/// Полезная нагрузка подписанного JWT-токена, который клиент предъявит `stratio-game`.
-#[derive(Serialize)]
-struct JoinTokenClaims {
-    account_id: Option<i64>,
-    nickname: String,
-    room_id: u32,
-    exp: u64,
 }
 
 /// Успешный ответ `POST /api/join` с адресом WebSocket и подписанным токеном.
@@ -176,11 +159,7 @@ async fn join_handler(
         exp: current_unix_secs() + JOIN_TOKEN_TTL_SECS,
     };
 
-    let Ok(join_token) = jsonwebtoken::encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(state.internal_secret.as_bytes()),
-    ) else {
+    let Ok(join_token) = stratio_protocol::sign_join_token(&claims, &state.internal_secret) else {
         tracing::error!("не удалось подписать join_token");
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка");
     };

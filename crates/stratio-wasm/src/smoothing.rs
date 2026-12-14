@@ -5,8 +5,9 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use stratio_core::building::{BaseGrid, BuildingKind, SlotId};
+use stratio_core::building::BaseGrid;
 use stratio_core::grid;
+use stratio_core::types::{BuildingKind, SlotId};
 use stratio_protocol::{BaseSnapshot, DroneSnapshot, HitscanShot};
 
 use crate::net;
@@ -155,7 +156,7 @@ impl VisualSmoother {
                     let key = building_key(other.player_id, slot);
                     live_keys.insert(key);
                     self.record_building_hp(key, b.hp);
-                    if net::decode_kind(b.kind) == BuildingKind::Turret {
+                    if net::decode_building_kind(b.kind) == BuildingKind::Turret {
                         let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
                         turret_positions.push((key, other.x + cx, other.y + cy));
                     }
@@ -165,9 +166,9 @@ impl VisualSmoother {
         self.hits.retain(|k, _| live_keys.contains(k));
         self.turrets.retain(|k, _| live_keys.contains(k));
 
-        // По выстрелам Турелей (`weapon_type <= 2`) запоминаем целевой угол ближайшей Турели.
+        // По выстрелам Турелей запоминаем целевой угол ближайшей Турели.
         for shot in input.shots {
-            if shot.weapon_type > 2 {
+            if !net::is_turret_weapon(shot.weapon_type) {
                 continue;
             }
             let mut best: Option<(BuildingKey, f32)> = None;

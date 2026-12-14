@@ -4,6 +4,7 @@
 use std::time::Instant;
 
 use stratio_core::ai::{self, AiState};
+use stratio_core::command;
 use stratio_core::config::BalanceConfig;
 use stratio_core::tick;
 use stratio_core::world::WorldState;
@@ -55,10 +56,10 @@ pub fn run_profiled_seed(
         let (ai_cmds, room_actions) =
             ai::collect_ai_commands(&world, &mut ai_state, dt_sec, balance);
         for action in room_actions {
-            world.apply_room_action(action, balance);
+            command::apply_room_action(&mut world, action, balance);
         }
         for (participant_id, cmd) in ai_cmds {
-            world.apply_command(participant_id, cmd, balance);
+            let _ = command::apply_command(&mut world, participant_id, cmd, balance);
         }
         let ai_ns = t0.elapsed().as_nanos() as u64;
 

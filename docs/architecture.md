@@ -15,7 +15,7 @@
 
     stratio/
     ├── AGENTS.md
-    ├── Cargo.toml                  # Workspace (5 крейтов) + профиль wasm-release
+    ├── Cargo.toml                  # Workspace (6 крейтов) + профиль wasm-release
     ├── rust-toolchain.toml         # Фиксация версии Rust и таргета wasm32
     ├── balance/                    # Централизованные конфиги баланса (TOML)
     │   ├── world.toml              # 3 кольца, гравитация, спираль спавна, R_dock, щиты 40/15 с, туман
@@ -34,53 +34,49 @@
     ├── scripts/
     │   └── verify.mjs              # Адаптивный статический гейт (проверяет только существующие крейты/таргеты)
     ├── crates/
-    │   ├── stratio-core/src/       # Чистая симуляция (0 зависимостей от сети/БД/WASM/ФС/Instant)
+    │   ├── stratio-core/src/       # Чистая симуляция (0 зависимостей от сети/БД/WASM/ФС/Instant; строгий DAG)
     │   │   ├── lib.rs
-    │   │   ├── command.rs          # Единый enum GameCommand (игроки и боты) + системный enum RoomAction (жизненный цикл ИИ/PvE)
-    │   │   ├── tick.rs             # Оркестратор 6 фаз тика 20 Гц
-    │   │   ├── config/             # mod.rs (BalanceConfig::embedded) + доменные файлы
-    │   │   ├── world/              # state.rs, ids.rs, rings.rs (3 кольца + гравитация), spawn.rs
+    │   │   ├── types.rs            # Общие Copy-ключи и ошибки (SlotId, BuildingKind, DroneKind, TurretMode, ActionError, ParticipantKind, TargetSlot)
+    │   │   ├── arena.rs            # Геометрия 3 колец, радиусы зон/Узлов, мировые координаты слота (slot_world_pos)
+    │   │   ├── economy.rs          # Чистый кошелёк EconomyState + ResourceCost (без BaseGrid)
+    │   │   ├── vision.rs           # Единый обзор, глобальные маркеры (Топ-3, intruder_ping) и деградация скрытых целей
+    │   │   ├── command.rs          # Единый apply_command -> Result<(), ActionError> (люди и боты) + apply_room_action
+    │   │   ├── tick.rs             # Оркестратор фаз тика 20 Гц
+    │   │   ├── config/             # mod.rs (BalanceConfig::embedded + runtime overrides)
     │   │   ├── grid/               # axial.rs, rhombus.rs (3 фиксированных ромба), welzl.rs (open_hexes)
-    │   │   ├── building/           # model.rs, placement.rs, upgrade.rs, cascade.rs (BFS-каскад + руины 3 с)
-    │   │   ├── economy/            # energy.rs, essence.rs
-    │   │   ├── movement/           # engine.rs, teleport.rs, push.rs (диски Ядра/Узлов)
-    │   │   ├── drone/              # model.rs, spawner.rs, steering.rs
-    │   │   ├── combat/             # targeting.rs (Shared Breach + next_focus), los.rs, hitscan.rs, melee.rs
-    │   │   ├── pve/                # (добавляется на Треке C) rewards.rs (общий расчёт PvE-наград 75%/25%)
-    │   │   ├── attractor/          # (добавляется на Треке C) model.rs, damage.rs (разрушаемые HP-Аттракторы)
-    │   │   └── ai/                 # (добавляется на Треке C) mod.rs (AiState + collect_ai_commands), pvp_bot.rs, hive.rs, director.rs
+    │   │   ├── building/           # model.rs, costs.rs, placement.rs, actions.rs, destruction.rs (BFS-каскад + руины 3 с)
+    │   │   ├── world/              # state.rs (WorldState, PlayerBase, RoomAction — только данные), spawn.rs
+    │   │   ├── targeting/          # los.rs, mod.rs (read-only выбор целей и авто-перевод фокуса)
+    │   │   ├── movement/           # model.rs, engine.rs, push.rs (диски Ядра/Узлов), teleport.rs
+    │   │   ├── drone/              # model.rs, state.rs, spawner.rs, steering.rs
+    │   │   ├── combat/             # state.rs, shields.rs, hitscan.rs, melee.rs, destroy.rs
+    │   │   ├── pve/                # rewards.rs (75%/25% + Улей), attractor.rs, hive_spawn.rs, attractor_combat.rs
+    │   │   └── ai/                 # 100% read-only: mod.rs (AiState + collect_ai_commands), director.rs, hive.rs, pvp_bot/
     │   ├── stratio-protocol/src/   # Общие сетевые контракты и подпись токена
     │   │   ├── lib.rs
-    │   │   ├── auth/               # join_token.rs
-    │   │   ├── client_msg/         # build.rs, squad.rs, base.rs, ping.rs
-    │   │   └── server_msg/         # snapshot.rs, leaderboard.rs, lifecycle.rs
+    │   │   ├── messages.rs         # ClientMsg, ServerMsg, ErrorCode, Net*-enum, postcard-кодек
+    │   │   ├── snapshot.rs         # WorldSnapshot и DTO сущностей
+    │   │   └── token.rs            # JoinTokenClaims, HeartbeatPayload, sign/verify (jsonwebtoken)
     │   ├── stratio-game/src/       # Data Plane: игровая нода 20 Гц
     │   │   ├── main.rs
-    │   │   ├── loop_20hz.rs
-    │   │   ├── session/            # ws.rs, outbound.rs
-    │   │   ├── visibility/         # fog.rs
-    │   │   └── meta_sync/          # heartbeat.rs, match_result.rs
+    │   │   ├── loop_20hz.rs        # Single-actor, очередь команд в Фазу 1 -> command::apply_command
+    │   │   ├── ws.rs, outbound.rs  # WS-сессии, control + drop-oldest snapshot
+    │   │   └── visibility/         # fog.rs (фильтр через stratio_core::vision + сборка DTO)
     │   ├── stratio-meta/src/       # Control Plane: SQLite WAL, аккаунты, лидерборды
     │   │   ├── main.rs
-    │   │   ├── db/                 # pool.rs, migrations.rs
-    │   │   ├── auth/               # routes.rs, password.rs, session.rs
-    │   │   ├── matchmaking/        # routes.rs (одна нода из конфига + счётчик онлайна)
-    │   │   ├── leaderboard/        # routes.rs, queries.rs
-    │   │   └── internal/           # routes.rs
-    │   └── stratio-wasm/src/       # Толстый клиент в браузере (.wasm)
-    │       ├── lib.rs
-    │       ├── net/                # codec.rs, interpolation.rs, prediction.rs (стройка)
-    │       ├── camera/             # state.rs, follow.rs (allowVisionClamp)
-    │       ├── input/              # pointer.rs, double_tap.rs, brush.rs, hotkeys.rs
-    │       ├── render/             # world.rs, fx.rs (hitscan + MeleeHit), preview.rs
-    │       └── hud/                # snapshots.rs
+    │   │   ├── db.rs, auth.rs, matchmaking.rs
+    │   ├── stratio-sim/src/        # Headless-симулятор баланса (batch, metrics, report, profiler, jsonl)
+    │   └── stratio-wasm/src/       # Толстый клиент в браузере (.wasm, автогенерация TS-типов tsify-next)
+    │       ├── lib.rs              # Тонкий #[wasm_bindgen]-фасад ClientApp
+    │       ├── state.rs, net.rs, tactics.rs, tools.rs, camera.rs, smoothing.rs
+    │       ├── views.rs, hud_view.rs, arena_view.rs
+    │       └── input/              # gesture.rs, controls.rs
     └── client/src/                 # Тонкий TypeScript-драйвер (Vite + PixiJS v8)
         ├── main.ts
-        ├── styles/                 # Стили UI (адаптация визуала прототипа)
-        ├── transport/              # ws.ts (Этап A.4), mock.ts (?mock=1, добавляется при старте B.1)
-        ├── renderer/               # stage.ts, buildings.ts, drones.ts, fx.ts, preview.ts, minimap.ts
-        ├── hud/                    # bridge.ts (контракт), index.ts, stats.ts, toolbar.ts, tactical_bar.ts, selection.ts, leaderboard.ts
-        └── lobby/                  # api.ts, auth_panel.ts, rankings.ts
+        ├── styles/                 # hud.css
+        ├── transport/              # ws.ts
+        ├── renderer/               # stage.ts, buildings.ts, drones.ts, fx.ts, fog.ts, minimap.ts, primitives.ts, palette.ts
+        └── hud/                    # bridge.ts (контракт поверх автогенеренного UiState), index.ts, stats.ts, toolbar.ts, tactical_bar.ts, selection.ts, leaderboard.ts
 
 *(Пост-игровые инструменты — `src-tauri/`, headless-симулятор `crates/stratio-sim/` и внешнее логирование телеметрии — добавляются отдельно после релиза основной игры, не загрязняя `stratio-core`.)*
 
@@ -99,7 +95,7 @@
 - Функции симуляции принимают `&BalanceConfig` параметром (без глобальных констант), чтобы сервер или будущий `stratio-sim` могли подгружать изменённый конфиг в рантайме.
 - При WS-рукопожатии `stratio-game` сверяет `protocol_version` в `Join`; дополнительная сверка хеша баланса (`balance_hash`) вынесена в пост-MVP.
 
-## 4. 3-кольцевая арена и гравитация масс (`world/rings.rs`)
+## 4. 3-кольцевая арена и гравитация масс (`arena.rs`, `movement/engine.rs`)
 Геймплейная концепция 3 колец целиком сохраняется из прототипа (все числа — в `balance/world.toml` и `balance/drones.toml`):
 - **Три зоны от центра:** Кольцо 1 (`ring1: 2050`), Кольцо 2 (`ring2: 3300`), Кольцо 3 до границы арены (`map_radius: 4500`). Равновесные радиусы колец `r_eq`: `1025 / 2675 / 3900`.
 - **Гравитация масс (`step_mass_gravity`):** базы с Ядром Lv2 и Lv3 физически выталкиваются во 2-е и 3-е кольца соответственно, разделяя новичков и развитых игроков.
@@ -121,7 +117,7 @@
 - **Координаты и 3 фиксированных ромба (`grid/axial.rs`, `grid/rhombus.rs`):** база не вращается; аксиальная сетка `(q, r)` с Ядром в `(0, 0)`, скрытая ось `s = -q - r`. В одном гексе допустимы либо один целый модуль `Full`, либо до `3` Генераторов в **3 фиксированных секторах-ромбах** `Rhombus(0..=2)` — строго пары треугольников `(0,1)`, `(2,3)`, `(4,5)`, как в прототипе (смешивание `Full` и `Rhombus` в одном гексе запрещено; сдвинутые ориентации не допускаются).
 - **Правило общего ребра (`building/placement.rs`):** новый модуль обязан касаться живого модуля базы по общему ребру (касание вершиной не считается) и входить в область `open_hexes` (диск Ядра + диски живых Узлов). Контакты `Rhombus(0..=2)` внутри гекса и между соседними гексами задаются статической таблицей.
 - **Минимальная окружность Вельцля (`grid/welzl.rs`):** пересчитывается по **центрам всех открытых гексов (`open_hexes`: диск Ядра + диски живых Узлов) с добавлением `hex_size` к радиусу** (а не по фактически построенным зданиям), чтобы радиус базы для `R_dock`, патруля дронов и broad-phase проверок оставался стабильным при стройке/разрушении обычных модулей.
-- **BFS-каскад (`building/cascade.rs`):** при разрушении или продаже модуля запускается BFS от Ядра `(0, 0)` по живым модулям (руины считаются разрывом). Недостижимые модули рушатся каскадом:
+- **BFS-каскад (`building/destruction.rs`):** при разрушении или продаже модуля запускается BFS от Ядра `(0, 0)` по живым модулям внутри `open_hexes` (руины считаются разрывом). Недостижимые модули рушатся каскадом:
   - при вражеском разрушении каскадные модули оставляют руины (`3.0` с), а награда за них умножается на `cascade_kill_reward_mult: 0.5x`;
   - при добровольной продаже каскадно отвалившиеся модули **не дают возврата** и **не оставляют руин**.
 - **Правила модулей и режимы (`building/`):**
@@ -134,7 +130,7 @@
   - **Казарма / «Дроны» (пауза и выбор типа дрона):**
     - каждую Казарму можно поставить на **паузу / пуск** и выбрать производимый тип дрона: **Рейдер** (Lv1+, supply `1`), **Стрелок** (Lv2+, supply `2`), **Титан** (Lv3, supply `3`);
     - спавн проверяет **локальный** `supply` конкретной Казармы (`3 / 4 / 6` по уровням; глобальный `unit_cap` вычисляется для HUD).
-- **Экономика, ремонт и продажа (`economy/`):**
+- **Экономика, ремонт и продажа (`economy.rs`, `building/costs.rs`):**
   - **Пассивная генерация Энергии:** копится до потолка `energy_cap` (без оверкапа).
   - **Возврат Энергии за убийства:** `35%` стоимости убитого дрона / `60%` стоимости уничтоженного здания (до потолка `energy_cap`).
   - **Продажа:** Ядро продать нельзя; возврат пропорционален `hp / max_hp` (`75%` вложенной Энергии до потолка `energy_cap` + `50%` вложенной Эссенции).
@@ -154,7 +150,7 @@
 
 ## 8. Фиксированный тик 20 Гц (`50` мс), движение и бой
 Каждый тик в `stratio-core/src/tick.rs` проходит 6 фаз:
-1. **Приём приказов:** разбор `GameCommand` игроков (с фиксацией `last_ack_seq`); после подключения Трека C здесь же вызывается `ai::collect_ai_commands(&WorldState, &mut AiState, &BalanceConfig) -> (Vec<(ParticipantId, GameCommand)>, Vec<RoomAction>)` (`AiState` хранится отдельно рядом с `WorldState`) и исполняются системные `RoomAction` (спавн/деспавн PvP-ботов, Аттракторов и Улья).
+1. **Приём приказов (`command.rs`):** единая точка `command::apply_command -> Result<(), ActionError>` дренирует входящую очередь команд игроков (с проверкой видимости целей и фиксацией `last_ack_seq` в `stratio-game`) и команды ИИ `ai::collect_ai_commands(&WorldState, &mut AiState, &BalanceConfig) -> (Vec<(ParticipantId, GameCommand)>, Vec<RoomAction>)` (`AiState` хранится отдельно рядом с `WorldState`), плюс исполняет системные `RoomAction` (спавн/деспавн PvP-ботов и Улья).
 2. **Экономика и стройка:** генерация Энергии (до `energy_cap`), спавн дронов в активных Казармах по локальному `supply` (при `auto_reinforce = true` и заданной `SquadTarget` дрон сразу уходит в отряд), обработка стройки/апгрейдов/продаж/плавного ремонта/мгновенной смены режима Турели и настроек Казармы, тик таймеров руин, щитов и Аттракторов.
 3. **Движение (`movement/`, `drone/`):**
    - **Движки и гравитация (`engine.rs`, `rings.rs`):** скорость базы `min(sum(thrust) / max(sum(mass), 1), 155)`; база движется строго по явной команде `BaseMove` (без авто-подлёта по `manual_focus`); `step_mass_gravity` по 3 кольцам; перенос патрульных дронов вместе с базой в радиусе `zr + 120`;
@@ -174,7 +170,7 @@
 
 ## 9. PvE и боты (Трек C, строго через `GameCommand` и `RoomAction`)
 Контракт ИИ в Фазе 1 тика: `ai::collect_ai_commands(&WorldState, &mut AiState, &BalanceConfig) -> (Vec<(ParticipantId, GameCommand)>, Vec<RoomAction>)`. `AiState` хранится отдельно рядом с `WorldState`, а `RoomAction` исполняет системные действия жизненного цикла (спавн/деспавн PvP-ботов, Аттракторов и Улья) без прямой мутации мира из `ai/` и без физических орбов:
-- **Аттракторы (`attractor/`, `balance/pve.toml`):** до `2` разрушаемых PvE-структур с HP (`10k`/`20k`/`38k` по кольцам), задержкой первого спавна `18` с, интервалом `45` с, взвешенным выбором свободного кольца и `20`-секундным телеграфом.
+- **Аттракторы (`pve/attractor.rs`, `pve/attractor_combat.rs`, `balance/pve.toml`):** до `2` разрушаемых PvE-структур с HP (`10k`/`20k`/`38k` по кольцам), задержкой первого спавна `18` с, интервалом `45` с, взвешенным выбором свободного кольца и `20`-секундным телеграфом.
   - **Награды (напрямую, без орбов):** Энергия (`350/700/1200`), Эссенция (`400/800/1400`) и очки (`300/500/750`) делятся как **75% пропорционально урону** среди участников, нанёсших `>= 15%` max HP, и **25% добившему** (если порог никто не набрал — `100%` добившему).
 - **Системный Улей (`ai/hive.rs`, `balance/pve.toml`):** PvE-Улей (состав баз, триггеры аггро, отряды, регенерация и награды без орбов) целиком прорабатывается Dev 3 на Треке C с оглядкой на `stratio-vibe-prototype/` как на референс (и при необходимости согласует точечное расширение контракта позже). У `Participant` остаётся строго один `SquadTarget`.
 - **PvP-боты и директор заполнения (`ai/pvp_bot.rs`, `ai/director.rs`, `balance/ai.toml`):** архетипы и миссии из `balance/ai.toml` (без орб-миссий `VacuumOrbs`), работа через серверный туман войны, `GameCommand` и `RoomAction`. Директор дозаполняет комнату до целевого минимума при низком онлайне и плавно выводит лишних ботов при заходе людей.

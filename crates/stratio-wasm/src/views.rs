@@ -1,22 +1,26 @@
-//! Сериализуемые DTO-структуры рендера (`serde` + `serde-wasm-bindgen`) и упаковка геометрии для PixiJS v8.
-//! Напрямую переиспользует `Serialize`-типы `stratio-protocol` (без лишних обёрток и `.free()`).
+//! Сериализуемые DTO-структуры рендера с автогенерацией TypeScript-типов (`tsify-next`).
+//! `step_frame` возвращает весь `FrameView` (включая Аттракторы, круги обзора и полярные дуги)
+//! за 1 вызов WASM на кадр без ручного `client/src/renderer/types.ts`.
+
+use std::f32::consts::TAU;
 
 use serde::Serialize;
-use stratio_core::building::{self, BuildingKind, SlotId, TurretMode};
-use stratio_core::drone;
-use stratio_core::economy;
+use stratio_core::arena;
+use stratio_core::building;
 use stratio_core::grid::{self, Rhombus};
-use stratio_core::movement;
-use stratio_protocol::{HitscanShot, IntruderPing, MeleeHit, RedFogMarker, TopLeaderMarker};
+use stratio_core::types::{BuildingKind, SlotId, TurretMode};
+use tsify_next::Tsify;
 
 use crate::arena_view::{self, BaseOverlayView};
 use crate::net::{self, TeleportState};
 use crate::smoothing;
-use crate::tactics::{self, ClientState};
+use crate::state::ClientState;
+use crate::tactics;
 use crate::tools::{EditTool, InteractionMode};
 
-#[derive(Serialize)]
-pub struct ArenaConfig {
+#[derive(Tsify, Serialize)]
+#[tsify(into_wasm_abi)]
+pub struct ArenaConfigView {
     pub hex_size: f32,
     pub ring1_radius: f32,
     pub ring2_radius: f32,
@@ -24,15 +28,15 @@ pub struct ArenaConfig {
     pub r_eq: f32,
 }
 
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct CameraView {
     pub offset_x: f32,
     pub offset_y: f32,
     pub zoom: f32,
 }
 
-#[derive(Serialize)]
-pub struct HoverSnap {
+#[derive(Tsify, Serialize)]
+pub struct HoverSnapView {
     pub rhombus: i8,
     pub tool_code: i8,
     pub can_place: bool,
@@ -42,7 +46,7 @@ pub struct HoverSnap {
     pub new_hex_centers: Vec<f32>,
 }
 
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct BuildingView {
     pub kind: u8,
     pub level: u8,
@@ -51,6 +55,9 @@ pub struct BuildingView {
     pub is_ruin: bool,
     pub center_x: f32,
     pub center_y: f32,
+    /// Предвычисленный геометрический центр корпуса (для ромба — середина главной диагонали).
+    pub mid_x: f32,
+    pub mid_y: f32,
     pub rhombus: i8,
     pub hp_ratio: f32,
     pub turret_mode: u8,
@@ -65,7 +72,7 @@ pub struct BuildingView {
     pub hq_upgrade_ready: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct DroneView {
     pub id: u32,
     pub x: f32,
@@ -77,7 +84,17 @@ pub struct DroneView {
     pub overheat: u8,
 }
 
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
+pub struct AttractorView {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hp_ratio: f32,
+    pub telegraph_progress: f32,
+    pub ring: u8,
+}
+
+#[derive(Tsify, Serialize)]
 pub struct ShieldView {
     pub x: f32,
     pub y: f32,
@@ -87,7 +104,7 @@ pub struct ShieldView {
     pub ratio: f32,
 }
 
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct TeleportView {
     pub from_x: f32,
     pub from_y: f32,
@@ -98,42 +115,85 @@ pub struct TeleportView {
     pub zone_radius: f32,
 }
 
+#[derive(Tsify, Serialize)]
+pub struct HitscanShotView {
+    pub from_x: f32,
+    pub from_y: f32,
+    pub to_x: f32,
+    pub to_y: f32,
+    pub weapon_type: u8,
+}
+
+#[derive(Tsify, Serialize)]
+pub struct MeleeHitView {
+    pub drone_id: u32,
+    pub dir_rad: f32,
+}
+
 /// Единый пакет данных одного кадра рендера (`stage.ts` получает всё за 1 вызов WASM).
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
+#[tsify(into_wasm_abi)]
 pub struct FrameView {
     pub anim_time: f32,
     pub grid_mode: u8,
     pub camera: CameraView,
-    pub hover: Option<HoverSnap>,
+    pub hover: Option<HoverSnapView>,
     pub base_overlays: Vec<BaseOverlayView>,
     pub buildings: Vec<BuildingView>,
     pub drones: Vec<DroneView>,
+    pub attractors: Vec<AttractorView>,
     pub shields: Vec<ShieldView>,
     pub teleport: Option<TeleportView>,
-    pub hitscan_shots: Vec<HitscanShot>,
-    pub melee_hits: Vec<MeleeHit>,
+    pub vision_circles: Vec<f32>,
+    pub squad_arc: Vec<f32>,
+    pub base_arc: Vec<f32>,
+    pub hitscan_shots: Vec<HitscanShotView>,
+    pub melee_hits: Vec<MeleeHitView>,
 }
 
-#[derive(Serialize)]
-pub struct MinimapView<'a> {
+#[derive(Tsify, Serialize)]
+pub struct MinimapPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Tsify, Serialize)]
+pub struct TopLeaderView {
+    pub x: f32,
+    pub y: f32,
+    pub color_id: u8,
+}
+
+#[derive(Tsify, Serialize)]
+pub struct MinimapAttractorView {
+    pub x: f32,
+    pub y: f32,
+    pub ring: u8,
+    pub is_telegraph: bool,
+}
+
+#[derive(Tsify, Serialize)]
+#[tsify(into_wasm_abi)]
+pub struct MinimapView {
     pub base_x: f32,
     pub base_y: f32,
     pub cam_x: f32,
     pub cam_y: f32,
     pub target: Option<(f32, f32)>,
-    pub top_leaders: &'a [TopLeaderMarker],
-    pub intruder_pings: &'a [IntruderPing],
-    pub red_fog: &'a [RedFogMarker],
+    pub top_leaders: Vec<TopLeaderView>,
+    pub intruder_pings: Vec<MinimapPoint>,
+    pub red_fog: Vec<MinimapPoint>,
+    pub attractors: Vec<MinimapAttractorView>,
 }
 
-pub fn arena_config(s: &ClientState) -> ArenaConfig {
+pub fn arena_config(s: &ClientState) -> ArenaConfigView {
     let w = &s.balance.world;
-    ArenaConfig {
+    ArenaConfigView {
         hex_size: w.hex_size,
         ring1_radius: w.ring1_radius,
         ring2_radius: w.ring2_radius,
         map_radius: w.map_radius,
-        r_eq: movement::equilibrium_radius(2, &s.balance),
+        r_eq: arena::equilibrium_radius(2, &s.balance),
     }
 }
 
@@ -152,7 +212,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
                 x,
                 y,
                 heading,
-                kind: d.kind.to_u8(),
+                kind: net::decode_drone_kind(d.kind).to_u8(),
                 hp_ratio: hp_ratio(d.hp, d.max_hp),
                 is_mine: Some(d.owner_id) == my_id,
                 overheat: arena_view::drone_overheat(s, d),
@@ -166,6 +226,25 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         _ => 0,
     };
 
+    let hitscan_shots = std::mem::take(&mut s.net.data.hitscan_shots)
+        .into_iter()
+        .map(|sh| HitscanShotView {
+            from_x: sh.from_x,
+            from_y: sh.from_y,
+            to_x: sh.to_x,
+            to_y: sh.to_y,
+            weapon_type: net::weapon_type_code(sh.weapon_type),
+        })
+        .collect();
+
+    let melee_hits = std::mem::take(&mut s.net.data.melee_hits)
+        .into_iter()
+        .map(|m| MeleeHitView {
+            drone_id: m.drone_id,
+            dir_rad: (f32::from(m.dir_u8) / 256.0) * TAU,
+        })
+        .collect();
+
     FrameView {
         anim_time: s.smoother.anim_time,
         grid_mode,
@@ -174,14 +253,18 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         base_overlays: arena_view::build_base_overlays(s),
         buildings: build_buildings(s),
         drones,
+        attractors: build_attractors(s),
         shields: build_shields(s),
         teleport: build_teleport(s),
-        hitscan_shots: std::mem::take(&mut s.net.data.hitscan_shots),
-        melee_hits: std::mem::take(&mut s.net.data.melee_hits),
+        vision_circles: build_vision_circles(s),
+        squad_arc: build_squad_arc(s),
+        base_arc: build_base_arc(s),
+        hitscan_shots,
+        melee_hits,
     }
 }
 
-pub fn minimap(s: &ClientState) -> MinimapView<'_> {
+pub fn minimap(s: &ClientState) -> MinimapView {
     let origin = s.my_render_origin();
     MinimapView {
         base_x: origin.0,
@@ -189,9 +272,39 @@ pub fn minimap(s: &ClientState) -> MinimapView<'_> {
         cam_x: s.camera.x,
         cam_y: s.camera.y,
         target: s.squad_target,
-        top_leaders: &s.net.data.top_leaders,
-        intruder_pings: &s.net.data.intruder_pings,
-        red_fog: &s.net.data.red_fog,
+        top_leaders: s
+            .net
+            .data
+            .top_leaders
+            .iter()
+            .map(|l| TopLeaderView { x: l.x, y: l.y, color_id: l.color_id })
+            .collect(),
+        intruder_pings: s
+            .net
+            .data
+            .intruder_pings
+            .iter()
+            .map(|p| MinimapPoint { x: p.x, y: p.y })
+            .collect(),
+        red_fog: s
+            .net
+            .data
+            .red_fog
+            .iter()
+            .map(|f| MinimapPoint { x: f.x, y: f.y })
+            .collect(),
+        attractors: s
+            .net
+            .data
+            .attractors
+            .iter()
+            .map(|a| MinimapAttractorView {
+                x: a.x,
+                y: a.y,
+                ring: a.ring,
+                is_telegraph: a.telegraph_remaining_sec > 0.0,
+            })
+            .collect(),
     }
 }
 
@@ -208,32 +321,53 @@ pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
     grid::unit_rhombus_vertices(Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0)).to_vec()
 }
 
-pub fn squad_target_arc(s: &ClientState) -> Vec<f32> {
+fn build_squad_arc(s: &ClientState) -> Vec<f32> {
     match s.squad_target {
         None => Vec::new(),
         Some((tx, ty)) => {
             let start = tactics::squad_centroid(s);
-            drone::sample_polar_arc(start.0, start.1, tx, ty, 24)
+            arena::sample_polar_arc(start.0, start.1, tx, ty, 24)
         }
     }
 }
 
-pub fn base_route_arc(s: &ClientState) -> Vec<f32> {
+fn build_base_arc(s: &ClientState) -> Vec<f32> {
     match s.base_route_target {
         None => Vec::new(),
         Some((tx, ty)) => {
             let origin = s.my_render_origin();
-            drone::sample_polar_arc(origin.0, origin.1, tx, ty, 24)
+            arena::sample_polar_arc(origin.0, origin.1, tx, ty, 24)
         }
     }
 }
 
-pub fn vision_circles_flat(s: &ClientState) -> Vec<f32> {
+fn build_vision_circles(s: &ClientState) -> Vec<f32> {
     let mut out = Vec::with_capacity(s.vision_cache.len() * 3);
     for c in &s.vision_cache {
         out.extend_from_slice(&[c.x, c.y, c.radius]);
     }
     out
+}
+
+fn build_attractors(s: &ClientState) -> Vec<AttractorView> {
+    let total_telegraph = s.balance.pve.attractor.telegraph_sec.max(0.1);
+    s.net
+        .data
+        .attractors
+        .iter()
+        .map(|a| AttractorView {
+            x: a.x,
+            y: a.y,
+            radius: a.radius,
+            hp_ratio: hp_ratio(a.hp, a.max_hp),
+            telegraph_progress: if a.telegraph_remaining_sec > 0.0 {
+                (1.0 - a.telegraph_remaining_sec / total_telegraph).clamp(0.01, 1.0)
+            } else {
+                0.0
+            },
+            ring: a.ring,
+        })
+        .collect()
 }
 
 fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
@@ -244,7 +378,7 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
     let my_pid = s.net.my_player_id().unwrap_or(0);
     let hq_slot = tactics::hq_slot();
     let hq_ready = building::can_upgrade(&s.base, hq_slot)
-        && s.economy.can_afford(economy::upgrade_cost(
+        && s.economy.can_afford(building::upgrade_cost(
             BuildingKind::Hq,
             s.base.hq_level() + 1,
             &s.balance,
@@ -256,6 +390,9 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
         let key = smoothing::building_key(my_pid, slot);
         let (hit_flash, shake_x, shake_y) = s.smoother.building_hit(key);
         let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+        let center_x = origin.0 + cx;
+        let center_y = origin.1 + cy;
+        let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
         let ratio = hp_ratio(b.hp, b.max_hp);
         let (barracks_paused, barracks_drone) =
             b.barracks_info().map_or((false, 0), |(p, d)| (p, d.to_u8()));
@@ -265,8 +402,10 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
             is_mine: true,
             is_selected: selected == Some(slot),
             is_ruin: false,
-            center_x: origin.0 + cx,
-            center_y: origin.1 + cy,
+            center_x,
+            center_y,
+            mid_x,
+            mid_y,
             rhombus: slot_rhombus_code(slot),
             hp_ratio: ratio,
             turret_mode: b.turret_mode().map_or(0, |m| m.to_u8()),
@@ -292,21 +431,26 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                 let key = smoothing::building_key(other.player_id, slot);
                 let (hit_flash, shake_x, shake_y) = s.smoother.building_hit(key);
                 let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+                let center_x = o_origin.0 + cx;
+                let center_y = o_origin.1 + cy;
+                let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
                 let ratio = hp_ratio(b.hp, b.max_hp);
                 list.push(BuildingView {
-                    kind: b.kind.to_u8(),
+                    kind: net::decode_building_kind(b.kind).to_u8(),
                     level: b.level,
                     is_mine: false,
                     is_selected: false,
                     is_ruin: false,
-                    center_x: o_origin.0 + cx,
-                    center_y: o_origin.1 + cy,
+                    center_x,
+                    center_y,
+                    mid_x,
+                    mid_y,
                     rhombus: slot_rhombus_code(slot),
                     hp_ratio: ratio,
-                    turret_mode: b.turret_mode,
+                    turret_mode: net::decode_turret_mode(b.turret_mode).to_u8(),
                     turret_angle: s.smoother.turret_angle(key),
                     barracks_paused: b.barracks_paused,
-                    barracks_drone: b.barracks_drone.to_u8(),
+                    barracks_drone: net::decode_drone_kind(b.barracks_drone).to_u8(),
                     repair_progress: if b.repair.is_some() { ratio.max(0.05) } else { -1.0 },
                     ruin_ratio: 0.0,
                     hit_flash,
@@ -325,7 +469,7 @@ fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
     list
 }
 
-fn build_hover(s: &ClientState) -> Option<HoverSnap> {
+fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
     let tool = s.mode.edit_tool()?;
     let (sx, sy) = s.last_cursor?;
     let (wx, wy) = s.camera.screen_to_world(sx, sy);
@@ -342,7 +486,7 @@ fn build_hover(s: &ClientState) -> Option<HoverSnap> {
         EditTool::Build(BuildingKind::Node) => arena_view::node_preview_new_hexes(s, slot.coord()),
         _ => Vec::new(),
     };
-    Some(HoverSnap {
+    Some(HoverSnapView {
         rhombus: slot_rhombus_code(slot),
         tool_code: tool.to_code(),
         can_place: tool.can_apply(slot, &s.base, &s.economy, &s.balance),
@@ -448,14 +592,19 @@ fn ruin_view(
     ruin_ratio: f32,
 ) -> BuildingView {
     let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+    let center_x = origin.0 + cx;
+    let center_y = origin.1 + cy;
+    let (mid_x, mid_y) = slot_mid_point(center_x, center_y, slot, hex_size);
     BuildingView {
         kind: 0,
         level: 1,
         is_mine,
         is_selected: false,
         is_ruin: true,
-        center_x: origin.0 + cx,
-        center_y: origin.1 + cy,
+        center_x,
+        center_y,
+        mid_x,
+        mid_y,
         rhombus: slot_rhombus_code(slot),
         hp_ratio: 1.0,
         turret_mode: 0,
@@ -468,6 +617,18 @@ fn ruin_view(
         shake_x: 0.0,
         shake_y: 0.0,
         hq_upgrade_ready: false,
+    }
+}
+
+/// Вычисляет геометрический центр корпуса здания: для гекса — `(center_x, center_y)`,
+/// для ромба — середина его главной диагонали.
+fn slot_mid_point(center_x: f32, center_y: f32, slot: SlotId, hex_size: f32) -> (f32, f32) {
+    match slot {
+        SlotId::Full(_) => (center_x, center_y),
+        SlotId::Rhombus(_, sector) => {
+            let verts = grid::unit_rhombus_vertices(sector);
+            (center_x + verts[4] * hex_size * 0.5, center_y + verts[5] * hex_size * 0.5)
+        }
     }
 }
 

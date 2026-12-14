@@ -16,11 +16,6 @@ pub struct AxialCoord {
     pub r: i32,
 }
 
-/// Радиус открытой зоны вокруг Ядра в гексах: `1` на Lv1 (7 гексов), `2` на Lv2+ (19 гексов).
-pub fn core_hex_radius(hq_level: u8) -> i32 {
-    if hq_level <= 1 { 1 } else { 2 }
-}
-
 /// Добавляет в `out` все гексы на расстоянии не больше `radius` шагов от `center`.
 pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut BTreeSet<AxialCoord>) {
     for q in (center.q - radius)..=(center.q + radius) {

@@ -1,18 +1,19 @@
 //! Базовый серверный туман войны (Anti-MapHack, `docs/network_and_meta.md` §3).
 //! Скрытые чужие базы, дроны и боевые события физически не сериализуются в `Snapshot`.
-//! Поверх тумана передаются только Топ-3 лидеров, `intruder_ping` и пятна красного тумана.
+//! Для видимых чужих баз вырезаются приватные поля (`teleport.target`, `energy/essence_invested`).
+//! Все формулы обзора и глобальных маркеров переиспользуются напрямую из `stratio_core::vision`.
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{BuildingKind, SlotId};
-use stratio_core::combat;
-use stratio_core::drone::{self, DroneKind, SquadOrder, SquadTarget};
+use stratio_core::arena;
 use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::movement::{self, BaseMotion, VisionArea};
-use stratio_core::world::{PlayerBase, WorldState};
+use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
+use stratio_core::vision;
+use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
-    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, RedFogMarker,
-    RepairSnapshot, RuinSnapshot, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
+    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot,
+    NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot, RuinSnapshot, ShieldSnapshot,
+    TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
 };
 
 /// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
@@ -32,12 +33,58 @@ pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
     }
 }
 
+/// Типобезопасное преобразование сетевого вида модуля в доменный `BuildingKind`.
+pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
+    match kind {
+        NetBuildingKind::Hq => BuildingKind::Hq,
+        NetBuildingKind::Generator => BuildingKind::Generator,
+        NetBuildingKind::Turret => BuildingKind::Turret,
+        NetBuildingKind::Barracks => BuildingKind::Barracks,
+        NetBuildingKind::Node => BuildingKind::Node,
+        NetBuildingKind::Engine => BuildingKind::Engine,
+    }
+}
+
+/// Типобезопасное преобразование сетевого типа дрона в доменный `DroneKind`.
+pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
+    match kind {
+        NetDroneKind::Raider => DroneKind::Raider,
+        NetDroneKind::Shooter => DroneKind::Shooter,
+        NetDroneKind::Titan => DroneKind::Titan,
+    }
+}
+
+/// Типобезопасное преобразование сетевого режима Турели в доменный `TurretMode`.
+pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
+    match mode {
+        NetTurretMode::Autocannon => TurretMode::Autocannon,
+        NetTurretMode::Plasma => TurretMode::Plasma,
+        NetTurretMode::Siege => TurretMode::Siege,
+    }
+}
+
 /// Собирает глобальные маркеры (Топ-3, `intruder_ping`, красный туман) один раз за тик.
 pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> GlobalMarkers {
-    let top_leaders = collect_top_leaders(world, balance);
-    let intruder_pings = collect_intruder_pings(world, balance);
+    let top_leaders = vision::collect_top_leaders(world, balance)
+        .into_iter()
+        .map(|p| TopLeaderMarker {
+            x: p.x,
+            y: p.y,
+            color_id: p.color_id,
+            rank: p.rank,
+        })
+        .collect();
+    let intruder_pings = vision::collect_intruder_pings(world, balance)
+        .into_iter()
+        .map(|p| IntruderPing {
+            x: p.x,
+            y: p.y,
+            color_id: p.color_id,
+        })
+        .collect();
     let red_fog = world
-        .combat.red_fog
+        .combat
+        .red_fog
         .iter()
         .map(|spot| RedFogMarker {
             x: spot.x,
@@ -51,97 +98,11 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
     }
 }
 
-/// Деградирует `SquadTarget::Entity` в `SquadTarget::Point(last_x, last_y)`, если целевой враг
-/// исчез или ушёл из всех кругов обзора игрока (скрылся в тумане войны, `docs/client_and_controls.md` §4).
-pub fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceConfig) {
-    let pad = balance.world.server_fog_pad;
-    let hex_size = balance.world.hex_size;
-    let mut updates: Vec<(u32, SquadOrder)> = Vec::new();
-
-    for (&player_id, base) in &world.bases {
-        let SquadOrder::Active {
-            target:
-                SquadTarget::Entity {
-                    target_player_id,
-                    slot,
-                    last_x,
-                    last_y,
-                },
-            had_drones,
-        } = base.squad.order
-        else {
-            continue;
-        };
-
-        let Some(target_base) = world.bases.get(&target_player_id) else {
-            updates.push((
-                player_id,
-                SquadOrder::Active {
-                    target: SquadTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    had_drones,
-                },
-            ));
-            continue;
-        };
-        if !target_base.grid.has_building(slot) {
-            updates.push((
-                player_id,
-                SquadOrder::Active {
-                    target: SquadTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    had_drones,
-                },
-            ));
-            continue;
-        }
-
-        let vision = movement::collect_player_vision(
-            player_id,
-            base.x,
-            base.y,
-            &base.grid,
-            &world.drones.items,
-            balance,
-        );
-        let (tx, ty) = combat::building_world_pos(target_base, slot, hex_size);
-        let new_target = if is_circle_visible(tx, ty, pad, &vision) {
-            SquadTarget::Entity {
-                target_player_id,
-                slot,
-                last_x: tx,
-                last_y: ty,
-            }
-        } else {
-            SquadTarget::Point {
-                x: last_x,
-                y: last_y,
-            }
-        };
-        updates.push((
-            player_id,
-            SquadOrder::Active {
-                target: new_target,
-                had_drones,
-            },
-        ));
-    }
-
-    for (player_id, new_order) in updates {
-        if let Some(base) = world.bases.get_mut(&player_id) {
-            base.squad.order = new_order;
-        }
-    }
-}
-
 /// Собирает персональный `WorldSnapshot` для игрока `player_id`,
 /// вырезая все чужие объекты и боевые события вне его кругов обзора.
 pub fn build_player_snapshot(
     player_id: u32,
+    last_ack_seq: u32,
     world: &WorldState,
     global: &GlobalMarkers,
     balance: &BalanceConfig,
@@ -149,7 +110,7 @@ pub fn build_player_snapshot(
     let my_base = world.bases.get(&player_id)?;
     let pad = balance.world.server_fog_pad;
 
-    let vision = movement::collect_player_vision(
+    let vision = vision::collect_player_vision(
         player_id,
         my_base.x,
         my_base.y,
@@ -158,21 +119,27 @@ pub fn build_player_snapshot(
         balance,
     );
 
-    // 1. Базы: своя всегда видна; чужая — только если её кэшированный круг Вельцля пересекает обзор.
+    // 1. Базы: своя всегда видна полностью; чужая — по кругу Вельцля, но без приватных полей.
     let mut visible_bases = Vec::new();
     for (&other_id, base) in &world.bases {
+        let is_own = other_id == player_id;
         let welzl = base.grid.welzl();
-        let visible = other_id == player_id
-            || is_circle_visible(base.x + welzl.x, base.y + welzl.y, welzl.radius + pad, &vision);
+        let visible = is_own
+            || vision::is_circle_visible(
+                base.x + welzl.x,
+                base.y + welzl.y,
+                welzl.radius + pad,
+                &vision,
+            );
         if visible {
-            visible_bases.push(build_base_snapshot(base, balance));
+            visible_bases.push(build_base_snapshot(base, is_own, balance));
         }
     }
 
     // 2. Дроны: свои всегда видны; чужие — только внутри кругов обзора.
     let mut visible_drones = Vec::new();
     for d in &world.drones.items {
-        let visible = d.owner_id == player_id || is_circle_visible(d.x, d.y, pad, &vision);
+        let visible = d.owner_id == player_id || vision::is_circle_visible(d.x, d.y, pad, &vision);
         if !visible {
             continue;
         }
@@ -197,26 +164,28 @@ pub fn build_player_snapshot(
 
     // 3. Боевые события (`HitscanShot`, `MeleeHit`) — только если видимы в обзоре.
     let hitscan_shots: Vec<HitscanShot> = world
-        .combat.last_hitscan_shots
+        .combat
+        .last_hitscan_shots
         .iter()
         .filter(|s| {
-            is_circle_visible(s.from_x, s.from_y, pad, &vision)
-                || is_circle_visible(s.to_x, s.to_y, pad, &vision)
+            vision::is_circle_visible(s.from_x, s.from_y, pad, &vision)
+                || vision::is_circle_visible(s.to_x, s.to_y, pad, &vision)
         })
         .map(|s| HitscanShot {
             from_x: s.from_x,
             from_y: s.from_y,
             to_x: s.to_x,
             to_y: s.to_y,
-            weapon_type: s.weapon_type,
+            weapon_type: encode_weapon_type(s.weapon_type),
             owner_color: s.owner_color,
         })
         .collect();
 
     let melee_hits: Vec<MeleeHit> = world
-        .combat.last_melee_hits
+        .combat
+        .last_melee_hits
         .iter()
-        .filter(|m| is_circle_visible(m.x, m.y, pad, &vision))
+        .filter(|m| vision::is_circle_visible(m.x, m.y, pad, &vision))
         .map(|m| MeleeHit {
             drone_id: m.drone_id,
             dir_u8: m.dir_u8,
@@ -224,7 +193,8 @@ pub fn build_player_snapshot(
         .collect();
 
     let attractors: Vec<AttractorSnapshot> = world
-        .attractors.items
+        .attractors
+        .items
         .iter()
         .map(|a| AttractorSnapshot {
             id: a.id,
@@ -237,11 +207,12 @@ pub fn build_player_snapshot(
             telegraph_remaining_sec: a.telegraph_remaining_sec,
         })
         .collect();
+
     Some(WorldSnapshot {
         tick: world.tick,
-        last_ack_seq: my_base.last_ack_seq,
-        energy: my_base.economy.energy,
-        essence: my_base.economy.essence,
+        last_ack_seq,
+        energy: my_base.economy.energy(),
+        essence: my_base.economy.essence(),
         score: my_base.score.round() as u32,
         auto_reinforce: my_base.squad.auto_reinforce,
         squad_target: my_base.squad.order.snapshot_xy(),
@@ -272,49 +243,7 @@ pub fn build_match_leaderboard(world: &WorldState) -> Vec<LeaderboardEntry> {
         .collect()
 }
 
-fn collect_top_leaders(world: &WorldState, balance: &BalanceConfig) -> Vec<TopLeaderMarker> {
-    let min_score = balance.world.minimap_leader_min_score;
-    let mut ranked: Vec<&PlayerBase> = world
-        .bases
-        .values()
-        .filter(|b| !b.is_hive() && b.score >= min_score)
-        .collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-    ranked
-        .into_iter()
-        .take(3)
-        .enumerate()
-        .map(|(i, b)| TopLeaderMarker {
-            x: b.x,
-            y: b.y,
-            color_id: b.color_id,
-            rank: (i + 1) as u8,
-        })
-        .collect()
-}
-
-fn collect_intruder_pings(world: &WorldState, balance: &BalanceConfig) -> Vec<IntruderPing> {
-    let mut pings = Vec::new();
-    for d in &world.drones.items {
-        let Some(owner) = world.bases.get(&d.owner_id) else {
-            continue;
-        };
-        if owner.combat.shield.is_ring_pressure_immune() {
-            continue;
-        }
-        let ring = drone::ring_of_point(d.x, d.y, balance);
-        if owner.grid.hq_level() > ring {
-            pings.push(IntruderPing {
-                x: d.x,
-                y: d.y,
-                color_id: owner.color_id,
-            });
-        }
-    }
-    pings
-}
-
-fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapshot {
+fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig) -> BaseSnapshot {
     let welzl = base.grid.welzl();
     let buildings = base
         .grid
@@ -323,15 +252,16 @@ fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapsh
         .map(|(&slot, b)| {
             let (barracks_paused, barracks_drone) =
                 b.barracks_info().unwrap_or((false, DroneKind::Raider));
-            let turret_mode = b.turret_mode().map_or(0, |m| m.to_u8());
+            let turret_mode = encode_turret_mode(b.turret_mode().unwrap_or(TurretMode::Autocannon));
             BuildingSnapshot {
                 slot: encode_slot(slot),
-                kind: encode_kind(b.kind),
+                kind: encode_building_kind(b.kind),
                 level: b.level,
                 hp: b.hp,
                 max_hp: b.max_hp,
-                energy_invested: b.energy_invested,
-                essence_invested: b.essence_invested,
+                // Чужие вложения ресурсов не раскрываются клиенту (Anti-MapHack).
+                energy_invested: if is_own { b.energy_invested } else { 0.0 },
+                essence_invested: if is_own { b.essence_invested } else { 0.0 },
                 repair: b.repair.map(|r| RepairSnapshot {
                     remaining_hp: r.remaining_hp,
                     hp_per_sec: r.hp_per_sec,
@@ -366,8 +296,12 @@ fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapsh
             target_y,
             remaining_sec,
         } => Some(TeleportSnapshot {
-            target_x,
-            target_y,
+            // Враг видит сам факт зарядки телепорта, но не конечную точку прилёта.
+            target: if is_own {
+                Some((target_x, target_y))
+            } else {
+                None
+            },
             remaining_sec,
         }),
         BaseMotion::Idle | BaseMotion::MoveTo { .. } => None,
@@ -382,18 +316,12 @@ fn build_base_snapshot(base: &PlayerBase, balance: &BalanceConfig) -> BaseSnapsh
         welzl_x: welzl.x,
         welzl_y: welzl.y,
         welzl_radius: welzl.radius,
-        zone_radius: movement::zone_radius(base.grid.hq_level(), balance),
+        zone_radius: arena::zone_radius(base.grid.hq_level(), balance),
         shield,
         teleport,
         buildings,
         ruins,
     }
-}
-
-fn is_circle_visible(x: f32, y: f32, r: f32, vision: &[VisionArea]) -> bool {
-    vision
-        .iter()
-        .any(|v| (x - v.x).hypot(y - v.y) <= v.radius + r)
 }
 
 fn encode_slot(slot: SlotId) -> NetSlot {
@@ -407,10 +335,38 @@ fn encode_slot(slot: SlotId) -> NetSlot {
     }
 }
 
-fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
-    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
+fn encode_building_kind(kind: BuildingKind) -> NetBuildingKind {
+    match kind {
+        BuildingKind::Hq => NetBuildingKind::Hq,
+        BuildingKind::Generator => NetBuildingKind::Generator,
+        BuildingKind::Turret => NetBuildingKind::Turret,
+        BuildingKind::Barracks => NetBuildingKind::Barracks,
+        BuildingKind::Node => NetBuildingKind::Node,
+        BuildingKind::Engine => NetBuildingKind::Engine,
+    }
 }
 
 fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
+    match kind {
+        DroneKind::Raider => NetDroneKind::Raider,
+        DroneKind::Shooter => NetDroneKind::Shooter,
+        DroneKind::Titan => NetDroneKind::Titan,
+    }
+}
+
+fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
+    match mode {
+        TurretMode::Autocannon => NetTurretMode::Autocannon,
+        TurretMode::Plasma => NetTurretMode::Plasma,
+        TurretMode::Siege => NetTurretMode::Siege,
+    }
+}
+
+fn encode_weapon_type(weapon_type: u8) -> NetWeaponType {
+    match weapon_type {
+        0 => NetWeaponType::Autocannon,
+        1 => NetWeaponType::Plasma,
+        2 => NetWeaponType::Siege,
+        _ => NetWeaponType::Shooter,
+    }
 }

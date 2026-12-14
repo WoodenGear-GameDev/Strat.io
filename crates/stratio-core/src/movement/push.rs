@@ -1,12 +1,10 @@
-//! Выталкивание пересекающихся баз по дискам Ядра/Узлов и отражение вражеских дронов от щитов.
-//! Опирается на docs/architecture.md §7 и §8.
+//! Выталкивание пересекающихся баз по дискам Ядра (`40`) и Узлов (`50`, `docs/architecture.md` §8).
 
-use crate::building::{BaseGrid, BuildingKind};
+use crate::arena;
+use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
-use crate::drone::Drone;
 use crate::grid;
-
-use super::rings;
+use crate::types::BuildingKind;
 
 /// Один физический диск базы (Ядро или живой Узел) для мягкого скольжения и проверок клиренса.
 #[derive(Clone, Copy)]
@@ -30,11 +28,11 @@ pub fn collect_base_disks(
         owner_id,
         x: base_x,
         y: base_y,
-        radius: rings::zone_radius(grid_data.hq_level(), balance),
+        radius: arena::zone_radius(grid_data.hq_level(), balance),
         is_node: false,
     }];
 
-    let node_r = (balance.buildings.node_hex_radius as f32 + 0.5) * balance.world.hex_size;
+    let node_r = arena::node_disk_radius(balance);
     for (&slot, b) in grid_data.buildings() {
         if b.kind == BuildingKind::Node {
             let (cx, cy) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
@@ -51,8 +49,7 @@ pub fn collect_base_disks(
 }
 
 /// Рассчитывает мягкие сдвиги `(owner_id, dx, dy)` для всех пересекающихся пар дисков разных баз.
-/// Клиренс: `40` px между дисками Ядер и `50` px, если участвует диск Узла.
-pub fn compute_base_push_deltas(
+pub(super) fn compute_base_push_deltas(
     all_disks: &[BaseDisk],
     dt_sec: f32,
     balance: &BalanceConfig,
@@ -92,50 +89,6 @@ pub fn compute_base_push_deltas(
         }
     }
     deltas
-}
-
-/// Физически выталкивает вражеских дронов из активных щитов баз (`zone_radius + 18` вокруг Ядра).
-///
-/// При контакте со щитом дрон выносится на границу щита и получает импульс отдачи `165.0`
-/// (плюс отражение `1.4x`), чтобы невозможно было пролезть под щит.
-pub fn push_drones_out_of_shields(
-    drones: &mut [Drone],
-    shielded_bases: &[(u32, f32, f32, f32)],
-    balance: &BalanceConfig,
-) {
-    let extra = balance.world.shield_push_extra_radius;
-    let impulse = balance.world.shield_push_impulse;
-    let reflect = balance.world.shield_reflect_mult;
-
-    for &(base_owner, bx, by, zr) in shielded_bases {
-        let shield_r = zr + extra;
-        for d in drones.iter_mut() {
-            if d.owner_id == base_owner {
-                continue;
-            }
-            let dr = balance.drones.spec(d.kind).radius;
-            let min_dist = shield_r + dr;
-            let dx = d.x - bx;
-            let dy = d.y - by;
-            let dist = dx.hypot(dy);
-            if dist >= min_dist {
-                continue;
-            }
-
-            let (nx, ny) = if dist > 1e-3 {
-                (dx / dist, dy / dist)
-            } else {
-                (1.0, 0.0)
-            };
-            d.x = bx + nx * (min_dist + 1.0);
-            d.y = by + ny * (min_dist + 1.0);
-
-            let inward = -(d.recoil_vx * nx + d.recoil_vy * ny).max(0.0);
-            let push_v = impulse + inward * reflect;
-            d.recoil_vx = nx * push_v;
-            d.recoil_vy = ny * push_v;
-        }
-    }
 }
 
 fn add_delta(deltas: &mut Vec<(u32, f32, f32)>, owner_id: u32, dx: f32, dy: f32) {

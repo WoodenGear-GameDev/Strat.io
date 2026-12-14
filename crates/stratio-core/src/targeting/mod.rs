@@ -1,25 +1,17 @@
-//! Выбор боевой цели по приоритетам и авто-перевод фокуса к Ядру.
-//! Опирается на docs/architecture.md §8.
+//! Read-only слой выбора боевых целей, проверки LoS и авто-перевода фокуса к Ядру (`docs/architecture.md` §8).
+//! Не мутирует `WorldState` и лежит ниже `drone/` и `combat/`, полностью разрывая цикл `drone ↔ combat`.
+
+mod los;
 
 use std::collections::BTreeMap;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind};
 use crate::grid;
-use crate::movement;
-use crate::world::PlayerBase;
+use crate::types::{BuildingKind, DroneKind, SlotId, TargetSlot};
+use crate::world::{Drone, PlayerBase};
 
-use super::los;
-
-/// Ссылка на конкретный модуль конкретной базы `(owner_id, slot)`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct TargetSlot {
-    pub owner_id: u32,
-    pub slot: SlotId,
-}
-
-/// Конкретная боевая цель (`hitscan`).
+/// Конкретная боевая цель для `hitscan`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CombatTarget {
     /// Вражеский дрон (индекс в текущем срезе `drones`).
@@ -28,15 +20,9 @@ pub enum CombatTarget {
     Building(TargetSlot),
 }
 
-/// Мировые координаты центра здания `slot` на базе `base`.
-pub fn building_world_pos(base: &PlayerBase, slot: SlotId, hex_size: f32) -> (f32, f32) {
-    let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-    (base.x + cx, base.y + cy)
-}
-
 /// При разрушении сфокусированного вражеского модуля подбирает следующий живой модуль
-/// той же базы ближе к её Ядру `(0, 0)` (`find_next_focus_toward_hq`, docs/architecture.md §8).
-pub fn find_next_focus_toward_hq(
+/// той же базы ближе к её Ядру `(0, 0)` (`find_next_focus_toward_hq`).
+pub(crate) fn find_next_focus_toward_hq(
     target_base: &PlayerBase,
     destroyed_slot: SlotId,
     hex_size: f32,
@@ -61,10 +47,10 @@ pub fn find_next_focus_toward_hq(
 
 /// Выбирает цель для Турели по приоритетам:
 /// 1. Ручной фокус (с подстановкой преграждающего модуля на луче LoS).
-/// 2. Срочная самооборона: вражеские дроны в `<= 65` px от края зоны или самой турели.
+/// 2. Срочная самооборона (`<= 65` px от края зоны или самой турели).
 /// 3. Ближайший вражеский дрон в `range`.
 /// 4. Ближайшее вражеское здание без щита в `range` (с проверкой LoS).
-pub fn pick_turret_target(
+pub(crate) fn pick_turret_target(
     owner_base: &PlayerBase,
     turret_x: f32,
     turret_y: f32,
@@ -75,7 +61,6 @@ pub fn pick_turret_target(
 ) -> Option<CombatTarget> {
     let owner_id = owner_base.id;
 
-    // 1. Ручной фокус (если простреливается и в дальности).
     if let Some(focus) = owner_base.combat.manual_focus
         && let Some(hit) =
             resolve_focused_hit(owner_id, focus, turret_x, turret_y, range, bases, balance)
@@ -83,8 +68,7 @@ pub fn pick_turret_target(
         return Some(CombatTarget::Building(hit));
     }
 
-    // 2. Срочная самооборона (`<= 65` px от края зоны или самой турели).
-    let zr = movement::zone_radius(owner_base.grid.hq_level(), balance);
+    let zr = arena::zone_radius(owner_base.grid.hq_level(), balance);
     let urgent_zone_r = zr + balance.combat.urgent_defense_range;
     let urgent_turret_r = balance.combat.urgent_defense_range;
     let mut best_urgent: Option<(usize, f32)> = None;
@@ -108,12 +92,10 @@ pub fn pick_turret_target(
         return Some(CombatTarget::DroneIndex(idx));
     }
 
-    // 3. Ближайший вражеский дрон в дальности.
     if let Some(idx) = find_nearest_enemy_drone(owner_id, turret_x, turret_y, range, drones) {
         return Some(CombatTarget::DroneIndex(idx));
     }
 
-    // 4. Ближайшее вражеское здание без щита в дальности (с проверкой LoS).
     let target =
         find_nearest_enemy_building(owner_id, turret_x, turret_y, range, false, bases, balance)?;
     let hit = resolve_focused_hit(owner_id, target, turret_x, turret_y, range, bases, balance)?;
@@ -121,7 +103,7 @@ pub fn pick_turret_target(
 }
 
 /// Выбирает цель для дрона-Стрелка (`hitscan`): при фокусе на здании игнорирует вражеских юнитов.
-pub fn pick_shooter_target(
+pub(crate) fn pick_shooter_target(
     drone: &Drone,
     focus_building: Option<TargetSlot>,
     bases: &BTreeMap<u32, PlayerBase>,
@@ -153,9 +135,8 @@ pub fn pick_shooter_target(
     Some(CombatTarget::Building(hit))
 }
 
-/// Выбирает цель погони для дрона в пределах `search_range` (или тревоги гарнизона).
-/// Для Титана действует осадный приоритет `Турели -> Ядро -> остальные здания -> дроны`.
-pub fn pick_aggro_target(
+/// Выбирает цель погони для дрона в пределах `search_range` (для Титана — осадный приоритет).
+pub(crate) fn pick_aggro_target(
     drone: &Drone,
     search_range: f32,
     focus_building: Option<TargetSlot>,
@@ -165,14 +146,13 @@ pub fn pick_aggro_target(
 ) -> Option<(f32, f32)> {
     let hex_size = balance.world.hex_size;
 
-    // При фокусе на вражеском здании дрон игнорирует вражеских юнитов (docs/architecture.md §8).
     if let Some(focus) = focus_building
         && focus.owner_id != drone.owner_id
         && let Some(tb) = bases.get(&focus.owner_id)
         && !tb.combat.has_shield()
         && tb.grid.buildings().get(&focus.slot).is_some_and(|b| b.hp > 0.0)
     {
-        return Some(building_world_pos(tb, focus.slot, hex_size));
+        return Some(arena::slot_world_pos(tb.x, tb.y, focus.slot, hex_size));
     }
 
     if drone.kind == DroneKind::Titan
@@ -187,7 +167,7 @@ pub fn pick_aggro_target(
         )
         && let Some(tb) = bases.get(&target.owner_id)
     {
-        return Some(building_world_pos(tb, target.slot, hex_size));
+        return Some(arena::slot_world_pos(tb.x, tb.y, target.slot, hex_size));
     }
 
     if let Some(idx) =
@@ -206,10 +186,9 @@ pub fn pick_aggro_target(
         balance,
     )?;
     let tb = bases.get(&target.owner_id)?;
-    Some(building_world_pos(tb, target.slot, hex_size))
+    Some(arena::slot_world_pos(tb.x, tb.y, target.slot, hex_size))
 }
 
-/// Проверяет LoS и дальность до сфокусированного вражеского модуля (подставляя преграду на луче).
 fn resolve_focused_hit(
     owner_id: u32,
     focus: TargetSlot,
@@ -228,7 +207,7 @@ fn resolve_focused_hit(
     }
     let hit_slot =
         los::first_hit_building_on_ray(from_x, from_y, target_base, focus.slot, balance)?;
-    let (bx, by) = building_world_pos(target_base, hit_slot, balance.world.hex_size);
+    let (bx, by) = arena::slot_world_pos(target_base.x, target_base.y, hit_slot, balance.world.hex_size);
     if (bx - from_x).hypot(by - from_y) <= range {
         Some(TargetSlot {
             owner_id: focus.owner_id,
@@ -286,7 +265,7 @@ fn find_nearest_enemy_building(
             if b.hp <= 0.0 {
                 continue;
             }
-            let (bx, by) = building_world_pos(other_base, slot, hex_size);
+            let (bx, by) = arena::slot_world_pos(other_base.x, other_base.y, slot, hex_size);
             let dist = (bx - x).hypot(by - y);
             if dist > max_range {
                 continue;

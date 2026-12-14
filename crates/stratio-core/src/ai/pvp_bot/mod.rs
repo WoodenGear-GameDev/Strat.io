@@ -3,6 +3,7 @@
 
 mod builder;
 mod economy_ai;
+mod memory;
 mod missions;
 mod mobility;
 mod perception;
@@ -12,56 +13,18 @@ mod turrets;
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 
+use crate::arena;
+use crate::building;
+use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::drone::SquadOrder;
-use crate::economy;
-use crate::movement;
-use crate::world::{self, GameCommand, WorldState};
+use crate::world::{self, SquadOrder, WorldState};
 
+use memory::{BotMemory, BuildTool, FocusArea};
 use missions::SquadMission;
-use perception::{BotView, SeenBase};
+use perception::BotView;
 
 /// Доменная соль потока случайности PvP-ботов (архетипы, фазовый сдвиг, углы разведки, ТП).
 const PVP_BOT_SALT: u64 = 0xD1B5_4A32_D192_ED03;
-
-/// Текущий контур внимания бота (имитация положения камеры игрока).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FocusArea {
-    Base,
-    Squad,
-}
-
-/// Инструмент панели стройки/апгрейда (для задержки `build_same_tool_sec` vs `build_switch_tool_sec`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BuildTool {
-    Generator,
-    Turret,
-    Barracks,
-    Node,
-    Engine,
-    Upgrade,
-}
-
-/// Персональная память одного PvP-бота (живёт внутри `AiState`, вне `WorldState`).
-pub struct BotMemory {
-    pub archetype_idx: usize,
-    pub decision_timer_sec: f32,
-    pub barracks_adapt_timer_sec: f32,
-    pub turret_mode_cooldown_sec: f32,
-    pub teleport_cooldown_sec: f32,
-    pub focus: FocusArea,
-    pub actions_in_focus: u8,
-    pub last_build_tool: Option<BuildTool>,
-    pub seen_bases: BTreeMap<u32, SeenBase>,
-    pub prev_hp_ratio: f32,
-    pub hp_loss_per_sec: f32,
-    pub combat_ready: bool,
-    pub mission: SquadMission,
-    pub mission_score: f32,
-    pub mission_hold_sec: f32,
-    pub last_order_age_sec: f32,
-    pub scout_angle: f32,
-}
 
 /// Хранилище памяти всех живых PvP-ботов в комнате.
 pub struct PvpBotState {
@@ -115,7 +78,7 @@ pub fn step(
         };
         let mem = state.memories.entry(bot_id).or_insert_with(|| BotMemory {
             archetype_idx: pick_archetype_index(balance, &mut state.rng_seed),
-            decision_timer_sec: next_unit_f32(&mut state.rng_seed) * pacing.decision_interval_sec,
+            decision_timer_sec: world::next_unit_f32(&mut state.rng_seed) * pacing.decision_interval_sec,
             barracks_adapt_timer_sec: balance.ai.base_build.barracks_adapt_interval_sec,
             turret_mode_cooldown_sec: 0.0,
             teleport_cooldown_sec: 0.0,
@@ -130,7 +93,7 @@ pub fn step(
             mission_score: 0.0,
             mission_hold_sec: 0.0,
             last_order_age_sec: balance.ai.tactics.order_antispam_sec,
-            scout_angle: next_unit_f32(&mut state.rng_seed) * TAU,
+            scout_angle: world::next_unit_f32(&mut state.rng_seed) * TAU,
         });
 
         let view = perception::build_view(world, base, &mut mem.seen_bases, dt_sec, balance);
@@ -156,6 +119,9 @@ pub fn step(
             continue;
         }
 
+        // Бюджет энергии вычисляется 1 раз и переиспользуется в `mobility`, `turrets`, `economy_ai` и `builder`.
+        let budget = memory::compute_energy_budget(base, arch, balance);
+
         // До `max_actions_per_focus` (`3`) действий подряд в одном контуре, затем перевод взгляда.
         let prefer_squad = if urgent_defend && mem.mission != SquadMission::DefendHome {
             true
@@ -167,13 +133,13 @@ pub fn step(
 
         let pick_base = |mem: &mut BotMemory, rng: &mut u64| {
             if mem.teleport_cooldown_sec <= 0.0
-                && let Some(cmd) = mobility::pick_teleport(&view, mem, arch, rng, balance)
+                && let Some(cmd) = mobility::pick_teleport(&view, mem, &budget, arch, rng, balance)
             {
                 mem.teleport_cooldown_sec = pacing.teleport_cooldown_sec;
                 return Some((FocusArea::Base, cmd, None, false));
             }
             if mem.turret_mode_cooldown_sec <= 0.0
-                && let Some(cmd) = turrets::pick_action(&view, arch, balance)
+                && let Some(cmd) = turrets::pick_action(&view, &budget, arch, balance)
             {
                 mem.turret_mode_cooldown_sec = pacing.turret_mode_cooldown_sec;
                 return Some((FocusArea::Base, cmd, None, false));
@@ -181,10 +147,10 @@ pub fn step(
             if let Some(cmd) = mobility::pick_move(&view, mem, arch, balance) {
                 return Some((FocusArea::Base, cmd, None, false));
             }
-            economy_ai::pick_action(&view, mem, arch, balance)
+            economy_ai::pick_action(&view, mem, &budget, arch, balance)
                 .map(|(cmd, is_up)| (FocusArea::Base, cmd, is_up.then_some(BuildTool::Upgrade), false))
                 .or_else(|| {
-                    builder::pick_action(&view, arch, balance)
+                    builder::pick_action(&view, &budget, arch, balance)
                         .map(|(cmd, tool)| (FocusArea::Base, cmd, tool, false))
                 })
         };
@@ -256,7 +222,7 @@ fn pick_archetype_index(balance: &BalanceConfig, seed: &mut u64) -> usize {
     if total_weight <= 0.0 {
         return 0;
     }
-    let mut roll = next_unit_f32(seed) * total_weight;
+    let mut roll = world::next_unit_f32(seed) * total_weight;
     for (idx, arch) in balance.ai.archetypes.iter().enumerate() {
         roll -= arch.weight.max(0.0);
         if roll <= 0.0 {
@@ -264,15 +230,6 @@ fn pick_archetype_index(balance: &BalanceConfig, seed: &mut u64) -> usize {
         }
     }
     balance.ai.archetypes.len().saturating_sub(1)
-}
-
-/// Единый детерминированный ГПСЧ модуля `pvp_bot` (`[0.0, 1.0)`).
-pub fn next_unit_f32(state: &mut u64) -> f32 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    (((z ^ (z >> 31)) >> 40) as f32) / ((1u32 << 24) as f32)
 }
 
 /// Проверяет реальную экстренную угрозу базе: серьёзная скорость потери HP (`hp_loss_per_sec`)
@@ -287,7 +244,7 @@ fn is_urgent_home_threat(
     if mem.hp_loss_per_sec >= loss_threshold {
         return true;
     }
-    let scan_r = movement::zone_radius(view.me.grid.hq_level(), balance) + 320.0;
+    let scan_r = arena::zone_radius(view.me.grid.hq_level(), balance) + 320.0;
     let enemy_near: f32 = view
         .enemy_drones
         .iter()
@@ -297,15 +254,7 @@ fn is_urgent_home_threat(
     if enemy_near <= 0.0 {
         return false;
     }
-    let my_turret_power: f32 = view
-        .me
-        .grid
-        .buildings()
-        .values()
-        .filter(|b| b.turret_mode().is_some())
-        .map(|b| perception::turret_power_of_level(b.level, balance))
-        .sum();
-    enemy_near > my_turret_power.max(2.0)
+    enemy_near > memory::my_turret_power(view.me, balance).max(2.0)
 }
 
 /// Обновляет `hp_loss_per_sec` и флаг боеготовности `combat_ready` по гистерезису из `balance/ai.toml`.
@@ -335,8 +284,8 @@ fn update_combat_readiness(
     mem.hp_loss_per_sec = mem.hp_loss_per_sec * 0.75 + inst_loss * 0.25;
     mem.prev_hp_ratio = hp_ratio;
 
-    let cap = economy::energy_cap(&view.me.grid, balance).max(1.0);
-    let energy_ratio = view.me.economy.energy / cap;
+    let cap = building::energy_cap(&view.me.grid, balance).max(1.0);
+    let energy_ratio = view.me.economy.energy() / cap;
 
     let pacing = &balance.ai.pacing;
     if mem.combat_ready {

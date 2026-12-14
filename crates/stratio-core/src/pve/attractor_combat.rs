@@ -1,61 +1,31 @@
-//! Нанесение урона по Аттрактору и расчёт прямых наград при его разрушении.
-//! Опирается на docs/architecture.md §9: дележ `75% / 25%` выполняется общей функцией `pve::split_pve_reward`.
+//! PvE-бой против активных Аттракторов и начисление прямых наград `75% / 25%`.
+//! Переиспользует `combat::{apply_turret_splash, turret_damage_source, encode_dir_u8}`,
+//! сохраняя границу владения Dev 3 (`pve/`) без дублирования боевой механики сплеша.
 
 use std::collections::BTreeMap;
-use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, ModuleState, TurretMode};
-use crate::combat::{self, CoreEvent, DamageSource, HitscanShotEvent, MeleeHitEvent};
+use crate::arena;
+use crate::building::{self, ModuleState};
+use crate::combat::{self, HitAttribution};
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind, DroneState};
-use crate::pve::{self, PveRewardPayout};
-use crate::world::PlayerBase;
+use crate::types::{BuildingKind, DroneKind};
+use crate::world::{
+    Attractor, CoreEvent, DamageSource, Drone, DroneState, HitscanShotEvent, MeleeHitEvent,
+    PlayerBase,
+};
 
-use super::model::Attractor;
+use super::rewards;
 
-/// Применяет урон `raw_damage` от игрока `attacker_id` к Аттрактору.
-/// Возвращает фактически нанесённый урон (ограниченный остатком HP).
-/// Пока идёт 20-секундный телеграф (`!is_active()`), Аттрактор неуязвим и урон игнорируется.
-pub fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32) -> f32 {
-    if !attractor.is_active() || raw_damage <= 0.0 {
-        return 0.0;
-    }
-
-    // Ограничиваем засчитанный урон оставшимся HP, чтобы оверкилл не завышал долю добившего.
-    let dealt = raw_damage.min(attractor.hp);
-    attractor.hp = (attractor.hp - dealt).max(0.0);
-    *attractor.damage_by_player.entry(attacker_id).or_insert(0.0) += dealt;
-    attractor.last_hitter_id = Some(attacker_id);
-
-    dealt
-}
-
-/// Вычисляет прямые награды (Энергия, Эссенция, очки) за уничтожение Аттрактора по кольцу `attractor.ring`.
-pub fn compute_attractor_rewards(
-    attractor: &Attractor,
-    balance: &BalanceConfig,
-) -> Vec<PveRewardPayout> {
-    let cfg = &balance.pve.attractor;
-    let ring_idx = (attractor.ring.min(2)) as usize;
-    pve::split_pve_reward(
-        &attractor.damage_by_player,
-        attractor.last_hitter_id,
-        attractor.max_hp,
-        cfg.energy_by_ring[ring_idx],
-        cfg.essence_by_ring[ring_idx],
-        cfg.score_by_ring[ring_idx],
-        balance,
-    )
-}
-
-/// Выполняет PvE-бой против активных Аттракторов (свободные Турели, Стрелки, контактный бой
-/// Рейдеров/Титанов с отскоком) и начисляет прямые награды при их разрушении.
-pub fn step_attractor_combat(
+/// Выполняет PvE-бой против активных Аттракторов (Турели со сплешем Плазмы, Стрелки, Рейдеры/Титаны)
+/// и начисляет прямые награды при их разрушении.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn step_attractor_combat(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     attractors: &mut Vec<Attractor>,
     shots: &mut Vec<HitscanShotEvent>,
     melee_events: &mut Vec<MeleeHitEvent>,
+    hits: &mut Vec<HitAttribution>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) {
@@ -63,51 +33,43 @@ pub fn step_attractor_combat(
         return;
     }
 
-    // 1. Турели, не стрелявшие по PvP-целям на этом тике (`attack_cooldown_sec <= 0.0`).
+    // 1. Турели, не стрелявшие по PvP-целям на этом тике.
     let hex_size = balance.world.hex_size;
     for (&owner_id, base) in bases.iter_mut() {
         let color_id = base.color_id;
         let slots: Vec<_> = base.grid.buildings().keys().copied().collect();
         for slot in slots {
             let (mode, level) = match base.grid.buildings().get(&slot) {
-                Some(b)
-                    if b.kind == BuildingKind::Turret
-                        && b.hp > 0.0 =>
-                {
-                    match b.state {
-                        ModuleState::Turret { mode, cooldown_sec } if cooldown_sec <= 0.0 => {
-                            (mode, b.level)
-                        }
-                        _ => continue,
+                Some(b) if b.kind == BuildingKind::Turret && b.hp > 0.0 => match b.state {
+                    ModuleState::Turret { mode, cooldown_sec } if cooldown_sec <= 0.0 => {
+                        (mode, b.level)
                     }
-                }
+                    _ => continue,
+                },
                 _ => continue,
             };
             let stats = balance.combat.turret_level_stats(mode, level);
-            if base.economy.energy < stats.shot_cost {
+            if base.economy.energy() < stats.shot_cost {
                 continue;
             }
-            let (tx, ty) = combat::building_world_pos(base, slot, hex_size);
+            let (tx, ty) = arena::slot_world_pos(base.x, base.y, slot, hex_size);
             let Some(idx) = find_nearest_active_attractor(tx, ty, stats.range, attractors) else {
                 continue;
             };
 
-            base.economy.energy = (base.economy.energy - stats.shot_cost).max(0.0);
-            if let Some(b) = base.grid.building_mut(slot)
-                && let ModuleState::Turret { cooldown_sec, .. } = &mut b.state
-            {
-                *cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
+            if !base.economy.spend_energy(stats.shot_cost) {
+                continue;
             }
+            base.grid
+                .set_turret_cooldown(slot, 1.0 / stats.fire_rate.max(0.1));
+
+            let source = combat::turret_damage_source(mode);
             let attr = &mut attractors[idx];
+            let (ax, ay) = (attr.x, attr.y);
             let dealt = apply_damage(attr, owner_id, stats.damage * stats.building_dmg_mult);
             if dealt > 0.0
                 && let Some(ev) = core_events.as_deref_mut()
             {
-                let source = match mode {
-                    TurretMode::Autocannon => DamageSource::TurretAutocannon,
-                    TurretMode::Plasma => DamageSource::TurretPlasma,
-                    TurretMode::Siege => DamageSource::TurretSiege,
-                };
                 ev.push(CoreEvent::DamageDealt {
                     attacker_id: owner_id,
                     victim_id: None,
@@ -116,18 +78,33 @@ pub fn step_attractor_combat(
                     target_is_hq: false,
                 });
             }
+            // Общий сплеш Плазменной Турели по вражеским дронам вокруг Аттрактора.
+            if stats.splash_radius > 0.0 && stats.splash_dmg_ratio > 0.0 {
+                combat::apply_turret_splash(
+                    owner_id,
+                    source,
+                    ax,
+                    ay,
+                    stats.splash_radius,
+                    stats.damage * stats.splash_dmg_ratio,
+                    None,
+                    drones,
+                    hits,
+                    core_events.as_deref_mut(),
+                );
+            }
             shots.push(HitscanShotEvent {
                 from_x: tx,
                 from_y: ty,
-                to_x: attr.x,
-                to_y: attr.y,
+                to_x: ax,
+                to_y: ay,
                 weapon_type: mode.to_u8(),
                 owner_color: color_id,
             });
         }
     }
 
-    // 2. Дроны-Стрелки, не стрелявшие по PvP-целям (`attack_cooldown_sec <= 0.0` и не на марше).
+    // 2. Дроны-Стрелки, не стрелявшие по PvP-целям.
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for d in drones.iter_mut() {
         if d.kind != DroneKind::Shooter
@@ -167,7 +144,7 @@ pub fn step_attractor_combat(
         });
     }
 
-    // 3. Контактный бой Рейдеров/Титанов и физическое выталкивание всех дронов от Аттрактора.
+    // 3. Контактный бой Рейдеров/Титанов и выталкивание дронов от Аттрактора.
     for d in drones.iter_mut() {
         if d.hp <= 0.0 {
             continue;
@@ -196,7 +173,6 @@ pub fn step_attractor_combat(
             }
 
             if d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0 {
-                // Рейдер наносит 0.45x по укреплённым целям (включая Аттракторы, docs/architecture.md §8).
                 let dmg_mult = if d.kind == DroneKind::Raider {
                     balance.combat.raider_fortified_dmg_mult
                 } else {
@@ -224,7 +200,7 @@ pub fn step_attractor_combat(
                 d.recoil_vy = ny * spec.bounce_building;
                 melee_events.push(MeleeHitEvent {
                     drone_id: d.id,
-                    dir_u8: encode_dir_u8(-nx, -ny),
+                    dir_u8: combat::encode_dir_u8(-nx, -ny),
                     x: attr.x,
                     y: attr.y,
                 });
@@ -237,14 +213,26 @@ pub fn step_attractor_combat(
     }
 
     // 4. Начисление прямых наград за разрушенные Аттракторы и их удаление.
+    let cfg = &balance.pve.attractor;
     for attr in attractors.iter() {
         if attr.hp > 0.0 {
             continue;
         }
-        for payout in compute_attractor_rewards(attr, balance) {
+        let ring_idx = (attr.ring.min(2)) as usize;
+        let payouts = rewards::split_pve_reward(
+            &attr.damage_by_player,
+            attr.last_hitter_id,
+            attr.max_hp,
+            cfg.energy_by_ring[ring_idx],
+            cfg.essence_by_ring[ring_idx],
+            cfg.score_by_ring[ring_idx],
+            balance,
+        );
+        for payout in payouts {
             if let Some(base) = bases.get_mut(&payout.player_id) {
-                base.economy.add_energy(payout.energy, &base.grid, balance);
-                base.economy.essence += payout.essence;
+                let cap = building::effective_energy_cap(&base.grid, base.is_hive(), balance);
+                base.economy.add_energy(payout.energy, cap);
+                base.economy.add_essence(payout.essence);
                 base.score += payout.score;
             }
         }
@@ -252,7 +240,17 @@ pub fn step_attractor_combat(
     attractors.retain(|a| a.hp > 0.0);
 }
 
-/// Находит индекс ближайшего активного Аттрактора в радиусе `range + attr.radius` от `(x, y)`.
+fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32) -> f32 {
+    if !attractor.is_active() || raw_damage <= 0.0 {
+        return 0.0;
+    }
+    let dealt = raw_damage.min(attractor.hp);
+    attractor.hp = (attractor.hp - dealt).max(0.0);
+    *attractor.damage_by_player.entry(attacker_id).or_insert(0.0) += dealt;
+    attractor.last_hitter_id = Some(attacker_id);
+    dealt
+}
+
 fn find_nearest_active_attractor(
     x: f32,
     y: f32,
@@ -265,18 +263,10 @@ fn find_nearest_active_attractor(
             continue;
         }
         let max_d = range + attr.radius;
-        let dx = attr.x - x;
-        let dy = attr.y - y;
-        let dist_sq = dx * dx + dy * dy;
+        let dist_sq = (attr.x - x).powi(2) + (attr.y - y).powi(2);
         if dist_sq <= max_d * max_d && best.is_none_or(|(_, b_sq)| dist_sq < b_sq) {
             best = Some((idx, dist_sq));
         }
     }
     best.map(|(idx, _)| idx)
-}
-
-/// Кодирует направление вектора `(dx, dy)` в 1 байт (`0..=255` → `0..2π`) для `MeleeHitEvent`.
-fn encode_dir_u8(dx: f32, dy: f32) -> u8 {
-    let angle = dy.atan2(dx).rem_euclid(TAU);
-    ((angle / TAU) * 256.0) as u8
 }

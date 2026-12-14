@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::arena;
+use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::drone::{DroneKind, SquadOrder, SquadTarget};
-use crate::movement;
-use crate::world::{GameCommand, PlayerBase};
+use crate::drone;
+use crate::types::{BuildingKind, DroneKind, SlotId};
+use crate::world::{PlayerBase, SquadOrder, SquadTarget};
 
-use super::BotMemory;
+use super::memory::BotMemory;
 use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
 
 /// 6 миссий отряда PvP-бота.
@@ -52,7 +53,7 @@ pub fn pick_action(
     let garrison_count = view.my_drones.len().saturating_sub(squad_drones.len());
 
     // 1. Принудительный отзыв из запретного нижнего кольца на Ядре `Lv2–3`.
-    let min_border = movement::min_ring_border(base.grid.hq_level(), balance);
+    let min_border = arena::min_ring_border(base.grid.hq_level(), balance);
     if min_border > 0.0 && !squad_drones.is_empty() {
         let center = squad_centroid(&squad_drones, base);
         let depth_range = tac.inner_ring_max_depth_range;
@@ -73,10 +74,11 @@ pub fn pick_action(
         let enemy_local = enemy_power_near(&view.enemy_drones, center, tac.retreat_scan_radius, balance);
         let r_range = tac.retreat_power_ratio_range;
         let retreat_ratio = r_range[0] + (r_range[1] - r_range[0]) * ch.aggression;
+        let squad_supply = drones_supply(&squad_drones, balance);
         let siege_depleted = matches!(
             mem.mission,
             SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
-        ) && squad_drones.len() < 3;
+        ) && squad_supply < 3;
         if enemy_local > my_power * retreat_ratio || siege_depleted {
             return recall_to_rally(base, mem);
         }
@@ -141,8 +143,11 @@ fn evaluate_best_mission(
     let ch = &arch.character;
     let tac = &balance.ai.tactics;
     let hq_lv = base.grid.hq_level();
-    let supply_cap = total_supply_cap(base, balance).max(1);
-    let min_wave = if hq_lv == 1 {
+    // Сравниваем занятый `used_supply` с `supply_cap` в одних единицах supply
+    // (а не количество голов — иначе Титаны с `supply_cost = 3` не могли набрать `min_wave`).
+    let supply_cap = drone::total_supply_cap(&base.grid, balance).max(1) as usize;
+    let used_supply = drones_supply(&view.my_drones, balance);
+    let min_wave_supply = if hq_lv == 1 {
         2usize
     } else {
         ((supply_cap as f32) * (0.65 - 0.30 * ch.aggression))
@@ -150,7 +155,7 @@ fn evaluate_best_mission(
             .max(3.0) as usize
     };
     let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
-    let wave_ready = view.my_drones.len() >= min_wave || (in_field && view.my_drones.len() >= 2);
+    let wave_ready = used_supply >= min_wave_supply || (in_field && used_supply >= 2);
     let my_power = drones_power(&view.my_drones, balance);
     let has_ranged = view.my_drones.iter().any(|d| d.kind != DroneKind::Raider);
 
@@ -412,7 +417,7 @@ fn pick_scout_point(
     balance: &BalanceConfig,
 ) -> Point {
     let hq_lv = view.me.grid.hq_level();
-    let min_r = movement::min_ring_border(hq_lv, balance);
+    let min_r = arena::min_ring_border(hq_lv, balance);
     let max_r = match hq_lv {
         1 => balance.world.ring1_radius,
         2 => balance.world.ring2_radius,
@@ -441,7 +446,7 @@ fn pick_scout_point(
     let radius = if arch.role.prefer_border_camp && min_r > 0.0 {
         min_r + 120.0
     } else {
-        movement::equilibrium_radius(hq_lv, balance)
+        arena::equilibrium_radius(hq_lv, balance)
     };
     Point {
         x: radius * mem.scout_angle.cos(),
@@ -475,7 +480,7 @@ fn should_auto_reinforce(
     let Some(pos) = target_pos else {
         return false;
     };
-    let min_border = movement::min_ring_border(view.me.grid.hq_level(), balance);
+    let min_border = arena::min_ring_border(view.me.grid.hq_level(), balance);
     if min_border <= 0.0 {
         return true;
     }
@@ -559,12 +564,10 @@ fn drones_power(drones: &[VisibleDrone], balance: &BalanceConfig) -> f32 {
         .sum()
 }
 
-fn total_supply_cap(base: &PlayerBase, balance: &BalanceConfig) -> usize {
-    base.grid
-        .buildings()
-        .values()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .map(|b| balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap as usize)
+fn drones_supply(drones: &[VisibleDrone], balance: &BalanceConfig) -> usize {
+    drones
+        .iter()
+        .map(|d| balance.drones.spec(d.kind).supply_cost as usize)
         .sum()
 }
 

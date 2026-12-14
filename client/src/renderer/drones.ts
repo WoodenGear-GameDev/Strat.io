@@ -3,7 +3,8 @@
  * эффекта перегрева `overheat > 0`, полосок HP и полярной дуги маршрута отряда в PixiJS v8.
  */
 import type { Graphics } from "pixi.js";
-import type { DroneView } from "./types";
+import type { DroneView } from "../wasm-pkg/stratio_wasm";
+import { regularPoly } from "./primitives";
 
 const DRONE_STROKE = 0x090b0e;
 const HP_GOOD = 0x81c995;
@@ -12,15 +13,20 @@ const HP_LOW = 0xf28b82;
 /** Рисует полярные дуги маршрутов: янтарную для отряда и голубую для движения/фокуса базы. */
 export function drawRouteArcs(
   graphics: Graphics,
-  squadArc: Float32Array,
-  baseArc: Float32Array,
+  squadArc: ReadonlyArray<number>,
+  baseArc: ReadonlyArray<number>,
 ): void {
   graphics.clear();
   drawDashedRoute(graphics, baseArc, 0x74b3ff, 0.82);
   drawDashedRoute(graphics, squadArc, 0xe8c584, 0.78);
 }
 
-function drawDashedRoute(graphics: Graphics, arcPoints: Float32Array, color: number, alpha: number): void {
+function drawDashedRoute(
+  graphics: Graphics,
+  arcPoints: ReadonlyArray<number>,
+  color: number,
+  alpha: number,
+): void {
   if (arcPoints.length < 4) {
     return;
   }
@@ -167,12 +173,7 @@ function drawPolygon(
   fill: number,
   strokeWidth: number,
 ): void {
-  const poly: number[] = [];
-  for (let s = 0; s < sides; s += 1) {
-    const a = angleOffset + (s * Math.PI * 2) / sides;
-    poly.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-  }
-  g.poly(poly).fill({ color: fill, alpha: 0.96 });
+  g.poly(regularPoly(cx, cy, r, sides, angleOffset)).fill({ color: fill, alpha: 0.96 });
   if (strokeWidth > 0) {
     g.stroke({ width: strokeWidth, color: DRONE_STROKE });
   }

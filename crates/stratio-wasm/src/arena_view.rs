@@ -4,12 +4,14 @@
 use std::collections::BTreeSet;
 
 use serde::Serialize;
-use stratio_core::building::BuildingKind;
+use stratio_core::arena;
 use stratio_core::grid::{self, AxialCoord};
+use stratio_core::types::BuildingKind;
 use stratio_protocol::DroneSnapshot;
+use tsify_next::Tsify;
 
 use crate::net;
-use crate::tactics::ClientState;
+use crate::state::ClientState;
 
 /// Смещения 6 соседей для каждого ребра `i` (`v[i] -> v[(i+1)%6]`) pointy-top гекса.
 const HEX_EDGE_NEIGHBORS: [(i32, i32); 6] = [
@@ -22,7 +24,7 @@ const HEX_EDGE_NEIGHBORS: [(i32, i32); 6] = [
 ];
 
 /// Внешняя территория, сетка, связи Узлов и подпись одной видимой базы.
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct BaseOverlayView {
     pub player_id: u32,
     pub is_mine: bool,
@@ -89,7 +91,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         let mut hq_level = 1u8;
         let mut nodes = Vec::new();
         for b in &other.buildings {
-            match net::decode_kind(b.kind) {
+            match net::decode_building_kind(b.kind) {
                 BuildingKind::Hq => hq_level = b.level,
                 BuildingKind::Node => {
                     if let Some(slot) = net::decode_slot(b.slot) {
@@ -100,7 +102,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
             }
         }
         let mut open = BTreeSet::new();
-        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, grid::core_hex_radius(hq_level), &mut open);
+        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, arena::core_hex_radius(hq_level), &mut open);
         for &coord in &nodes {
             grid::insert_hex_disk(coord, node_hex_r, &mut open);
         }
@@ -140,15 +142,7 @@ pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
 
 /// Вычисляет уровень перегрева дрона (`tier_diff > 0`) при заходе во внутренние кольца.
 pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
-    let r = d.x.hypot(d.y);
-    let w = &s.balance.world;
-    let ring = if r <= w.ring1_radius {
-        1u8
-    } else if r <= w.ring2_radius {
-        2u8
-    } else {
-        3u8
-    };
+    let ring = arena::ring_of_point(d.x, d.y, &s.balance);
     if ring >= 3 {
         return 0;
     }
@@ -159,7 +153,7 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
         let lvl = base
             .buildings
             .iter()
-            .find(|b| net::decode_kind(b.kind) == BuildingKind::Hq)
+            .find(|b| net::decode_building_kind(b.kind) == BuildingKind::Hq)
             .map_or(1, |b| b.level);
         (lvl, base.shield.is_some_and(|sh| sh.is_upgrade))
     } else {

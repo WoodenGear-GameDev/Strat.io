@@ -4,8 +4,20 @@
 //! и касаться хотя бы одного живого модуля базы по общему ребру (вершинное касание не считается).
 
 use crate::grid::{ALL_RHOMBUSES, AxialCoord, Rhombus};
+use crate::types::{BuildingKind, SlotId};
 
-use super::model::{BaseGrid, BuildingKind, SlotId};
+use super::model::BaseGrid;
+
+/// 6 направлений к соседям pointy-top гекса по часовой стрелке (`v0 → v1` .. `v5 → v0`).
+/// Единый источник правды для `building::placement` и контура периметра в `stratio-wasm`.
+pub const HEX_EDGE_OFFSETS: [(i32, i32); 6] = [
+    (1, 0),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (0, -1),
+    (1, -1),
+];
 
 /// Описание одного из 6 внешних рёбер pointy-top гекса:
 /// куда нужно шагнуть `(dq, dr)`, чтобы попасть в соседний гекс через это ребро,

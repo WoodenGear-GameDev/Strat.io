@@ -5,8 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::building::{BuildingKind, TurretMode};
-use crate::drone::DroneKind;
+use crate::types::{BuildingKind, DroneKind, TurretMode};
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {
@@ -450,7 +449,7 @@ pub struct BotRoleConfig {
     pub prefer_node_snipe: bool,
 }
 
-/// 10 осей характера PvP-бота в диапазоне `0.0..=1.0` (5 макро-векторов и 5 микро-приоритетов).
+/// 9 осей характера PvP-бота в диапазоне `0.0..=1.0` (5 макро-векторов и 4 микро-приоритета).
 #[derive(Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct BotCharacterConfig {
@@ -460,7 +459,6 @@ pub struct BotCharacterConfig {
     pub mobility_drive: f32,
     pub tech_rush: f32,
     pub aggression: f32,
-    pub surgical_focus: f32,
     pub preservation: f32,
     pub opportunism: f32,
     pub risk_tolerance: f32,

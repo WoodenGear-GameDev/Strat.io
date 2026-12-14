@@ -3,49 +3,32 @@
 
 use std::collections::BTreeMap;
 
-use crate::building::{BuildingKind, ModuleState, SlotId, TurretMode};
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::drone::{Drone, DroneKind, DroneState, SquadTarget};
-use crate::world::PlayerBase;
+use crate::targeting::{self, CombatTarget};
+use crate::types::{DroneKind, SlotId, TargetSlot, TurretMode};
+use crate::world::{
+    CoreEvent, DamageSource, Drone, DroneState, HitscanShotEvent, PlayerBase, SquadTarget,
+};
 
-use super::state::{CoreEvent, DamageSource};
-use super::targeting::{self, CombatTarget, TargetSlot};
-
-/// Одноразовое событие `hitscan`-выстрела для отрисовки трассера на клиенте.
-/// `weapon_type`: `0` Автопушка, `1` Плазма, `2` Осадная, `3` Стрелок.
+/// Что именно было поражено в `HitAttribution`.
 #[derive(Clone, Copy)]
-pub struct HitscanShotEvent {
-    pub from_x: f32,
-    pub from_y: f32,
-    pub to_x: f32,
-    pub to_y: f32,
-    pub weapon_type: u8,
-    pub owner_color: u8,
-}
-
-/// Что именно было поражено в `HitAttribution` (заменяет пару независимых `Option`).
-#[derive(Clone, Copy)]
-pub enum HitTarget {
-    /// Несмертельное попадание по дрону (фиксирует очаг красного тумана).
+pub(crate) enum HitTarget {
     DamagedDrone,
-    /// Смертельное попадание по дрону (индекс в срезе `drones`).
     KilledDrone(usize),
-    /// Попадание по модулю базы (для учёта убийцы и красного тумана).
     DamagedBuilding(TargetSlot),
 }
 
-/// Запись об уроне (для определения убийцы, тревоги гарнизона и красного тумана).
+/// Запись об уроне для Фазы 5 (убийца, тревога гарнизона, красный туман, вклад по Ядру Улья).
 #[derive(Clone, Copy)]
 pub struct HitAttribution {
-    pub attacker_id: u32,
-    pub x: f32,
-    pub y: f32,
-    pub target: HitTarget,
-    /// Фактически нанесённый урон зданию (ограниченный остатком HP; для учёта вклада по Ядру Улья).
-    pub damage: f32,
+    pub(crate) attacker_id: u32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) target: HitTarget,
+    pub(crate) damage: f32,
 }
 
-/// Готовая к выстрелу Турель, собранная за один проход тика перезарядок.
 struct ReadyTurret {
     owner_id: u32,
     slot: SlotId,
@@ -54,7 +37,7 @@ struct ReadyTurret {
 }
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
-pub fn step_hitscan(
+pub(crate) fn step_hitscan(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     dt_sec: f32,
@@ -69,26 +52,13 @@ pub fn step_hitscan(
     for (&owner_id, base) in bases.iter_mut() {
         let slots: Vec<SlotId> = base.grid.buildings().keys().copied().collect();
         for slot in slots {
-            let Some(b) = base.grid.building_mut(slot) else {
-                continue;
-            };
-            if b.hp <= 0.0 {
-                continue;
-            }
-            if let ModuleState::Turret {
-                mode,
-                ref mut cooldown_sec,
-            } = b.state
-            {
-                *cooldown_sec = (*cooldown_sec - dt_sec).max(0.0);
-                if *cooldown_sec <= 0.0 {
-                    ready_turrets.push(ReadyTurret {
-                        owner_id,
-                        slot,
-                        mode,
-                        level: b.level,
-                    });
-                }
+            if let Some((mode, level)) = base.grid.tick_turret_cooldown(slot, dt_sec) {
+                ready_turrets.push(ReadyTurret {
+                    owner_id,
+                    slot,
+                    mode,
+                    level,
+                });
             }
         }
     }
@@ -99,12 +69,15 @@ pub fn step_hitscan(
         let Some(owner_base) = bases.get(&turret.owner_id) else {
             continue;
         };
-        if owner_base.economy.energy < stats.shot_cost {
-            // Внешнюю диагностику «голодания турелей» считаем только при включённом буфере `events`.
-            if let Some(ev) = events.as_deref_mut() {
-                let (tx, ty) =
-                    targeting::building_world_pos(owner_base, turret.slot, balance.world.hex_size);
-                if targeting::pick_turret_target(
+        let (tx, ty) = arena::slot_world_pos(
+            owner_base.x,
+            owner_base.y,
+            turret.slot,
+            balance.world.hex_size,
+        );
+        if owner_base.economy.energy() < stats.shot_cost {
+            if let Some(ev) = events.as_deref_mut()
+                && targeting::pick_turret_target(
                     owner_base,
                     tx,
                     ty,
@@ -114,15 +87,13 @@ pub fn step_hitscan(
                     balance,
                 )
                 .is_some()
-                {
-                    ev.push(CoreEvent::TurretStarved {
-                        owner_id: turret.owner_id,
-                    });
-                }
+            {
+                ev.push(CoreEvent::TurretStarved {
+                    owner_id: turret.owner_id,
+                });
             }
             continue;
         }
-        let (tx, ty) = targeting::building_world_pos(owner_base, turret.slot, balance.world.hex_size);
         let owner_color = owner_base.color_id;
 
         let Some(target) = targeting::pick_turret_target(
@@ -138,15 +109,11 @@ pub fn step_hitscan(
         };
 
         if let Some(base) = bases.get_mut(&turret.owner_id) {
-            base.economy.energy = (base.economy.energy - stats.shot_cost).max(0.0);
-            if let Some(b) = base.grid.building_mut(turret.slot)
-                && let ModuleState::Turret {
-                    ref mut cooldown_sec,
-                    ..
-                } = b.state
-            {
-                *cooldown_sec = 1.0 / stats.fire_rate.max(0.1);
+            if !base.economy.spend_energy(stats.shot_cost) {
+                continue;
             }
+            base.grid
+                .set_turret_cooldown(turret.slot, 1.0 / stats.fire_rate.max(0.1));
         }
 
         let source = turret_damage_source(turret.mode);
@@ -238,6 +205,64 @@ pub fn step_hitscan(
     (shots, hits)
 }
 
+/// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)`.
+/// Общий примитив для `combat/hitscan.rs` и `pve/attractor_combat.rs` (убирает баг отсутствия сплеша по Аттрактору).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_turret_splash(
+    attacker_id: u32,
+    source: DamageSource,
+    cx: f32,
+    cy: f32,
+    splash_radius: f32,
+    splash_dmg: f32,
+    skip_drone_idx: Option<usize>,
+    drones: &mut [Drone],
+    hits: &mut Vec<HitAttribution>,
+    mut events: Option<&mut Vec<CoreEvent>>,
+) {
+    if splash_radius <= 0.0 || splash_dmg <= 0.0 {
+        return;
+    }
+    for (idx, d) in drones.iter_mut().enumerate() {
+        if d.owner_id == attacker_id || d.hp <= 0.0 || skip_drone_idx == Some(idx) {
+            continue;
+        }
+        if (d.x - cx).hypot(d.y - cy) <= splash_radius {
+            let applied = splash_dmg.min(d.hp.max(0.0));
+            d.hp = (d.hp - applied).max(0.0);
+            if applied > 0.0
+                && let Some(ev) = events.as_deref_mut()
+            {
+                ev.push(CoreEvent::DamageDealt {
+                    attacker_id,
+                    victim_id: Some(d.owner_id),
+                    source,
+                    amount: applied,
+                    target_is_hq: false,
+                });
+            }
+            if d.hp <= 0.0 {
+                hits.push(HitAttribution {
+                    attacker_id,
+                    x: d.x,
+                    y: d.y,
+                    target: HitTarget::KilledDrone(idx),
+                    damage: 0.0,
+                });
+            }
+        }
+    }
+}
+
+/// Переводит режим Турели в соответствующий источник урона `DamageSource`.
+pub(crate) fn turret_damage_source(mode: TurretMode) -> DamageSource {
+    match mode {
+        TurretMode::Autocannon => DamageSource::TurretAutocannon,
+        TurretMode::Plasma => DamageSource::TurretPlasma,
+        TurretMode::Siege => DamageSource::TurretSiege,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_hitscan_damage(
     attacker_id: u32,
@@ -253,8 +278,10 @@ fn apply_hitscan_damage(
     hits: &mut Vec<HitAttribution>,
     mut events: Option<&mut Vec<CoreEvent>>,
 ) -> (f32, f32) {
+    let mut skip_drone_idx = None;
     let (to_x, to_y) = match target {
         CombatTarget::DroneIndex(idx) => {
+            skip_drone_idx = Some(idx);
             let d = &mut drones[idx];
             let dealt = base_damage.min(d.hp.max(0.0));
             d.hp = (d.hp - dealt).max(0.0);
@@ -286,14 +313,8 @@ fn apply_hitscan_damage(
         }
         CombatTarget::Building(ts) => {
             if let Some(base) = bases.get_mut(&ts.owner_id) {
-                let pos = targeting::building_world_pos(base, ts.slot, balance.world.hex_size);
-                let (dealt, is_hq) = if let Some(b) = base.grid.building_mut(ts.slot) {
-                    let applied = (base_damage * building_dmg_mult).min(b.hp.max(0.0));
-                    b.hp = (b.hp - applied).max(0.0);
-                    (applied, b.kind == BuildingKind::Hq)
-                } else {
-                    (0.0, false)
-                };
+                let pos = arena::slot_world_pos(base.x, base.y, ts.slot, balance.world.hex_size);
+                let (dealt, is_hq) = base.grid.apply_damage(ts.slot, base_damage * building_dmg_mult);
                 if dealt > 0.0
                     && let Some(ev) = events.as_deref_mut()
                 {
@@ -320,51 +341,20 @@ fn apply_hitscan_damage(
         }
     };
 
-    // Сплеш Плазмы (`45%` урона по вражеским дронам в радиусе `32/38` px).
     if splash_radius > 0.0 && splash_dmg_ratio > 0.0 {
-        let splash_dmg = base_damage * splash_dmg_ratio;
-        for (idx, d) in drones.iter_mut().enumerate() {
-            if d.owner_id == attacker_id || d.hp <= 0.0 {
-                continue;
-            }
-            if matches!(target, CombatTarget::DroneIndex(t_idx) if t_idx == idx) {
-                continue;
-            }
-            if (d.x - to_x).hypot(d.y - to_y) <= splash_radius {
-                let applied = splash_dmg.min(d.hp.max(0.0));
-                d.hp = (d.hp - applied).max(0.0);
-                if applied > 0.0
-                    && let Some(ev) = events.as_deref_mut()
-                {
-                    ev.push(CoreEvent::DamageDealt {
-                        attacker_id,
-                        victim_id: Some(d.owner_id),
-                        source,
-                        amount: applied,
-                        target_is_hq: false,
-                    });
-                }
-                if d.hp <= 0.0 {
-                    hits.push(HitAttribution {
-                        attacker_id,
-                        x: d.x,
-                        y: d.y,
-                        target: HitTarget::KilledDrone(idx),
-                        damage: 0.0,
-                    });
-                }
-            }
-        }
+        apply_turret_splash(
+            attacker_id,
+            source,
+            to_x,
+            to_y,
+            splash_radius,
+            base_damage * splash_dmg_ratio,
+            skip_drone_idx,
+            drones,
+            hits,
+            events,
+        );
     }
 
     (to_x, to_y)
-}
-
-/// Переводит режим Турели в соответствующий источник урона `DamageSource`.
-fn turret_damage_source(mode: TurretMode) -> DamageSource {
-    match mode {
-        TurretMode::Autocannon => DamageSource::TurretAutocannon,
-        TurretMode::Plasma => DamageSource::TurretPlasma,
-        TurretMode::Siege => DamageSource::TurretSiege,
-    }
 }

@@ -4,7 +4,8 @@
  * Вся анимационная логика (углы стволов, тряска, вспышка, готовность апа Ядра) приходит из Rust.
  */
 import type { Graphics } from "pixi.js";
-import type { BuildingView } from "./types";
+import type { BuildingView } from "../wasm-pkg/stratio_wasm";
+import { regularPoly, scalePoly } from "./primitives";
 
 const BODY_STROKE = 0x0e1013;
 const LEVEL_GOLD = 0xe8c584;
@@ -34,9 +35,9 @@ export function drawBuildings(
     const oy = b.center_y + b.shake_y;
     const isRhombus = b.rhombus >= 0;
 
-    // Геометрический центр корпуса (для ромба — середина главной диагонали, для гекса — `(ox, oy)`).
-    const midX = isRhombus ? ox + verts[4] * hexSize * 0.5 : ox;
-    const midY = isRhombus ? oy + verts[5] * hexSize * 0.5 : oy;
+    // Геометрический центр корпуса предвычислен в Rust (`BuildingView.mid_x/mid_y`).
+    const midX = b.mid_x + b.shake_x;
+    const midY = b.mid_y + b.shake_y;
 
     if (b.is_ruin) {
       drawRuin(g, ox, oy, midX, midY, verts, hexSize, isRhombus, b.is_mine, b.ruin_ratio);
@@ -102,60 +103,6 @@ export function drawBuildings(
         .fill({ color: b.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, alpha: 0.95 });
     }
   }
-}
-
-/** Рисует пунктирную окружность в `PIXI.Graphics` (кольца арены, `r_eq`, дальность Турели). */
-export function drawDashedCircle(
-  g: Graphics,
-  cx: number,
-  cy: number,
-  radius: number,
-  dashPx: number,
-  gapPx: number,
-  width: number,
-  color: number,
-  alpha: number,
-): void {
-  const step = dashPx + gapPx;
-  const count = Math.max(12, Math.round((Math.PI * 2 * radius) / step));
-  const arcStep = (Math.PI * 2) / count;
-  const dashArc = arcStep * (dashPx / step);
-
-  for (let i = 0; i < count; i += 1) {
-    const a0 = i * arcStep;
-    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius)
-      .arc(cx, cy, radius, a0, a0 + dashArc);
-  }
-  g.stroke({ width, color, alpha });
-}
-
-/** Рисует пунктирный отрезок от `(x0, y0)` до `(x1, y1)`. */
-export function drawDashedSegment(
-  g: Graphics,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  dashPx: number,
-  gapPx: number,
-  width: number,
-  color: number,
-  alpha: number,
-): void {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const len = Math.hypot(dx, dy);
-  if (len < 1) {
-    return;
-  }
-  const ux = dx / len;
-  const uy = dy / len;
-  const step = dashPx + gapPx;
-  for (let d = 0; d < len; d += step) {
-    const d1 = Math.min(d + dashPx, len);
-    g.moveTo(x0 + ux * d, y0 + uy * d).lineTo(x0 + ux * d1, y0 + uy * d1);
-  }
-  g.stroke({ width, color, alpha });
 }
 
 function drawBuildingDetails(
@@ -358,34 +305,6 @@ function drawOrientedRect(
   g.poly([x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py])
     .fill({ color })
     .stroke({ width: 1.1, color: BODY_STROKE });
-}
-
-function scalePoly(
-  verts: Float32Array,
-  ox: number,
-  oy: number,
-  radius: number,
-  pivotX = ox,
-  pivotY = oy,
-  scale = 1,
-): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < verts.length; i += 2) {
-    out.push(
-      pivotX + (ox + verts[i] * radius - pivotX) * scale,
-      pivotY + (oy + verts[i + 1] * radius - pivotY) * scale,
-    );
-  }
-  return out;
-}
-
-function regularPoly(cx: number, cy: number, r: number, sides: number, offset: number): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < sides; i += 1) {
-    const a = offset + (i * Math.PI * 2) / sides;
-    out.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
-  }
-  return out;
 }
 
 function rgbHex(r: number, g: number, b: number): number {

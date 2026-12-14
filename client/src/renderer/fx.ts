@@ -1,13 +1,21 @@
 /**
  * Боевые и тактические эффекты PixiJS v8 (`fx.ts`) в палитре прототипа:
  * - трассеры `hitscan` (Автопушка / Плазма + сплеш / Осадная с белым лучом / Стрелок);
- * - рывок и искры при `MeleeHit`;
- * - купола щитов с тёмным треком и убывающей дугой времени;
- * - телепорт с пунктирными кругами зоны обзора и синхронными дугами зарядки.
+ * - рывок и искры при `MeleeHit` (по предвычисленному `dir_rad` из Rust);
+ * - купола щитов и зарядка/превью телепорта;
+ * - отдельная функция `drawAttractors` для PvE-Аттракторов и их телеграфов.
  */
 import type { Graphics } from "pixi.js";
-import { drawDashedCircle, drawDashedSegment } from "./buildings";
-import type { DroneView, HitscanShotView, MeleeHitView, ShieldView, TeleportView } from "./types";
+import type {
+  AttractorView,
+  DroneView,
+  HitscanShotView,
+  MeleeHitView,
+  ShieldView,
+  TeleportView,
+} from "../wasm-pkg/stratio_wasm";
+import { ATTRACTOR_RING_COLORS_HEX } from "./palette";
+import { drawDashedCircle, drawDashedSegment } from "./primitives";
 
 interface Tracer {
   fromX: number;
@@ -41,12 +49,44 @@ const WEAPON_STYLES: ReadonlyArray<{ color: number; width: number }> = [
   { color: 0xe09f5a, width: 1.6 }, // 3: Стрелок
 ];
 
-const ATTRACTOR_RING_COLORS: ReadonlyArray<number> = [0x38bdf8, 0xf59e0b, 0xe879f9];
+/** Рисует разрушаемые PvE-Аттракторы и их 20-секундные телеграфы в переданный `Graphics`. */
+export function drawAttractors(g: Graphics, attractors: ReadonlyArray<AttractorView>): void {
+  for (const a of attractors) {
+    const color = ATTRACTOR_RING_COLORS_HEX[a.ring] ?? ATTRACTOR_RING_COLORS_HEX[0];
+    if (a.telegraph_progress > 0) {
+      g.circle(a.x, a.y, a.radius * 1.45)
+        .stroke({ width: 2.5, color, alpha: 0.75 })
+        .circle(a.x, a.y, Math.max(4, a.radius * a.telegraph_progress))
+        .fill({ color, alpha: 0.28 })
+        .stroke({ width: 2, color: 0xffffff, alpha: 0.65 });
+    } else {
+      g.circle(a.x, a.y, a.radius)
+        .fill({ color, alpha: 0.35 })
+        .stroke({ width: 3.5, color, alpha: 0.95 })
+        .circle(a.x, a.y, a.radius * 0.48)
+        .fill({ color: 0xffffff, alpha: 0.85 });
+
+      const barW = a.radius * 2.1;
+      const barY = a.y - a.radius - 12;
+      g.rect(a.x - barW * 0.5, barY, barW, 5)
+        .fill({ color: 0x0f172a, alpha: 0.85 })
+        .rect(a.x - barW * 0.5, barY, barW * Math.max(0, a.hp_ratio), 5)
+        .fill({ color, alpha: 0.95 });
+    }
+  }
+}
 
 export class FxState {
   private readonly tracers: Tracer[] = [];
   private readonly meleePulses = new Map<number, MeleePulse>();
   private readonly sparks: ImpactSpark[] = [];
+
+  /** Очищает все эфемерные частицы и импульсы при разрыве соединения/перезаходе. */
+  reset(): void {
+    this.tracers.length = 0;
+    this.meleePulses.clear();
+    this.sparks.length = 0;
+  }
 
   pushHitscanShots(shots: ReadonlyArray<HitscanShotView>): void {
     for (const s of shots) {
@@ -65,7 +105,7 @@ export class FxState {
 
   pushMeleeHits(hits: ReadonlyArray<MeleeHitView>, drones: ReadonlyArray<DroneView>): void {
     for (const h of hits) {
-      const angle = (h.dir_u8 / 256) * Math.PI * 2;
+      const angle = h.dir_rad;
       this.meleePulses.set(h.drone_id, {
         dx: Math.cos(angle) * 7,
         dy: Math.sin(angle) * 7,
@@ -116,43 +156,8 @@ export class FxState {
     g: Graphics,
     shields: ReadonlyArray<ShieldView>,
     tp: TeleportView | null | undefined,
-    visionCircles: Float32Array,
-    attractors: Float32Array,
+    visionCircles: ReadonlyArray<number>,
   ): void {
-    g.clear();
-
-    // 0. Разрушаемые PvE-Аттракторы и их 20-секундные телеграфы (`[x, y, r, hp, tp, ring]`).
-    for (let i = 0; i + 5 < attractors.length; i += 6) {
-      const ax = attractors[i];
-      const ay = attractors[i + 1];
-      const r = attractors[i + 2];
-      const hpRatio = attractors[i + 3];
-      const tpProgress = attractors[i + 4];
-      const ring = Math.round(attractors[i + 5]);
-      const color = ATTRACTOR_RING_COLORS[ring] ?? ATTRACTOR_RING_COLORS[0];
-
-      if (tpProgress > 0) {
-        g.circle(ax, ay, r * 1.45)
-          .stroke({ width: 2.5, color, alpha: 0.75 })
-          .circle(ax, ay, Math.max(4, r * tpProgress))
-          .fill({ color, alpha: 0.28 })
-          .stroke({ width: 2, color: 0xffffff, alpha: 0.65 });
-      } else {
-        g.circle(ax, ay, r)
-          .fill({ color, alpha: 0.35 })
-          .stroke({ width: 3.5, color, alpha: 0.95 })
-          .circle(ax, ay, r * 0.48)
-          .fill({ color: 0xffffff, alpha: 0.85 });
-
-        const barW = r * 2.1;
-        const barY = ay - r - 12;
-        g.rect(ax - barW * 0.5, barY, barW, 5)
-          .fill({ color: 0x0f172a, alpha: 0.85 })
-          .rect(ax - barW * 0.5, barY, barW * Math.max(0, hpRatio), 5)
-          .fill({ color, alpha: 0.95 });
-      }
-    }
-
     // 1. Купола щитов с тёмным треком и убывающей дугой времени (`-π/2`).
     for (const s of shields) {
       const color = s.is_mine ? (s.is_upgrade ? 0xe8c584 : 0xa8c7fa) : 0xf28b82;
@@ -173,7 +178,17 @@ export class FxState {
       const ringR = Math.max(36, tp.zone_radius);
       if (tp.progress <= 0.01) {
         for (let i = 0; i + 2 < visionCircles.length; i += 3) {
-          drawDashedCircle(g, visionCircles[i], visionCircles[i + 1], visionCircles[i + 2], 14, 10, 1.6, 0xbaa5e0, 0.36);
+          drawDashedCircle(
+            g,
+            visionCircles[i],
+            visionCircles[i + 1],
+            visionCircles[i + 2],
+            14,
+            10,
+            1.6,
+            0xbaa5e0,
+            0.36,
+          );
         }
         drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2, color, 0.65);
         drawDashedCircle(g, tp.to_x, tp.to_y, ringR, 12, 8, 2.4, color, 0.9);

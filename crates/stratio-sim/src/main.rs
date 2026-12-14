@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use stratio_core::ai::{self, AiState};
-use stratio_core::combat::CoreEvent;
+use stratio_core::command;
 use stratio_core::config::{BalanceConfig, BalanceSources};
 use stratio_core::tick;
-use stratio_core::world::WorldState;
+use stratio_core::world::{CoreEvent, WorldState};
 
 use jsonl::JsonlLogger;
 use metrics::{MetricsTracker, SeedMetrics};
@@ -318,10 +318,10 @@ fn run_single_seed(
         let (ai_cmds, room_actions) =
             ai::collect_ai_commands(&world, &mut ai_state, TICK_DT_SEC, balance);
         for action in room_actions {
-            world.apply_room_action(action, balance);
+            command::apply_room_action(&mut world, action, balance);
         }
         for (participant_id, cmd) in ai_cmds {
-            let applied = world.apply_command(participant_id, cmd, balance);
+            let applied = command::apply_command(&mut world, participant_id, cmd, balance).is_ok();
             tracker.record_command(&cmd, applied);
             if let Some(log) = logger.as_deref_mut() {
                 log.record_command(

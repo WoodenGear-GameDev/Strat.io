@@ -1,40 +1,26 @@
 /**
- * Тактическая миникарта в правом нижнем углу (`minimap.ts`, 2D Canvas) в палитре прототипа.
+ * Тактическая миникарта в правом нижнем углу (`minimap.ts`, 2D Canvas, строго read-only).
  * Рисует 3 кольца, градиенты красного тумана, Топ-3 с ободками золото/серебро/бронза,
- * `intruder_ping`, свою базу, цель отряда и прицел текущей камеры.
+ * `intruder_ping`, Аттракторы, свою базу, цель отряда и прицел текущей камеры.
  */
-import type { ClientApp } from "../wasm-pkg/stratio_wasm";
-import { playerColorCss } from "./palette";
-import type { ArenaConfig, MinimapView } from "./types";
+import type { ArenaConfigView, MinimapView } from "../wasm-pkg/stratio_wasm";
+import { ATTRACTOR_RING_COLORS_CSS, playerColorCss } from "./palette";
 
 const TOP3_RIMS = ["#ffd166", "#e2e8f0", "#e09f67"];
 
-const ATTRACTOR_CSS_COLORS: ReadonlyArray<string> = ["#38bdf8", "#f59e0b", "#e879f9"];
-
 export interface MinimapHandle {
-  draw(): void;
+  draw(data: MinimapView): void;
 }
 
-/** Привязывает отрисовку и клик миникарты к `<canvas id="minimap">`. */
-export function mountMinimap(
-  canvas: HTMLCanvasElement,
-  engine: ClientApp,
-  arena: ArenaConfig,
-): MinimapHandle {
+/** Монтирует строго read-only миникарту на `<canvas id="minimap">`. */
+export function mountMinimap(canvas: HTMLCanvasElement, arena: ArenaConfigView): MinimapHandle {
   const ctx = canvas.getContext("2d");
   const size = canvas.width;
   const half = size * 0.5;
   const radius = half - 3;
   const scale = (radius - 2) / arena.map_radius;
 
-  canvas.addEventListener("click", (event) => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = ((event.clientX - rect.left) / rect.width) * size;
-    const sy = ((event.clientY - rect.top) / rect.height) * size;
-    engine.focus_minimap_world((sx - half) / scale, (sy - half) / scale);
-  });
-
-  const draw = (): void => {
+  const draw = (data: MinimapView): void => {
     if (!ctx) {
       return;
     }
@@ -57,8 +43,6 @@ export function mountMinimap(
     drawRing(ctx, half, arena.ring1_radius * scale, "rgba(129, 201, 149, 0.48)");
     drawRing(ctx, half, arena.ring2_radius * scale, "rgba(186, 165, 224, 0.45)");
     drawRing(ctx, half, arena.map_radius * scale, "rgba(201, 91, 98, 0.65)");
-
-    const data = engine.minimap() as MinimapView;
 
     // Градиентные пятна красного тумана.
     for (const f of data.red_fog) {
@@ -94,21 +78,18 @@ export function mountMinimap(
     }
 
     // Аттракторы и их 20-секундные телеграфы (ромб цветом кольца поверх тумана).
-    const attractors = engine.attractors_flat();
-    for (let i = 0; i + 5 < attractors.length; i += 6) {
-      const ax = half + attractors[i] * scale;
-      const ay = half + attractors[i + 1] * scale;
-      const isTelegraph = attractors[i + 4] > 0;
-      const ring = Math.round(attractors[i + 5]);
-      const color = ATTRACTOR_CSS_COLORS[ring] ?? "#38bdf8";
-      const s = isTelegraph ? 4.5 : 5.5;
+    for (const a of data.attractors) {
+      const ax = half + a.x * scale;
+      const ay = half + a.y * scale;
+      const color = ATTRACTOR_RING_COLORS_CSS[a.ring] ?? "#38bdf8";
+      const s = a.is_telegraph ? 4.5 : 5.5;
       ctx.beginPath();
       ctx.moveTo(ax, ay - s);
       ctx.lineTo(ax + s, ay);
       ctx.lineTo(ax, ay + s);
       ctx.lineTo(ax - s, ay);
       ctx.closePath();
-      if (isTelegraph) {
+      if (a.is_telegraph) {
         ctx.strokeStyle = color;
         ctx.lineWidth = 1.5;
         ctx.stroke();

@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 
 use stratio_core::ai::AiState;
-use stratio_core::building::BuildingKind;
-use stratio_core::combat::{CoreEvent, DamageSource};
+use stratio_core::arena;
+use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
 use stratio_core::movement;
-use stratio_core::world::{GameCommand, WorldState};
+use stratio_core::types::BuildingKind;
+use stratio_core::world::{CoreEvent, DamageSource, WorldState};
 
 /// Окно (в секундах) после последнего получения урона, в течение которого бот считается «в бою».
 const COMBAT_ACTIVE_WINDOW_SEC: f32 = 5.0;
@@ -359,7 +360,7 @@ impl MetricsTracker {
 
         // 3. Подсчитываем живых дронов по 3 кольцам.
         for d in &world.drones.items {
-            let r = ring_index(d.x, d.y, balance);
+            let r = arena::ring_index_at(d.x, d.y, balance) as usize;
             self.metrics.alive_drones_ticks_by_ring[r] += 1;
         }
 
@@ -436,15 +437,4 @@ fn is_turret_source(source: DamageSource) -> bool {
         source,
         DamageSource::TurretAutocannon | DamageSource::TurretPlasma | DamageSource::TurretSiege
     )
-}
-
-fn ring_index(x: f32, y: f32, balance: &BalanceConfig) -> usize {
-    let r = x.hypot(y);
-    if r <= balance.world.ring1_radius {
-        0
-    } else if r <= balance.world.ring2_radius {
-        1
-    } else {
-        2
-    }
 }

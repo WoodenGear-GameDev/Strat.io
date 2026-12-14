@@ -1,10 +1,9 @@
 //! Поясная раскладка зданий PvP-бота и безопасный выбор слота для осознанной продажи (`Sell`).
 //! Работает строго поверх `&BaseGrid` и `&BotView` (без доступа к `&WorldState`).
 
-use std::collections::{HashSet, VecDeque};
-
-use crate::building::{self, BaseGrid, BuildingKind, SlotId};
-use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
+use crate::building::{self, BaseGrid};
+use crate::grid::{self, ALL_RHOMBUSES};
+use crate::types::{BuildingKind, SlotId};
 
 use super::perception::{BotView, Point};
 
@@ -112,7 +111,7 @@ pub fn count_free_full_hexes(grid: &BaseGrid) -> usize {
 /// Осознанно выбирает наименее ценный модуль для продажи ради освобождения целого гекса:
 /// - никогда не продаёт Ядро и Узлы;
 /// - Генератор рассматривается, только если он единственный живой ромб в своём гексе;
-/// - проверяет связность BFS от Ядра `(0, 0)`, чтобы продажа не вызвала каскадное обрушение.
+/// - проверяет связность через `building::is_safe_to_sell` (единый BFS ядра).
 pub fn pick_safe_sell_slot_for_full_hex(grid: &BaseGrid) -> Option<SlotId> {
     let mut best: Option<SlotCandidate> = None;
 
@@ -130,7 +129,7 @@ pub fn pick_safe_sell_slot_for_full_hex(grid: &BaseGrid) -> Option<SlotId> {
                 continue;
             }
         }
-        if !is_safe_to_sell(grid, slot) {
+        if !building::is_safe_to_sell(grid, slot) {
             continue;
         }
         let keep_cost = match b.kind {
@@ -146,33 +145,6 @@ pub fn pick_safe_sell_slot_for_full_hex(grid: &BaseGrid) -> Option<SlotId> {
         }
     }
     best.map(|cand| cand.slot)
-}
-
-/// Возвращает `true`, если после удаления `removed_slot` все остальные живые модули
-/// базы остаются связными с Ядром `(0, 0)` (слот не является точкой сочленения).
-fn is_safe_to_sell(grid: &BaseGrid, removed_slot: SlotId) -> bool {
-    let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
-    if removed_slot == hq_slot || !grid.has_building(hq_slot) {
-        return false;
-    }
-
-    let expected_remaining = grid.buildings().len().saturating_sub(1);
-    let mut visited: HashSet<SlotId> = HashSet::with_capacity(expected_remaining);
-    let mut queue: VecDeque<SlotId> = VecDeque::new();
-    visited.insert(hq_slot);
-    queue.push_back(hq_slot);
-
-    while let Some(current) = queue.pop_front() {
-        for neighbor in building::adjacent_live_slots(grid, current) {
-            if neighbor == removed_slot {
-                continue;
-            }
-            if visited.insert(neighbor) {
-                queue.push_back(neighbor);
-            }
-        }
-    }
-    visited.len() == expected_remaining
 }
 
 fn collect_kind_positions(grid: &BaseGrid, kind: BuildingKind, hex_size: f32) -> Vec<Point> {

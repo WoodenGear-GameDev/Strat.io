@@ -1,0 +1,190 @@
+//! Сетевые сообщения `ClientMsg` / `ServerMsg`, перечисления протокола и бинарный кодек `postcard`.
+//! Опирается на docs/network_and_meta.md §1: все перечисления типизированы без ручных `to_u8`/`from_u8`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::snapshot::WorldSnapshot;
+
+/// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
+pub const PROTOCOL_VERSION: u16 = 4;
+
+/// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetSlot {
+    Full { q: i32, r: i32 },
+    Rhombus { q: i32, r: i32, sector: u8 },
+}
+
+/// Вид модуля базы на проводе (соответствует 6 видам из docs/architecture.md §6).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetBuildingKind {
+    Hq,
+    Generator,
+    Turret,
+    Barracks,
+    Node,
+    Engine,
+}
+
+/// Тип дрона на проводе (Рейдер / Стрелок / Титан).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetDroneKind {
+    Raider,
+    Shooter,
+    Titan,
+}
+
+/// Роль дрона на проводе (гарнизон базы или активный отряд).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetDroneRole {
+    Garrison,
+    Squad,
+}
+
+/// Режим стрельбы Турели на проводе (Автопушка / Плазма Lv2+ / Осадная Lv3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetTurretMode {
+    Autocannon,
+    Plasma,
+    Siege,
+}
+
+/// Тип оружия для трассера `hitscan`-выстрела на клиенте.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetWeaponType {
+    Autocannon,
+    Plasma,
+    Siege,
+    Shooter,
+}
+
+/// Короткий код отказа сервера в ответ на вход или действие игрока.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ErrorCode {
+    /// Версия клиента не совпадает с сервером — нужно обновить страницу.
+    ProtocolMismatch,
+    /// Сервер требует авторизацию (`DEV_BYPASS_AUTH` выключен или токен невалиден).
+    Unauthorized,
+    /// Комната достигла лимита `max_players`.
+    RoomFull,
+    /// Слот занят, вне зоны или нарушает правило общего ребра.
+    InvalidSlot,
+    /// Не хватает Энергии или Эссенции (либо модуль уже максимального уровня).
+    NotEnoughResources,
+}
+
+/// Пакеты, отправляемые клиентом на игровую ноду `stratio-game` по бинарному WebSocket.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ClientMsg {
+    /// Первый обязательный пакет после открытия WS (`join_token` в dev-режиме несёт ник).
+    Join {
+        protocol_version: u16,
+        join_token: String,
+    },
+    /// Постройка нового модуля Lv1 в указанный слот.
+    Build {
+        seq: u32,
+        slot: NetSlot,
+        kind: NetBuildingKind,
+    },
+    /// Улучшение существующего модуля на `+1` уровень.
+    Upgrade { seq: u32, slot: NetSlot },
+    /// Запуск плавного ремонта повреждённого модуля.
+    Repair { seq: u32, slot: NetSlot },
+    /// Добровольная продажа модуля (с каскадом без возврата и без руин).
+    Sell { seq: u32, slot: NetSlot },
+    /// Смена настроек Казармы: пауза и производимый тип дрона.
+    SetBarracksMode {
+        seq: u32,
+        slot: NetSlot,
+        paused: bool,
+        drone_kind: NetDroneKind,
+    },
+    /// Мгновенная смена режима Турели.
+    SetTurretMode {
+        seq: u32,
+        slot: NetSlot,
+        mode: NetTurretMode,
+    },
+    /// Приказ отряду дронов лететь в точку `(x, y)` (если точка внутри `R_dock` — отзыв домой).
+    SquadOrderPoint { x: f32, y: f32 },
+    /// Приказ отряду дронов атаковать конкретный вражеский модуль.
+    SquadOrderEntity {
+        target_player_id: u32,
+        slot: NetSlot,
+    },
+    /// Переключение тумблера «Автоподкрепление».
+    SquadSetAutoReinforce { enabled: bool },
+    /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
+    SquadRecallHome,
+    /// Движение базы на Движках в точку `(x, y)`.
+    BaseMove { x: f32, y: f32 },
+    /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.
+    BaseTeleport { seq: u32, x: f32, y: f32 },
+    /// Ручной фокус огня турелей и гарнизона на вражеском модуле.
+    SetFocus {
+        target_player_id: u32,
+        slot: NetSlot,
+    },
+    /// Замер задержки (RTT) до сервера.
+    Ping { client_ts_ms: u32 },
+}
+
+/// Пакеты, отправляемые игровой нодой `stratio-game` клиенту.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ServerMsg {
+    /// Подтверждение успешного входа в комнату и выданный `player_id`.
+    Welcome {
+        player_id: u32,
+        protocol_version: u16,
+    },
+    /// Полный отфильтрованный по туману войны снимок мира на `20` Гц.
+    Snapshot(WorldSnapshot),
+    /// Таблица лидеров текущего матча (`~1` Гц).
+    MatchLeaderboard { entries: Vec<LeaderboardEntry> },
+    /// Разовый пакет при гибели Ядра игрока.
+    GameOver {
+        score: u32,
+        survival_sec: u32,
+        kills: u32,
+        buildings_destroyed: u32,
+        reason: String,
+    },
+    /// Ответ на `Ping` с эхом клиентской метки времени, номером тика и фактическим TPS сервера.
+    Pong {
+        client_ts_ms: u32,
+        server_tick: u32,
+        server_tps: f32,
+    },
+    /// Отказ на конкретное действие `seq` или вход (`seq = 0`).
+    ActionError { seq: u32, code: ErrorCode },
+}
+
+/// Строка таблицы лидеров текущего матча (`MatchLeaderboard`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LeaderboardEntry {
+    pub nickname: String,
+    pub color_id: u8,
+    pub score: u32,
+    pub kills: u32,
+}
+
+/// Кодирует пакет клиента в компактный бинарный буфер `postcard`.
+pub fn encode_client(msg: &ClientMsg) -> Result<Vec<u8>, postcard::Error> {
+    postcard::to_allocvec(msg)
+}
+
+/// Декодирует входящий бинарный буфер `postcard` в пакет клиента.
+pub fn decode_client(bytes: &[u8]) -> Result<ClientMsg, postcard::Error> {
+    postcard::from_bytes(bytes)
+}
+
+/// Кодирует пакет сервера в компактный бинарный буфер `postcard`.
+pub fn encode_server(msg: &ServerMsg) -> Result<Vec<u8>, postcard::Error> {
+    postcard::to_allocvec(msg)
+}
+
+/// Декодирует входящий бинарный буфер `postcard` в пакет сервера.
+pub fn decode_server(bytes: &[u8]) -> Result<ServerMsg, postcard::Error> {
+    postcard::from_bytes(bytes)
+}

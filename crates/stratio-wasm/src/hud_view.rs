@@ -1,13 +1,16 @@
-//! Сборка DTO состояния DOM-HUD (`UiState`, карточка здания, цены стройки и `DBG`-метрики).
-//! Вся расчётная логика HUD выполняется здесь в Rust — TypeScript только привязывает поля к DOM.
+//! Сборка DTO состояния DOM-HUD (`UiState`, карточка здания, цены стройки и `DBG`-метрики)
+//! с автогенерацией TypeScript-интерфейсов через `tsify-next`.
+//! Все формулы цен, возвратов и ремонта переиспользуются напрямую из `stratio_core::building`.
 
 use serde::Serialize;
-use stratio_core::building::{self, Building, BuildingKind};
-use stratio_core::economy;
+use stratio_core::building::{self, Building};
 use stratio_core::movement;
+use stratio_core::types::{BuildingKind, SlotId};
+use tsify_next::Tsify;
 
 use crate::net::NetSession;
-use crate::tactics::{self, ClientState};
+use crate::state::ClientState;
+use crate::tactics;
 use crate::tools::InteractionMode;
 
 /// Порядок 5 кнопок стройки (`1..=5`), совпадающий с `EditTool::to_code` (`0..=4`).
@@ -20,7 +23,7 @@ const BUILD_TOOL_KINDS: [BuildingKind; 5] = [
 ];
 
 /// Стоимость и доступность одной кнопки стройки (учитывает `1.45^N` для Узлов и Движков).
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct ToolCostView {
     pub energy: f32,
     pub essence: f32,
@@ -28,24 +31,26 @@ pub struct ToolCostView {
 }
 
 /// Контекстный блок карточки для выбранной Казармы.
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct BarracksCardView {
     pub paused: bool,
     pub drone_kind: u8,
-    pub level: u8,
+    /// Сколько типов дронов открыто (`1..=3`: Рейдер / Стрелок / Титан).
+    pub unlocked_drones: u8,
 }
 
 /// Контекстный блок карточки для выбранной Турели.
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct TurretCardView {
     pub mode: u8,
-    pub level: u8,
+    /// Сколько режимов Турели открыто (`1..=3`: Автопушка / Плазма / Осадная).
+    pub unlocked_modes: u8,
 }
 
 /// Полная карточка выделенного здания (рассчитывается в Rust, в TS только `textContent`/`disabled`).
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct SelectedCardView {
-    pub title: &'static str,
+    pub title: String,
     pub level: u8,
     pub hp: f32,
     pub max_hp: f32,
@@ -64,7 +69,8 @@ pub struct SelectedCardView {
 }
 
 /// Полная сводка состояния HUD (читается в `hud/bridge.ts` одним вызовом раз в 120 мс).
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
+#[tsify(into_wasm_abi)]
 pub struct UiState {
     pub context_is_drones: bool,
     pub drones_enabled: bool,
@@ -83,7 +89,6 @@ pub struct UiState {
     pub supply_used: u32,
     pub supply_cap: u32,
     pub squad_count: u32,
-    pub garrison_count: u32,
     pub hq_level: u8,
     pub hq_has_upgrade: bool,
     pub hq_can_upgrade: bool,
@@ -103,16 +108,16 @@ pub struct UiState {
 
 /// Собирает актуальный срез `UiState` из `ClientState`.
 pub fn build_ui_state(s: &ClientState) -> UiState {
-    let (squad_count, garrison_count) = tactics::count_my_drones(s);
+    let squad_count = tactics::count_squad_drones(s);
     let (supply_used, supply_cap) = tactics::count_supply(s);
-    let energy_cap = economy::energy_cap(&s.base, &s.balance);
-    let energy_rate = economy::income_per_sec(&s.base, &s.balance);
+    let energy_cap = building::energy_cap(&s.base, &s.balance);
+    let energy_rate = building::income_per_sec(&s.base, &s.balance);
 
     let hq_level = s.base.hq_level();
     let hq_slot = tactics::hq_slot();
     let hq_has_upgrade = building::can_upgrade(&s.base, hq_slot);
     let (hq_upgrade_energy, hq_upgrade_essence, hq_can_upgrade) = if hq_has_upgrade {
-        let cost = economy::upgrade_cost(BuildingKind::Hq, hq_level + 1, &s.balance);
+        let cost = building::upgrade_cost(BuildingKind::Hq, hq_level + 1, &s.balance);
         (cost.energy, cost.essence, s.economy.can_afford(cost))
     } else {
         (0.0, 0.0, false)
@@ -121,7 +126,7 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     let build_costs = BUILD_TOOL_KINDS
         .iter()
         .map(|&kind| {
-            let cost = economy::build_cost(&s.base, kind, &s.balance);
+            let cost = building::build_cost(&s.base, kind, &s.balance);
             ToolCostView {
                 energy: cost.energy,
                 essence: cost.essence,
@@ -179,14 +184,13 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         teleport_confirm_cost,
         under_attack: s.net.data.under_attack,
         score: s.net.data.score,
-        energy: s.economy.energy,
+        energy: s.economy.energy(),
         energy_cap,
         energy_rate,
-        essence: s.economy.essence,
+        essence: s.economy.essence(),
         supply_used,
         supply_cap,
         squad_count,
-        garrison_count,
         hq_level,
         hq_has_upgrade,
         hq_can_upgrade,
@@ -205,44 +209,38 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     }
 }
 
-fn build_selected_card(
-    s: &ClientState,
-    slot: stratio_core::building::SlotId,
-    b: &Building,
-) -> SelectedCardView {
+fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedCardView {
     let ratio = if b.max_hp > 0.0 { (b.hp / b.max_hp).clamp(0.0, 1.0) } else { 1.0 };
     let has_upgrade = building::can_upgrade(&s.base, slot);
     let (upgrade_energy, upgrade_essence, can_upgrade) = if has_upgrade {
-        let cost = economy::upgrade_cost(b.kind, b.level + 1, &s.balance);
+        let cost = building::upgrade_cost(b.kind, b.level + 1, &s.balance);
         (cost.energy, cost.essence, s.economy.can_afford(cost))
     } else {
         (0.0, 0.0, false)
     };
 
     let can_sell = b.kind != BuildingKind::Hq;
-    let sell_energy = if can_sell {
-        (b.energy_invested * s.balance.economy.sell_refund_ratio * ratio).floor()
+    let refund = if can_sell {
+        building::sell_refund(b, &s.balance)
     } else {
-        0.0
-    };
-    let sell_essence = if can_sell {
-        (b.essence_invested * s.balance.economy.essence_sell_refund_ratio * ratio).floor()
-    } else {
-        0.0
+        stratio_core::economy::ResourceCost {
+            energy: 0.0,
+            essence: 0.0,
+        }
     };
 
     let barracks = b.barracks_info().map(|(paused, kind)| BarracksCardView {
         paused,
         drone_kind: kind.to_u8(),
-        level: b.level,
+        unlocked_drones: b.level.min(3),
     });
     let turret = b.turret_mode().map(|mode| TurretCardView {
         mode: mode.to_u8(),
-        level: b.level,
+        unlocked_modes: b.level.min(3),
     });
 
     SelectedCardView {
-        title: building_title(b.kind),
+        title: building_title(b.kind).to_string(),
         level: b.level,
         hp: b.hp,
         max_hp: b.max_hp,
@@ -251,11 +249,11 @@ fn build_selected_card(
         can_upgrade,
         upgrade_energy,
         upgrade_essence,
-        can_repair: b.repair.is_none() && b.hp < b.max_hp && s.economy.energy > 0.0,
+        can_repair: building::can_start_repair(&s.base, &s.economy, slot, &s.balance),
         is_repairing: b.repair.is_some(),
         can_sell,
-        sell_energy,
-        sell_essence,
+        sell_energy: refund.energy.floor(),
+        sell_essence: refund.essence.floor(),
         barracks,
         turret,
     }

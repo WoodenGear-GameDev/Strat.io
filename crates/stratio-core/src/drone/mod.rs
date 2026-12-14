@@ -1,12 +1,16 @@
-//! Дроны 3 типов, спавн в Казармах, полярное руление и поле давления 3 колец.
-//! Опирается на docs/architecture.md §4, §5, §6 и §8.
+//! Система дронов: приказы отряда, спавн из Казарм, полярное руление и давление колец.
+//! Опирается на docs/architecture.md §4, §6, §8 и §10.
+//! Структуры данных (`Drone`, `DronesState`, `SquadState`, `SquadOrder`) живут в `crate::world`.
 
-mod model;
+mod orders;
 mod spawner;
-mod state;
 mod steering;
 
-pub use model::{Drone, DroneKind, DroneState, SquadOrder, SquadTarget};
-pub use spawner::step_barracks_spawns;
-pub use state::{DronesState, SquadState};
-pub use steering::{dock_radius, ring_of_point, sample_polar_arc, step_drones};
+pub use orders::total_supply_cap;
+pub(crate) use orders::{
+    clear_empty_squad_orders, order_squad_entity, order_squad_point, recall_squad_home,
+    retarget_squads,
+};
+pub(crate) use spawner::step_barracks_for_base;
+pub use steering::dock_radius;
+pub(crate) use steering::step_drones;

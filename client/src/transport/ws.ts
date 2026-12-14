@@ -1,5 +1,6 @@
 /**
- * Бинарный WebSocket-транспорт клиента: всегда подключается к игровой ноде `stratio-game`.
+ * Бинарный WebSocket-транспорт клиента: подключается к игровой ноде `stratio-game`,
+ * не трогает DOM (`document.title` и баннеры управляются в `main.ts` через колбэки).
  * Опциональные URL-параметры для локального теста: `?name=Player1&ws=ws://127.0.0.1:8081/ws`.
  */
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
@@ -7,15 +8,18 @@ import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 const DEV_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
-export function connectGameSocket(
-  engine: ClientApp,
-  onStatus: (text: string | null) => void,
-): () => void {
+export interface SocketCallbacks {
+  onStatus(text: string | null): void;
+  onTitle(title: string): void;
+  onDisconnect(): void;
+}
+
+export function connectGameSocket(engine: ClientApp, callbacks: SocketCallbacks): () => void {
   const params = new URLSearchParams(window.location.search);
   const wsUrl = params.get("ws") || defaultWsUrl();
   const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
 
-  onStatus(`Подключение к ${wsUrl}...`);
+  callbacks.onStatus(`Подключение к ${wsUrl}...`);
   const ws = new WebSocket(wsUrl);
   ws.binaryType = "arraybuffer";
 
@@ -33,8 +37,8 @@ export function connectGameSocket(
   ws.addEventListener("open", () => {
     engine.enable_online(nickname);
     flushOutgoing();
-    onStatus(null);
-    document.title = `Stratio | ${nickname}`;
+    callbacks.onStatus(null);
+    callbacks.onTitle(`Stratio | ${nickname}`);
 
     pingTimer = window.setInterval(() => {
       if (ws.readyState === WebSocket.OPEN) {
@@ -51,11 +55,11 @@ export function connectGameSocket(
     const err = engine.take_last_error();
     if (err !== undefined) {
       console.warn("[stratio-ws]", err);
-      document.title = `Stratio | ${err}`;
+      callbacks.onTitle(`Stratio | ${err}`);
     } else {
       const rtt = engine.rtt_ms();
       if (rtt >= 0) {
-        document.title = `Stratio | ${nickname} | ${rtt} ms`;
+        callbacks.onTitle(`Stratio | ${nickname} | ${rtt} ms`);
       }
     }
   });
@@ -65,8 +69,9 @@ export function connectGameSocket(
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    onStatus(`Нет связи с сервером (${wsUrl})`);
-    document.title = "Stratio (нет связи с stratio-game)";
+    callbacks.onDisconnect();
+    callbacks.onStatus(`Нет связи с сервером (${wsUrl})`);
+    callbacks.onTitle("Stratio (нет связи с stratio-game)");
   });
 
   return flushOutgoing;

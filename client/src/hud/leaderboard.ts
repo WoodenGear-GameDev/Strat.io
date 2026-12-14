@@ -2,7 +2,7 @@
  * Правый верхний виджет лидерборда текущего матча.
  * Опирается на docs/client_and_controls.md §2 и docs/roadmap.md (Этап B.1).
  */
-import type { UiState } from "../renderer/types";
+import type { UiState } from "./bridge";
 
 /** Подключает складной виджет лидерборда матча. */
 export function mountLeaderboard(): (state: UiState) => void {
