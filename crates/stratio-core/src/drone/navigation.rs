@@ -14,7 +14,9 @@ use crate::world::{Drone, PlayerBase};
 
 /// Число углов (каждые 30°), по которым Стрелок ищет точку с чистым LoS вокруг целевого здания.
 const SHOOTER_VANTAGE_SAMPLES: usize = 12;
-/// Минимальная дистанция, с которой свободный перелёт идёт по полярной дуге колец.
+/// Дистанция проверки препятствий вперёд вдоль полярной дуги (чтобы далёкие базы в центре не срывали дугу).
+const OBSTACLE_LOOKAHEAD: f32 = 360.0;
+/// Запас сверх `stop_dist`, после которого свободный перелёт идёт по полярной дуге колец.
 const POLAR_ARC_MIN_DIST: f32 = 260.0;
 const ORIGIN: AxialCoord = AxialCoord { q: 0, r: 0 };
 
@@ -43,10 +45,12 @@ pub(super) fn steer_to_point(
         balance,
     };
     let from = (drone.x, drone.y);
-    if let Some(blocking) = blocking_base(ctx, from, goal, None)
-        && let Some(wp) = find_hex_detour(ctx, from, goal, blocking, None)
-    {
-        return move_toward_stop(from, wp, 0.0, step);
+    let probe = nav_probe(from, goal);
+    if let Some(blocking) = blocking_base(ctx, from, probe, None) {
+        let detour_to = detour_exit_point(from, goal, blocking);
+        if let Some(wp) = find_hex_detour(ctx, from, detour_to, blocking, None) {
+            return move_toward_stop(from, wp, 0.0, step);
+        }
     }
     step_free(from, goal, stop_dist, step)
 }
@@ -72,13 +76,16 @@ pub(super) fn steer_to_building(
     }
 
     let ignore = Some((target_base.id, target_slot));
-    if let Some(blocking) = blocking_base(ctx, from, goal, ignore) {
-        let goal_slot = (blocking.id == target_base.id).then_some(target_slot);
-        if let Some(wp) = find_hex_detour(ctx, from, goal, blocking, goal_slot) {
+    let probe = nav_probe(from, goal);
+    if let Some(blocking) = blocking_base(ctx, from, probe, ignore) {
+        let is_target_base = blocking.id == target_base.id;
+        let goal_slot = is_target_base.then_some(target_slot);
+        let detour_to = if is_target_base { goal } else { detour_exit_point(from, goal, blocking) };
+        if let Some(wp) = find_hex_detour(ctx, from, detour_to, blocking, goal_slot) {
             return move_toward_stop(from, wp, 0.0, step);
         }
         // Свободного прохода нет (цель замурована) — атакуем первое преграждающее здание на луче.
-        if blocking.id == target_base.id
+        if is_target_base
             && let Some(blocker) =
                 targeting::first_hit_building_on_ray(from.0, from.1, target_base, target_slot, balance)
         {
@@ -140,13 +147,39 @@ fn steer_shooter_to_building(
 
 fn step_free(from: (f32, f32), goal: (f32, f32), stop_dist: f32, step: f32) -> (f32, f32) {
     let dist = (goal.0 - from.0).hypot(goal.1 - from.1);
-    if stop_dist <= 0.0 && dist > POLAR_ARC_MIN_DIST {
+    if dist <= stop_dist + 1e-3 || dist < 1e-4 {
+        return from;
+    }
+    if dist > stop_dist + POLAR_ARC_MIN_DIST {
         let (dir_x, dir_y) = arena::polar_step_direction(from.0, from.1, goal.0, goal.1);
-        let travel = step.min(dist);
+        let travel = step.min(dist - stop_dist);
         (from.0 + dir_x * travel, from.1 + dir_y * travel)
     } else {
         move_toward_stop(from, goal, stop_dist, step)
     }
+}
+
+/// Конец локального луча проверки препятствий вдоль полярной дуги (не дальше `OBSTACLE_LOOKAHEAD`).
+fn nav_probe(from: (f32, f32), goal: (f32, f32)) -> (f32, f32) {
+    let dist = (goal.0 - from.0).hypot(goal.1 - from.1);
+    if dist <= OBSTACLE_LOOKAHEAD {
+        return goal;
+    }
+    let (dx, dy) = arena::polar_step_direction(from.0, from.1, goal.0, goal.1);
+    (from.0 + dx * OBSTACLE_LOOKAHEAD, from.1 + dy * OBSTACLE_LOOKAHEAD)
+}
+
+/// Точка выхода за промежуточную базу `blocking` вдоль полярной дуги к `goal`.
+fn detour_exit_point(from: (f32, f32), goal: (f32, f32), blocking: &PlayerBase) -> (f32, f32) {
+    let dist = (goal.0 - from.0).hypot(goal.1 - from.1);
+    if dist <= OBSTACLE_LOOKAHEAD {
+        return goal;
+    }
+    let welzl = blocking.grid.welzl();
+    let base_dist = (blocking.x + welzl.x - from.0).hypot(blocking.y + welzl.y - from.1);
+    let exit_dist = dist.min(base_dist + welzl.radius + 120.0);
+    let (dx, dy) = arena::polar_step_direction(from.0, from.1, goal.0, goal.1);
+    (from.0 + dx * exit_dist, from.1 + dy * exit_dist)
 }
 
 /// Находит ближайшую к `from` чужую базу, чьи здания пересекают отрезок `from -> to`.
