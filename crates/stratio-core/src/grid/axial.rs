@@ -55,7 +55,7 @@ pub fn axial_to_pixel(coord: AxialCoord, hex_size: f32) -> (f32, f32) {
 }
 
 /// Расстояние между двумя гексами в шагах по сетке (максимум по трём кубическим осям `q, r, s`).
-fn hex_distance(a: AxialCoord, b: AxialCoord) -> i32 {
+pub fn hex_distance(a: AxialCoord, b: AxialCoord) -> i32 {
     let dq = (a.q - b.q).abs();
     let dr = (a.r - b.r).abs();
     let ds = ((a.q + a.r) - (b.q + b.r)).abs();

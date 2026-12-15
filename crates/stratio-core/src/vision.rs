@@ -162,56 +162,86 @@ pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &Bal
     let mut updates: Vec<(u32, SquadOrder)> = Vec::new();
 
     for (&player_id, base) in &world.bases {
-        // Ульи видят всю карту (`docs/network_and_meta.md` §3) — их рейд-приказы не сбрасываются туманом.
-        if base.is_hive() {
-            continue;
-        }
-        let SquadOrder::Active {
-            target:
-                SquadTarget::Entity {
-                    target_player_id,
-                    slot,
-                    last_x,
-                    last_y,
-                },
-            had_drones,
-        } = base.squad.order
-        else {
-            continue;
-        };
-
-        let new_target = if let Some(target_base) = world.bases.get(&target_player_id)
-            && target_base.grid.has_building(slot)
-        {
-            let vision = collect_player_vision(
-                player_id,
-                base.x,
-                base.y,
-                &base.grid,
-                &world.drones.items,
-                balance,
-            );
-            let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
-            if is_circle_visible(tx, ty, pad, &vision) {
-                SquadTarget::Entity {
-                    target_player_id,
-                    slot,
-                    last_x: tx,
-                    last_y: ty,
-                }
-            } else {
-                SquadTarget::Point { x: last_x, y: last_y }
-            }
-        } else {
-            SquadTarget::Point { x: last_x, y: last_y }
-        };
-        updates.push((
-            player_id,
+        match base.squad.order {
             SquadOrder::Active {
-                target: new_target,
+                target:
+                    SquadTarget::Attractor {
+                        attractor_id,
+                        last_x,
+                        last_y,
+                    },
                 had_drones,
-            },
-        ));
+            } => {
+                if !world
+                    .attractors
+                    .items
+                    .iter()
+                    .any(|a| a.id == attractor_id && a.hp > 0.0)
+                {
+                    updates.push((
+                        player_id,
+                        SquadOrder::Active {
+                            target: SquadTarget::Point {
+                                x: last_x,
+                                y: last_y,
+                            },
+                            had_drones,
+                        },
+                    ));
+                }
+            }
+            SquadOrder::Active {
+                target:
+                    SquadTarget::Entity {
+                        target_player_id,
+                        slot,
+                        last_x,
+                        last_y,
+                    },
+                had_drones,
+            } if !base.is_hive() => {
+                // Ульи видят всю карту (`docs/network_and_meta.md` §3) — их рейд-приказы не сбрасываются туманом.
+                let new_target = if let Some(target_base) = world.bases.get(&target_player_id)
+                    && target_base.grid.has_building(slot)
+                {
+                    let vision = collect_player_vision(
+                        player_id,
+                        base.x,
+                        base.y,
+                        &base.grid,
+                        &world.drones.items,
+                        balance,
+                    );
+                    let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
+                    if is_circle_visible(tx, ty, pad, &vision) {
+                        SquadTarget::Entity {
+                            target_player_id,
+                            slot,
+                            last_x: tx,
+                            last_y: ty,
+                        }
+                    } else {
+                        SquadTarget::Point {
+                            x: last_x,
+                            y: last_y,
+                        }
+                    }
+                } else {
+                    SquadTarget::Point {
+                        x: last_x,
+                        y: last_y,
+                    }
+                };
+                updates.push((
+                    player_id,
+                    SquadOrder::Active {
+                        target: new_target,
+                        had_drones,
+                    },
+                ));
+            }
+            _ => {}
+        }
     }
 
     for (player_id, new_order) in updates {

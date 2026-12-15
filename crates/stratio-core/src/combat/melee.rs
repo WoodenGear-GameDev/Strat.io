@@ -5,6 +5,7 @@ use std::f32::consts::TAU;
 
 use crate::arena;
 use crate::config::BalanceConfig;
+use crate::targeting;
 use crate::types::{BuildingKind, DroneKind, TargetSlot};
 use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
 
@@ -47,13 +48,14 @@ pub(crate) fn step_melee(
         }
     }
 
-    step_drone_vs_drone_melee(drones, balance, &mut events, &mut hits, core_events.as_deref_mut());
+    step_drone_vs_drone_melee(bases, drones, balance, &mut events, &mut hits, core_events.as_deref_mut());
     step_drone_vs_building_melee(bases, drones, balance, &mut events, &mut hits, core_events);
 
     (events, hits)
 }
 
 fn step_drone_vs_drone_melee(
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
@@ -79,7 +81,10 @@ fn step_drone_vs_drone_melee(
             }
 
             let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            if drones[i].kind != DroneKind::Shooter && drones[i].attack_cooldown_sec <= 0.0 {
+            if drones[i].kind != DroneKind::Shooter
+                && drones[i].attack_cooldown_sec <= 0.0
+                && targeting::drone_combat_mode(&drones[i], bases, balance).allows_drone_hit()
+            {
                 apply_melee_drone_hit(
                     MeleePairHit { attacker_idx: i, victim_idx: j, nx, ny },
                     drones,
@@ -92,6 +97,7 @@ fn step_drone_vs_drone_melee(
             if drones[j].hp > 0.0
                 && drones[j].kind != DroneKind::Shooter
                 && drones[j].attack_cooldown_sec <= 0.0
+                && targeting::drone_combat_mode(&drones[j], bases, balance).allows_drone_hit()
             {
                 apply_melee_drone_hit(
                     MeleePairHit { attacker_idx: j, victim_idx: i, nx: -nx, ny: -ny },
@@ -120,6 +126,7 @@ fn step_drone_vs_building_melee(
         }
         let spec = balance.drones.spec(d.kind);
         let attacker_is_hive = bases.get(&d.owner_id).is_some_and(|b| b.is_hive());
+        let mode = targeting::drone_combat_mode(d, bases, balance);
 
         for (&other_id, other_base) in bases.iter_mut() {
             // Дроны Улья пробивают щиты игроков (`docs/architecture.md` §7).
@@ -133,7 +140,9 @@ fn step_drone_vs_building_melee(
                 d.x = col.bx + col.nx * col.min_dist;
                 d.y = col.by + col.ny * col.min_dist;
             }
-            let is_attack = d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0;
+            let is_attack = d.kind != DroneKind::Shooter
+                && d.attack_cooldown_sec <= 0.0
+                && mode.allows_building_hit(other_id);
             if is_attack {
                 let dmg_mult = raider_building_mult(d.kind, col.kind, balance);
                 let (dealt, is_hq) = other_base.grid.apply_damage(col.slot, spec.damage * dmg_mult);

@@ -268,8 +268,15 @@ fn execute_mission(
             None
         }
         SquadMission::ContestBeacon { attractor_id } => {
-            let attr = view.attractors.iter().find(|a| a.id == attractor_id)?;
-            issue_point_order(base, mem, attr.pos, tac, force_resend)
+            let _attr = view.attractors.iter().find(|a| a.id == attractor_id)?;
+            if !force_resend
+                && base.squad.order.is_targeting_attractor(attractor_id)
+                && mem.last_order_age_sec < tac.order_antispam_sec
+            {
+                return None;
+            }
+            mem.last_order_age_sec = 0.0;
+            Some(GameCommand::SquadOrderAttractor { attractor_id })
         }
         SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
             let is_hive = matches!(mem.mission, SquadMission::RaidHive { .. });

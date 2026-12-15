@@ -376,7 +376,9 @@ fn command_label(cmd: &GameCommand) -> Option<&'static str> {
         GameCommand::Sell { .. } => Some("sell"),
         GameCommand::BaseTeleport { .. } => Some("teleport"),
         GameCommand::BaseMove { .. } => Some("base_move"),
-        GameCommand::SquadOrderPoint { .. } | GameCommand::SquadOrderEntity { .. } => {
+        GameCommand::SquadOrderPoint { .. }
+        | GameCommand::SquadOrderEntity { .. }
+        | GameCommand::SquadOrderAttractor { .. } => {
             Some("squad_order")
         }
         GameCommand::SquadRecallHome => Some("squad_recall"),

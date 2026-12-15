@@ -8,10 +8,10 @@ use crate::arena;
 use crate::building::ModuleState;
 use crate::combat::{self, HitAttribution};
 use crate::config::BalanceConfig;
+use crate::targeting::{self, DroneCombatMode};
 use crate::types::{BuildingKind, DroneKind};
 use crate::world::{
-    Attractor, CoreEvent, DamageSource, Drone, DroneState, HitscanShotEvent, MeleeHitEvent,
-    PlayerBase,
+    Attractor, CoreEvent, DamageSource, Drone, HitscanShotEvent, MeleeHitEvent, PlayerBase,
 };
 
 use super::rewards;
@@ -51,6 +51,7 @@ pub(crate) fn step_attractor_combat(
         core_events.as_deref_mut(),
     );
     step_melee_vs_attractors(
+        bases,
         drones,
         attractors,
         melee_events,
@@ -142,14 +143,19 @@ fn step_shooters_vs_attractors(
 ) {
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for d in drones.iter_mut() {
-        if d.kind != DroneKind::Shooter
-            || d.hp <= 0.0
-            || d.attack_cooldown_sec > 0.0
-            || d.state == DroneState::SquadTransit
-        {
+        if d.kind != DroneKind::Shooter || d.hp <= 0.0 || d.attack_cooldown_sec > 0.0 {
             continue;
         }
-        let Some(idx) = find_nearest_active_attractor(d.x, d.y, shooter_spec.range, attractors) else {
+        let idx = match targeting::drone_combat_mode(d, bases, balance) {
+            DroneCombatMode::Attractor(id) => {
+                find_specific_active_attractor(d.x, d.y, shooter_spec.range, id, attractors)
+            }
+            DroneCombatMode::PointReady => {
+                find_nearest_active_attractor(d.x, d.y, shooter_spec.range, attractors)
+            }
+            _ => None,
+        };
+        let Some(idx) = idx else {
             continue;
         };
 
@@ -177,6 +183,7 @@ fn step_shooters_vs_attractors(
 }
 
 fn step_melee_vs_attractors(
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     attractors: &mut [Attractor],
     melee_events: &mut Vec<MeleeHitEvent>,
@@ -191,7 +198,10 @@ fn step_melee_vs_attractors(
         let Some((attr, nx, ny)) = push_drone_from_attractor(d, spec.radius, attractors) else {
             continue;
         };
-        let is_attack = d.kind != DroneKind::Shooter && d.attack_cooldown_sec <= 0.0;
+        let mode = targeting::drone_combat_mode(d, bases, balance);
+        let is_attack = d.kind != DroneKind::Shooter
+            && d.attack_cooldown_sec <= 0.0
+            && mode.allows_attractor_hit(attr.id);
         if is_attack {
             let dmg_mult = if d.kind == DroneKind::Raider {
                 balance.combat.raider_fortified_dmg_mult
@@ -272,6 +282,23 @@ fn apply_damage(attractor: &mut Attractor, attacker_id: u32, raw_damage: f32) ->
     *attractor.damage_by_player.entry(attacker_id).or_insert(0.0) += dealt;
     attractor.last_hitter_id = Some(attacker_id);
     dealt
+}
+
+fn find_specific_active_attractor(
+    x: f32,
+    y: f32,
+    range: f32,
+    attractor_id: u32,
+    attractors: &[Attractor],
+) -> Option<usize> {
+    attractors.iter().enumerate().find_map(|(idx, attr)| {
+        if attr.id != attractor_id || !attr.is_active() {
+            return None;
+        }
+        let max_d = range + attr.radius;
+        let dist_sq = (attr.x - x).powi(2) + (attr.y - y).powi(2);
+        (dist_sq <= max_d * max_d).then_some(idx)
+    })
 }
 
 fn find_nearest_active_attractor(

@@ -1,13 +1,15 @@
-//! Полярное руление дронов, орбита, тревога гарнизона, затухание `recoil_vel`,
-//! расталкивание соседей, выталкивание от живых зданий и поле давления колец (`docs/architecture.md` §4, §8, §10).
+//! Руление дронов: 2 роли (`Garrison` / `Squad`), абсолютные приказы, обход препятствий,
+//! тревога гарнизона (только по дронам), затухание `recoil_vel`, расталкивание и давление колец (`docs/architecture.md` §4, §8).
 
 use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting;
-use crate::types::{DroneKind, TargetSlot};
-use crate::world::{Drone, DroneState, PlayerBase, SquadTarget};
+use crate::types::DroneKind;
+use crate::world::{Attractor, Drone, DroneState, PlayerBase, SquadTarget};
+
+use super::navigation;
 
 const GARRISON_ORBIT_EXTRA: f32 = 14.0;
 const GARRISON_ORBIT_RAD_PER_SEC: f32 = 0.85;
@@ -29,6 +31,7 @@ pub fn dock_radius(welzl_r: f32, balance: &BalanceConfig) -> f32 {
 pub(crate) fn step_drones(
     drones: &mut [Drone],
     bases: &BTreeMap<u32, PlayerBase>,
+    attractors: &[Attractor],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -36,7 +39,6 @@ pub(crate) fn step_drones(
         return;
     }
 
-    let hex_size = balance.world.hex_size;
     let recoil_decay = (1.0 - RECOIL_DAMPING_PER_SEC * dt_sec).clamp(0.0, 1.0);
 
     let mut squad_counts: BTreeMap<u32, usize> = BTreeMap::new();
@@ -75,74 +77,78 @@ pub(crate) fn step_drones(
         };
         let step = spec.speed * speed_mult * dt_sec;
 
-        let (target_xy, focus_building) = resolve_squad_target(base, bases, hex_size);
-        let next_state = step_drone_state(&drone_copy, base, welzl_r, target_xy, spec.range, balance);
+        // Автовозврат в гарнизон, если приказ сброшен или цель и дрон оба внутри `R_dock`.
+        let squad_target = if drone_copy.state.is_squad() {
+            resolve_active_squad_target(&drone_copy, base, welzl_r, bases, attractors, balance)
+        } else {
+            None
+        };
+        let next_state = if squad_target.is_some() {
+            DroneState::Squad
+        } else {
+            DroneState::Garrison
+        };
 
-        let aggro_goal = match next_state {
-            DroneState::SquadTransit => None,
-            DroneState::SquadOrbit => targeting::pick_aggro_target(
-                &drone_copy,
-                spec.aggro_range,
-                focus_building,
-                bases,
+        // Гарнизон ищет только вражеских дронов (до захвата `&mut drones[idx]`).
+        let garrison_target = if next_state == DroneState::Garrison {
+            let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
+            let leash = welzl_r + balance.drones.garrison_alarm_extra_radius;
+            let search_r = if alarm { leash } else { spec.aggro_range };
+            targeting::find_nearest_enemy_drone(
+                drone_copy.owner_id,
+                drone_copy.x,
+                drone_copy.y,
+                search_r,
                 drones,
-                balance,
-            ),
-            DroneState::Garrison => {
-                let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
-                let leash = welzl_r + balance.drones.garrison_alarm_extra_radius;
-                let search_r = if alarm { leash } else { spec.aggro_range };
-                targeting::pick_aggro_target(
-                    &drone_copy,
-                    search_r,
-                    base.combat.manual_focus,
-                    bases,
-                    drones,
-                    balance,
-                )
-                .filter(|&(gx, gy)| (gx - base.x).hypot(gy - base.y) <= leash)
-            }
+            )
+            .map(|enemy_idx| (drones[enemy_idx].x, drones[enemy_idx].y))
+            .filter(|&(gx, gy)| (gx - base.x).hypot(gy - base.y) <= leash)
+        } else {
+            None
         };
 
         let drone = &mut drones[idx];
         drone.state = next_state;
 
-        let (mut nx, mut ny) = if let Some((gx, gy)) = aggro_goal {
-            let stop_dist = if drone.kind == DroneKind::Shooter {
-                spec.range * 0.85
-            } else {
-                0.0
-            };
-            move_toward_stop(drone.x, drone.y, gx, gy, stop_dist, step)
-        } else {
-            match (drone.state, target_xy) {
-                (DroneState::SquadTransit, Some((tx, ty))) => {
-                    let dist = (tx - drone.x).hypot(ty - drone.y);
-                    let (dir_x, dir_y) = arena::polar_step_direction(drone.x, drone.y, tx, ty);
-                    let travel = step.min(dist);
-                    (drone.x + dir_x * travel, drone.y + dir_y * travel)
-                }
-                (DroneState::SquadOrbit, Some((tx, ty))) => {
-                    let count = squad_counts.get(&drone.owner_id).copied().unwrap_or(1);
-                    let orbit_r = if count <= 8 {
-                        SQUAD_ORBIT_SINGLE_R
-                    } else if drone.id % 2 == 0 {
-                        SQUAD_ORBIT_INNER_R
-                    } else {
-                        SQUAD_ORBIT_OUTER_R
-                    };
-                    step_orbit(drone, tx, ty, orbit_r, SQUAD_ORBIT_RAD_PER_SEC, step, dt_sec)
-                }
-                _ => step_orbit(
-                    drone,
-                    base.x,
-                    base.y,
-                    welzl_r + GARRISON_ORBIT_EXTRA,
-                    GARRISON_ORBIT_RAD_PER_SEC,
-                    step,
-                    dt_sec,
-                ),
+        let (mut nx, mut ny) = match squad_target {
+            Some(SquadTarget::Point { x, y })
+                if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius =>
+            {
+                let count = squad_counts.get(&drone.owner_id).copied().unwrap_or(1);
+                let orbit_r = if count <= 8 {
+                    SQUAD_ORBIT_SINGLE_R
+                } else if drone.id % 2 == 0 {
+                    SQUAD_ORBIT_INNER_R
+                } else {
+                    SQUAD_ORBIT_OUTER_R
+                };
+                step_orbit(drone, (x, y), orbit_r, SQUAD_ORBIT_RAD_PER_SEC, step, dt_sec)
             }
+            Some(SquadTarget::Point { x, y }) => {
+                navigation::steer_to_point(drone, (x, y), 0.0, step, bases, balance)
+            }
+            Some(SquadTarget::Entity { target_player_id, slot, last_x, last_y }) => {
+                if let Some(tb) = bases.get(&target_player_id) && tb.grid.has_building(slot) {
+                    navigation::steer_to_building(drone, tb, slot, step, bases, balance)
+                } else {
+                    navigation::steer_to_point(drone, (last_x, last_y), 0.0, step, bases, balance)
+                }
+            }
+            Some(SquadTarget::Attractor { attractor_id, last_x, last_y }) => {
+                let (goal, ar) = attractors
+                    .iter()
+                    .find(|a| a.id == attractor_id && a.hp > 0.0)
+                    .map_or(((last_x, last_y), 0.0), |a| ((a.x, a.y), a.radius));
+                let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 + ar } else { 0.0 };
+                navigation::steer_to_point(drone, goal, stop, step, bases, balance)
+            }
+            None => match garrison_target {
+                Some(goal) => {
+                    let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 } else { 0.0 };
+                    navigation::move_toward_stop((drone.x, drone.y), goal, stop, step)
+                }
+                None => step_orbit(drone, (base.x, base.y), welzl_r + GARRISON_ORBIT_EXTRA, GARRISON_ORBIT_RAD_PER_SEC, step, dt_sec),
+            },
         };
 
         nx += drone.recoil_vx * dt_sec;
@@ -174,77 +180,51 @@ pub(crate) fn step_drones(
     }
 }
 
-fn step_drone_state(
+fn resolve_active_squad_target(
     drone: &Drone,
     base: &PlayerBase,
     welzl_r: f32,
-    target_xy: Option<(f32, f32)>,
-    shooter_range: f32,
-    balance: &BalanceConfig,
-) -> DroneState {
-    let mut next_state = drone.state;
-    if !next_state.is_squad() {
-        return next_state;
-    }
-    let r_dock = dock_radius(welzl_r, balance);
-    match target_xy {
-        None => next_state = DroneState::Garrison,
-        Some((tx, ty)) => {
-            let target_in_dock = (tx - base.x).hypot(ty - base.y) <= r_dock;
-            let drone_in_dock = (drone.x - base.x).hypot(drone.y - base.y) <= r_dock;
-            if target_in_dock && drone_in_dock {
-                next_state = DroneState::Garrison;
-            } else if next_state == DroneState::SquadTransit {
-                let arrive_r = if drone.kind == DroneKind::Shooter {
-                    balance.drones.manual_arrive_radius.max(shooter_range * 0.90)
-                } else {
-                    balance.drones.manual_arrive_radius
-                };
-                if (tx - drone.x).hypot(ty - drone.y) <= arrive_r {
-                    next_state = DroneState::SquadOrbit;
-                }
-            }
-        }
-    }
-    next_state
-}
-
-fn resolve_squad_target(
-    base: &PlayerBase,
     bases: &BTreeMap<u32, PlayerBase>,
-    hex_size: f32,
-) -> (Option<(f32, f32)>, Option<TargetSlot>) {
-    match base.squad.order.target() {
-        None => (None, None),
-        Some(SquadTarget::Point { x, y }) => (Some((x, y)), None),
-        Some(SquadTarget::Entity {
+    attractors: &[Attractor],
+    balance: &BalanceConfig,
+) -> Option<SquadTarget> {
+    let target = base.squad.order.target()?;
+    let (tx, ty) = match target {
+        SquadTarget::Point { x, y } => (x, y),
+        SquadTarget::Entity {
             target_player_id,
             slot,
             last_x,
             last_y,
-        }) => {
-            if let Some(tb) = bases.get(&target_player_id)
-                && tb.grid.has_building(slot)
-            {
-                let pos = arena::slot_world_pos(tb.x, tb.y, slot, hex_size);
-                (
-                    Some(pos),
-                    Some(TargetSlot {
-                        owner_id: target_player_id,
-                        slot,
-                    }),
-                )
-            } else {
-                (Some((last_x, last_y)), None)
-            }
-        }
+        } => bases
+            .get(&target_player_id)
+            .filter(|tb| tb.grid.has_building(slot))
+            .map_or((last_x, last_y), |tb| {
+                arena::slot_world_pos(tb.x, tb.y, slot, balance.world.hex_size)
+            }),
+        SquadTarget::Attractor {
+            attractor_id,
+            last_x,
+            last_y,
+        } => attractors
+            .iter()
+            .find(|a| a.id == attractor_id && a.hp > 0.0)
+            .map_or((last_x, last_y), |a| (a.x, a.y)),
+    };
+
+    let r_dock = dock_radius(welzl_r, balance);
+    let target_in_dock = (tx - base.x).hypot(ty - base.y) <= r_dock;
+    let drone_in_dock = (drone.x - base.x).hypot(drone.y - base.y) <= r_dock;
+    if target_in_dock && drone_in_dock {
+        None
+    } else {
+        Some(target)
     }
 }
 
 fn step_orbit(
     drone: &mut Drone,
-    center_x: f32,
-    center_y: f32,
+    center: (f32, f32),
     orbit_r: f32,
     angular_speed: f32,
     max_step: f32,
@@ -252,9 +232,8 @@ fn step_orbit(
 ) -> (f32, f32) {
     drone.orbit_angle = arena::shortest_angle_diff(0.0, drone.orbit_angle + angular_speed * dt_sec);
     let (sin_a, cos_a) = drone.orbit_angle.sin_cos();
-    let goal_x = center_x + orbit_r * cos_a;
-    let goal_y = center_y + orbit_r * sin_a;
-    move_toward_stop(drone.x, drone.y, goal_x, goal_y, 0.0, max_step)
+    let goal = (center.0 + orbit_r * cos_a, center.1 + orbit_r * sin_a);
+    navigation::move_toward_stop((drone.x, drone.y), goal, 0.0, max_step)
 }
 
 fn apply_neighbor_separation(drones: &mut [Drone], dt_sec: f32, balance: &BalanceConfig) {
@@ -346,22 +325,4 @@ fn apply_building_pushout(
             }
         }
     }
-}
-
-fn move_toward_stop(
-    x: f32,
-    y: f32,
-    goal_x: f32,
-    goal_y: f32,
-    stop_dist: f32,
-    max_step: f32,
-) -> (f32, f32) {
-    let dx = goal_x - x;
-    let dy = goal_y - y;
-    let dist = dx.hypot(dy);
-    if dist <= stop_dist + 1e-3 || dist < 1e-4 {
-        return (x, y);
-    }
-    let step = max_step.min(dist - stop_dist);
-    (x + (dx / dist) * step, y + (dy / dist) * step)
 }

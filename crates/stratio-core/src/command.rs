@@ -50,6 +50,9 @@ pub enum GameCommand {
         target_player_id: u32,
         slot: SlotId,
     },
+    SquadOrderAttractor {
+        attractor_id: u32,
+    },
     SquadRecallHome,
     SquadSetAutoReinforce {
         enabled: bool,
@@ -124,6 +127,15 @@ pub fn apply_command(
             .then_some(())
             .ok_or(ActionError::InvalidSlot)
         }
+        GameCommand::SquadOrderAttractor { attractor_id } => drone::order_squad_attractor(
+            &mut world.drones,
+            &mut world.bases,
+            &world.attractors.items,
+            player_id,
+            attractor_id,
+        )
+        .then_some(())
+        .ok_or(ActionError::InvalidSlot),
         GameCommand::SquadRecallHome => {
             if !world.bases.contains_key(&player_id) {
                 return Err(ActionError::InvalidSlot);

@@ -16,7 +16,7 @@
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
-| `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 6 крейтов воркспейса, адаптивный гейт сборки. |
+| `rust-toolchain.toml`, `Cargo.toml`, `scripts/{verify,build-map}.mjs`, `scripts/map-template.html` | Тулчейн `stable` + `wasm32`, 6 крейтов, гейт сборки и генератор интерактивной карты (`docs/project-map.html`). |
 | `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
@@ -29,7 +29,7 @@
 | `crates/stratio-core/src/building/{actions,destruction}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, единый BFS-каскад и руины `3.0` с. |
 | `crates/stratio-core/src/world/{mod,entities,state,spawn}.rs` | Сущности (`SquadState`, `Attractor`, `BaseShield`), контейнер `WorldState`/`PlayerBase`, спавн подсолнуха. |
 | `crates/stratio-core/src/targeting/{mod,los}.rs` | Raycast LoS через препятствия, самооборона `<= 65` px и общие приоритеты целей. |
-| `crates/stratio-core/src/drone/{mod,orders,spawner,steering}.rs` | Приказы отрядов, спавн Казарм, полярное руление и поле давления колец. |
+| `crates/stratio-core/src/drone/{mod,navigation,orders,spawner,steering}.rs` | Приказы (`Point`/`Entity`/`Attractor`), спавн Казарм, обход/пробитие преград и 2-ролевое руление. |
 | `crates/stratio-core/src/movement/{mod,engine,push,teleport}.rs` | Полярный `BaseMove`, гравитация 3 колец, скольжение баз, выталкивание щитами, Гиперпрыжок. |
 | `crates/stratio-core/src/combat/{mod,shields,hitscan,melee,destroy}.rs` | Щиты базы, чистый `hitscan`, `melee` + отскок, разрушения и награды, `GameOver`. |
 | `crates/stratio-core/src/pve/{mod,attractor,attractor_combat,hive_spawn,rewards}.rs` | Аттракторы с HP/телеграфом, PvE-бой, спавн Улья, общая формула наград `75% / 25%`. |

@@ -7,9 +7,7 @@ use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting::{self, CombatTarget};
 use crate::types::{DroneKind, SlotId, TargetSlot, TurretMode};
-use crate::world::{
-    CoreEvent, DamageSource, Drone, DroneState, HitscanShotEvent, PlayerBase, SquadTarget,
-};
+use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
 
 /// Что именно было поражено в `HitAttribution`.
 #[derive(Clone, Copy)]
@@ -142,38 +140,22 @@ pub(crate) fn step_hitscan(
         });
     }
 
-    // 3. Выстрелы дронов-Стрелков (`DroneKind::Shooter`, кроме состояния `SquadTransit`).
+    // 3. Выстрелы дронов-Стрелков (`DroneKind::Shooter`) строго по правилам роли и приказа.
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for idx in 0..drones.len() {
         if drones[idx].kind != DroneKind::Shooter || drones[idx].hp <= 0.0 {
             continue;
         }
         drones[idx].attack_cooldown_sec = (drones[idx].attack_cooldown_sec - dt_sec).max(0.0);
-        if drones[idx].attack_cooldown_sec > 0.0 || drones[idx].state == DroneState::SquadTransit {
+        if drones[idx].attack_cooldown_sec > 0.0 {
             continue;
         }
 
         let drone = drones[idx];
         let owner_color = bases.get(&drone.owner_id).map_or(0, |b| b.color_id);
-        let focus = bases.get(&drone.owner_id).and_then(|b| {
-            if drone.state.is_squad() {
-                match b.squad.order.target() {
-                    Some(SquadTarget::Entity {
-                        target_player_id,
-                        slot,
-                        ..
-                    }) => Some(TargetSlot {
-                        owner_id: target_player_id,
-                        slot,
-                    }),
-                    _ => None,
-                }
-            } else {
-                b.combat.manual_focus
-            }
-        });
+        let mode = targeting::drone_combat_mode(&drone, bases, balance);
 
-        let Some(target) = targeting::pick_shooter_target(&drone, focus, bases, drones, balance)
+        let Some(target) = targeting::pick_shooter_target(&drone, mode, bases, drones, balance)
         else {
             continue;
         };

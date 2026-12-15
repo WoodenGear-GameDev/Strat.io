@@ -62,7 +62,7 @@ pub(crate) fn step_barracks_for_base(
 
         let (local_x, local_y) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
         let state = if base.squad.auto_reinforce && base.squad.order.is_active() {
-            DroneState::SquadTransit
+            DroneState::Squad
         } else {
             DroneState::Garrison
         };

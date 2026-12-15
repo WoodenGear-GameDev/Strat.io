@@ -8,8 +8,10 @@ use std::collections::BTreeMap;
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::types::{BuildingKind, DroneKind, SlotId, TargetSlot};
-use crate::world::{Drone, PlayerBase};
+use crate::types::{DroneKind, SlotId, TargetSlot};
+use crate::world::{Drone, PlayerBase, SquadTarget};
+
+pub(crate) use los::{first_hit_building_on_ray, segment_hits_circle};
 
 /// Конкретная боевая цель для `hitscan`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,72 @@ pub enum CombatTarget {
     DroneIndex(usize),
     /// Вражеское живое здание.
     Building(TargetSlot),
+}
+
+/// Единое правило боя дрона для всех систем (`hitscan`, `melee`, `attractor_combat`).
+#[derive(Clone, Copy)]
+pub(crate) enum DroneCombatMode {
+    /// Гарнизон: бьёт только вражеских дронов (здания и Аттракторы игнорируются).
+    Garrison,
+    /// Отряд в перелёте к `Point`: никого не атакует.
+    PointTransit,
+    /// Отряд прибыл на `Point`: бьёт любого врага, вошедшего в радиус.
+    PointReady,
+    /// Абсолютный фокус на конкретном вражеском модуле (и его базе при пробитии преграды).
+    Entity(TargetSlot),
+    /// Абсолютный фокус на конкретном Аттракторе.
+    Attractor(u32),
+}
+
+impl DroneCombatMode {
+    pub(crate) fn allows_drone_hit(self) -> bool {
+        matches!(self, Self::Garrison | Self::PointReady)
+    }
+
+    pub(crate) fn allows_building_hit(self, target_base_id: u32) -> bool {
+        matches!(self, Self::PointReady)
+            || matches!(self, Self::Entity(ts) if ts.owner_id == target_base_id)
+    }
+
+    pub(crate) fn allows_attractor_hit(self, attractor_id: u32) -> bool {
+        matches!(self, Self::PointReady)
+            || matches!(self, Self::Attractor(id) if id == attractor_id)
+    }
+}
+
+/// Определяет единый режим боя дрона по его роли (`Garrison`/`Squad`) и приказу владельца.
+pub(crate) fn drone_combat_mode(
+    drone: &Drone,
+    bases: &BTreeMap<u32, PlayerBase>,
+    balance: &BalanceConfig,
+) -> DroneCombatMode {
+    if !drone.state.is_squad() {
+        return DroneCombatMode::Garrison;
+    }
+    let Some(owner) = bases.get(&drone.owner_id) else {
+        return DroneCombatMode::Garrison;
+    };
+    match owner.squad.order.target() {
+        Some(SquadTarget::Entity {
+            target_player_id,
+            slot,
+            ..
+        }) => DroneCombatMode::Entity(TargetSlot {
+            owner_id: target_player_id,
+            slot,
+        }),
+        Some(SquadTarget::Attractor { attractor_id, .. }) => {
+            DroneCombatMode::Attractor(attractor_id)
+        }
+        Some(SquadTarget::Point { x, y }) => {
+            if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius {
+                DroneCombatMode::PointReady
+            } else {
+                DroneCombatMode::PointTransit
+            }
+        }
+        None => DroneCombatMode::Garrison,
+    }
 }
 
 /// При разрушении сфокусированного вражеского модуля подбирает следующий живой модуль
@@ -99,26 +167,35 @@ pub(crate) fn pick_turret_target(
     pick_nearest_hitscan_building(owner_id, turret_x, turret_y, range, bases, balance)
 }
 
-/// Выбирает цель для дрона-Стрелка (`hitscan`): при фокусе на здании игнорирует вражеских юнитов.
+/// Выбирает цель для дрона-Стрелка (`hitscan`) строго по режиму `mode`.
 pub(crate) fn pick_shooter_target(
     drone: &Drone,
-    focus_building: Option<TargetSlot>,
+    mode: DroneCombatMode,
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
     let range = balance.drones.spec(DroneKind::Shooter).range;
 
-    if let Some(focus) = focus_building {
-        return resolve_focused_hit(drone.owner_id, focus, drone.x, drone.y, range, bases, balance)
-            .map(CombatTarget::Building);
+    match mode {
+        DroneCombatMode::Entity(focus) => {
+            resolve_focused_hit(drone.owner_id, focus, drone.x, drone.y, range, bases, balance)
+                .map(CombatTarget::Building)
+        }
+        DroneCombatMode::Garrison => {
+            find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones)
+                .map(CombatTarget::DroneIndex)
+        }
+        DroneCombatMode::PointReady => {
+            if let Some(idx) =
+                find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones)
+            {
+                return Some(CombatTarget::DroneIndex(idx));
+            }
+            pick_nearest_hitscan_building(drone.owner_id, drone.x, drone.y, range, bases, balance)
+        }
+        DroneCombatMode::PointTransit | DroneCombatMode::Attractor(_) => None,
     }
-
-    if let Some(idx) = find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones) {
-        return Some(CombatTarget::DroneIndex(idx));
-    }
-
-    pick_nearest_hitscan_building(drone.owner_id, drone.x, drone.y, range, bases, balance)
 }
 
 fn pick_nearest_hitscan_building(
@@ -129,63 +206,9 @@ fn pick_nearest_hitscan_building(
     bases: &BTreeMap<u32, PlayerBase>,
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
-    let target = find_nearest_enemy_building(owner_id, from_x, from_y, range, false, bases, balance)?;
+    let target = find_nearest_enemy_building(owner_id, from_x, from_y, range, bases, balance)?;
     resolve_focused_hit(owner_id, target, from_x, from_y, range, bases, balance)
         .map(CombatTarget::Building)
-}
-
-/// Выбирает цель погони для дрона в пределах `search_range` (для Титана — осадный приоритет).
-pub(crate) fn pick_aggro_target(
-    drone: &Drone,
-    search_range: f32,
-    focus_building: Option<TargetSlot>,
-    bases: &BTreeMap<u32, PlayerBase>,
-    drones: &[Drone],
-    balance: &BalanceConfig,
-) -> Option<(f32, f32)> {
-    let hex_size = balance.world.hex_size;
-
-    if let Some(focus) = focus_building
-        && focus.owner_id != drone.owner_id
-        && let Some(tb) = bases.get(&focus.owner_id)
-        && !tb.combat.has_shield()
-        && tb.grid.buildings().get(&focus.slot).is_some_and(|b| b.hp > 0.0)
-    {
-        return Some(arena::slot_world_pos(tb.x, tb.y, focus.slot, hex_size));
-    }
-
-    if drone.kind == DroneKind::Titan
-        && let Some(target) = find_nearest_enemy_building(
-            drone.owner_id,
-            drone.x,
-            drone.y,
-            search_range,
-            true,
-            bases,
-            balance,
-        )
-        && let Some(tb) = bases.get(&target.owner_id)
-    {
-        return Some(arena::slot_world_pos(tb.x, tb.y, target.slot, hex_size));
-    }
-
-    if let Some(idx) =
-        find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, search_range, drones)
-    {
-        return Some((drones[idx].x, drones[idx].y));
-    }
-
-    let target = find_nearest_enemy_building(
-        drone.owner_id,
-        drone.x,
-        drone.y,
-        search_range,
-        false,
-        bases,
-        balance,
-    )?;
-    let tb = bases.get(&target.owner_id)?;
-    Some(arena::slot_world_pos(tb.x, tb.y, target.slot, hex_size))
 }
 
 fn resolve_focused_hit(
@@ -217,7 +240,8 @@ fn resolve_focused_hit(
     }
 }
 
-fn find_nearest_enemy_drone(
+/// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range`.
+pub(crate) fn find_nearest_enemy_drone(
     owner_id: u32,
     x: f32,
     y: f32,
@@ -242,12 +266,11 @@ fn find_nearest_enemy_building(
     x: f32,
     y: f32,
     max_range: f32,
-    titan_priority: bool,
     bases: &BTreeMap<u32, PlayerBase>,
     balance: &BalanceConfig,
 ) -> Option<TargetSlot> {
     let hex_size = balance.world.hex_size;
-    let mut best: Option<(TargetSlot, u8, f32)> = None;
+    let mut best: Option<(TargetSlot, f32)> = None;
 
     for (&other_id, other_base) in bases {
         if other_id == owner_id || other_base.combat.has_shield() {
@@ -269,33 +292,17 @@ fn find_nearest_enemy_building(
             if dist > max_range {
                 continue;
             }
-            let tier = if titan_priority {
-                match b.kind {
-                    BuildingKind::Turret => 0,
-                    BuildingKind::Hq => 1,
-                    _ => 2,
-                }
-            } else {
-                0
-            };
-            let is_better = match best {
-                None => true,
-                Some((_, best_tier, best_dist)) => {
-                    tier < best_tier || (tier == best_tier && dist < best_dist)
-                }
-            };
-            if is_better {
+            if best.is_none_or(|(_, best_dist)| dist < best_dist) {
                 best = Some((
                     TargetSlot {
                         owner_id: other_id,
                         slot,
                     },
-                    tier,
                     dist,
                 ));
             }
         }
     }
 
-    best.map(|(target, _, _)| target)
+    best.map(|(target, _)| target)
 }

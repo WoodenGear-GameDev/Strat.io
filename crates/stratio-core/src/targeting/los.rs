@@ -6,7 +6,7 @@ use crate::types::SlotId;
 use crate::world::PlayerBase;
 
 /// Проверяет, пересекает ли отрезок `(ax, ay) -> (bx, by)` круг с центром `(cx, cy)` и радиусом `r`.
-pub(super) fn segment_hits_circle(
+pub(crate) fn segment_hits_circle(
     ax: f32,
     ay: f32,
     bx: f32,
@@ -31,7 +31,7 @@ pub(super) fn segment_hits_circle(
 
 /// Ищет ближайшее к точке стрельбы `(from_x, from_y)` живое здание базы `target_base`,
 /// которое пересекает луч к `target_slot` (включая само `target_slot`).
-pub(super) fn first_hit_building_on_ray(
+pub(crate) fn first_hit_building_on_ray(
     from_x: f32,
     from_y: f32,
     target_base: &PlayerBase,

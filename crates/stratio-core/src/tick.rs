@@ -67,7 +67,13 @@ pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfi
 /// Фаза 3: движение баз (Движки, гравитация колец, Гиперпрыжок, скольжение дисками), дронов и выталкивание из щитов.
 pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfig) {
     movement::step_base_movements(&mut world.bases, &mut world.drones.items, dt_sec, balance);
-    drone::step_drones(&mut world.drones.items, &world.bases, dt_sec, balance);
+    drone::step_drones(
+        &mut world.drones.items,
+        &world.bases,
+        &world.attractors.items,
+        dt_sec,
+        balance,
+    );
     combat::push_drones_out_of_shields(&world.bases, &mut world.drones.items, balance);
 }
 

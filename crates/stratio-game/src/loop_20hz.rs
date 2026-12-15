@@ -280,6 +280,10 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>
                 slot,
             })),
         ),
+        ClientMsg::SquadOrderAttractor { attractor_id } => (
+            None,
+            Ok(Some(GameCommand::SquadOrderAttractor { attractor_id })),
+        ),
         ClientMsg::SquadSetAutoReinforce { enabled } => {
             (None, Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })))
         }

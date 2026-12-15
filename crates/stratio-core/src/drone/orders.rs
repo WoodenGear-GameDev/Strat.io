@@ -6,7 +6,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::types::{BuildingKind, SlotId};
-use crate::world::{DroneState, DronesState, PlayerBase, SquadOrder, SquadTarget};
+use crate::world::{Attractor, DroneState, DronesState, PlayerBase, SquadOrder, SquadTarget};
 
 use super::steering;
 
@@ -19,7 +19,7 @@ pub fn total_supply_cap(grid: &BaseGrid, balance: &BalanceConfig) -> usize {
         .sum()
 }
 
-/// Задаёт точку цели отряда игрока и переводит всех его дронов в `DroneState::SquadTransit`.
+/// Задаёт точку цели отряда игрока и переводит всех его дронов в `DroneState::Squad`.
 pub(crate) fn order_squad_point(
     drones: &mut DronesState,
     bases: &mut BTreeMap<u32, PlayerBase>,
@@ -67,6 +67,33 @@ pub(crate) fn order_squad_entity(
             slot,
             last_x: tx,
             last_y: ty,
+        },
+    );
+    true
+}
+
+/// Задаёт целью отряда конкретный PvE-Аттрактор `attractor_id`.
+pub(crate) fn order_squad_attractor(
+    drones: &mut DronesState,
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    attractors: &[Attractor],
+    player_id: u32,
+    attractor_id: u32,
+) -> bool {
+    if !bases.contains_key(&player_id) {
+        return false;
+    }
+    let Some(attr) = attractors.iter().find(|a| a.id == attractor_id && a.hp > 0.0) else {
+        return false;
+    };
+    assign_squad_target(
+        drones,
+        bases,
+        player_id,
+        SquadTarget::Attractor {
+            attractor_id,
+            last_x: attr.x,
+            last_y: attr.y,
         },
     );
     true
@@ -161,7 +188,7 @@ fn assign_squad_target(
     let mut had_drones = false;
     for d in &mut drones.items {
         if d.owner_id == player_id {
-            d.state = DroneState::SquadTransit;
+            d.state = DroneState::Squad;
             had_drones = true;
         }
     }

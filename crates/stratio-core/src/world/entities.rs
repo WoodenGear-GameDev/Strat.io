@@ -26,30 +26,33 @@ pub enum BaseMotion {
 
 // ─── Дроны и отряд ────────────────────────────────────────────────────────────
 
-/// Явный конечный автомат поведения дрона.
+/// Явный конечный автомат поведения дрона (2 роли: гарнизон базы или активный отряд).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DroneState {
-    /// Гарнизон — патрулирует по окружности Вельцля своей базы и реагирует на тревогу.
+    /// Гарнизон — патрулирует по окружности Вельцля своей базы и защищает её только от вражеских дронов.
     Garrison,
-    /// Активный отряд в перелёте по полярной дуге к цели до входа в радиус прибытия.
-    SquadTransit,
-    /// Активный отряд в зоне цели — кружит по орбите и ведёт бой.
-    SquadOrbit,
+    /// Активный отряд — безоговорочно выполняет текущий `SquadOrder` владельца.
+    Squad,
 }
 
 impl DroneState {
     pub fn is_squad(self) -> bool {
-        !matches!(self, Self::Garrison)
+        matches!(self, Self::Squad)
     }
 }
 
-/// Цель активного приказа отряда: точка арены или конкретный вражеский модуль.
+/// Цель активного приказа отряда: точка арены, вражеский модуль или PvE-Аттрактор.
 #[derive(Clone, Copy, PartialEq)]
 pub enum SquadTarget {
     Point { x: f32, y: f32 },
     Entity {
         target_player_id: u32,
         slot: SlotId,
+        last_x: f32,
+        last_y: f32,
+    },
+    Attractor {
+        attractor_id: u32,
         last_x: f32,
         last_y: f32,
     },
@@ -81,7 +84,8 @@ impl SquadOrder {
     pub fn snapshot_xy(self) -> Option<(f32, f32)> {
         match self.target()? {
             SquadTarget::Point { x, y } => Some((x, y)),
-            SquadTarget::Entity { last_x, last_y, .. } => Some((last_x, last_y)),
+            SquadTarget::Entity { last_x, last_y, .. }
+            | SquadTarget::Attractor { last_x, last_y, .. } => Some((last_x, last_y)),
         }
     }
 
@@ -97,6 +101,17 @@ impl SquadOrder {
                 },
                 ..
             } if target_player_id == target_id && slot.is_none_or(|s| s == cur_slot)
+        )
+    }
+
+    /// Проверяет, нацелен ли отряд на конкретный Аттрактор `id`.
+    pub(crate) fn is_targeting_attractor(self, id: u32) -> bool {
+        matches!(
+            self,
+            Self::Active {
+                target: SquadTarget::Attractor { attractor_id, .. },
+                ..
+            } if attractor_id == id
         )
     }
 }

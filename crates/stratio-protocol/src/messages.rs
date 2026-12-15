@@ -165,6 +165,8 @@ pub enum ClientMsg {
         target_player_id: u32,
         slot: NetSlot,
     },
+    /// Приказ отряду дронов атаковать конкретный PvE-Аттрактор.
+    SquadOrderAttractor { attractor_id: u32 },
     /// Переключение тумблера «Автоподкрепление».
     SquadSetAutoReinforce { enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
