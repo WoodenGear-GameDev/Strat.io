@@ -20,9 +20,9 @@ garrison_alarm_sec = 2.2
 garrison_alarm_extra_radius = 385.0
 
 [raider]
-cost = 12.0
+cost = 20.0
 radius = 8.5
-hp = 80.0
+hp = 65.0
 damage = 13.0
 attack_cooldown_sec = 0.48
 speed = 255.0
@@ -36,7 +36,7 @@ bounce_building = 290.0
 coll_bounce_building = 240.0
 
 [shooter]
-cost = 32.0
+cost = 45.0
 radius = 9.5
 hp = 105.0
 damage = 26.0
