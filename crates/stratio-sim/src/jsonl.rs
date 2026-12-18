@@ -10,10 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use stratio_core::ai::AiState;
-use stratio_core::building::BuildingKind;
-use stratio_core::combat::{CoreEvent, DamageSource};
+use stratio_core::arena;
+use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
-use stratio_core::world::{GameCommand, WorldState};
+use stratio_core::types::BuildingKind;
+use stratio_core::world::{CoreEvent, WorldState};
 
 /// Период сброса окон `combat_window` и `snapshot` в тиках (`100` тиков = `5.0` с при `20` Гц).
 const WINDOW_EVERY_TICKS: u32 = 100;
@@ -156,7 +157,7 @@ impl JsonlLogger {
             return;
         };
         let arch = archetype_name(player_id, base.is_hive(), ai, balance);
-        let ring = ring_index(base.x, base.y, balance);
+        let ring = arena::ring_index_at(base.x, base.y, balance);
         self.write_line(&LogRecord::Action {
             tick,
             sec,
@@ -179,7 +180,7 @@ impl JsonlLogger {
         for ev in events {
             match *ev {
                 CoreEvent::DamageDealt { source, amount, .. } => {
-                    self.win_damage[damage_source_index(source)] += amount;
+                    self.win_damage[crate::metrics::damage_source_index(source)] += amount;
                 }
                 CoreEvent::DroneKilled { .. } => self.win_drone_kills += 1,
                 CoreEvent::ModuleDestroyed { .. } => self.win_module_destroys += 1,
@@ -230,7 +231,7 @@ impl JsonlLogger {
                 continue;
             }
             let arch = archetype_name(id, false, ai, balance);
-            let ring = ring_index(base.x, base.y, balance);
+            let ring = arena::ring_index_at(base.x, base.y, balance);
             if let Some(&prev_ring) = self.last_rings.get(&id)
                 && prev_ring != ring
             {
@@ -311,12 +312,12 @@ impl JsonlLogger {
                 role,
                 archetype: archetype_name(id, base.is_hive(), ai, balance).to_string(),
                 hq_level: base.grid.hq_level(),
-                ring: ring_index(base.x, base.y, balance),
+                ring: arena::ring_index_at(base.x, base.y, balance),
                 radius: base.x.hypot(base.y),
                 score: base.score,
                 kills: base.kills,
-                energy: base.economy.energy,
-                essence: base.economy.essence,
+                energy: base.economy.energy(),
+                essence: base.economy.essence(),
                 buildings: [
                     base.grid.count_kind(BuildingKind::Turret),
                     base.grid.count_kind(BuildingKind::Barracks),
@@ -375,7 +376,9 @@ fn command_label(cmd: &GameCommand) -> Option<&'static str> {
         GameCommand::Sell { .. } => Some("sell"),
         GameCommand::BaseTeleport { .. } => Some("teleport"),
         GameCommand::BaseMove { .. } => Some("base_move"),
-        GameCommand::SquadOrderPoint { .. } | GameCommand::SquadOrderEntity { .. } => {
+        GameCommand::SquadOrderPoint { .. }
+        | GameCommand::SquadOrderEntity { .. }
+        | GameCommand::SquadOrderAttractor { .. } => {
             Some("squad_order")
         }
         GameCommand::SquadRecallHome => Some("squad_recall"),
@@ -395,26 +398,4 @@ fn archetype_name<'a>(
     ai.bot_archetype_index(player_id)
         .and_then(|idx| balance.ai.archetypes.get(idx))
         .map_or("unknown", |a| a.id.as_str())
-}
-
-fn damage_source_index(source: DamageSource) -> usize {
-    match source {
-        DamageSource::Raider => 0,
-        DamageSource::Shooter => 1,
-        DamageSource::Titan => 2,
-        DamageSource::TurretAutocannon => 3,
-        DamageSource::TurretPlasma => 4,
-        DamageSource::TurretSiege => 5,
-    }
-}
-
-fn ring_index(x: f32, y: f32, balance: &BalanceConfig) -> u8 {
-    let r = x.hypot(y);
-    if r <= balance.world.ring1_radius {
-        0
-    } else if r <= balance.world.ring2_radius {
-        1
-    } else {
-        2
-    }
 }

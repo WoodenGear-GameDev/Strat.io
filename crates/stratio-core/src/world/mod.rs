@@ -1,10 +1,13 @@
-//! Состояние мира комнаты и спавн игроков по спирали подсолнуха.
-//! Опирается на docs/architecture.md §5 и §7.
+//! Состояние мира комнаты, сущности и спавн по спирали подсолнуха (`docs/architecture.md` §5, §7).
+//! Уровень данных: не импортирует ни одну доменную систему (`movement`, `drone`, `combat`, `pve`, `ai`, `tick`).
 
-mod command;
-pub(crate) mod spawn;
+mod entities;
+mod spawn;
 mod state;
 
-pub use command::GameCommand;
-pub use spawn::{SpawnPoint, generate_sunflower_points, pick_spawn_point};
-pub use state::{ParticipantKind, PlayerBase, RoomAction, WorldState, mix_seed};
+pub use entities::{
+    Attractor, AttractorState, BaseMotion, BaseShield, CombatState, CoreEvent, DamageSource, Drone,
+    DroneState, DronesState, GameOverEvent, HitscanShotEvent, MeleeHitEvent, PlayerCombat,
+    RedFogSpot, SquadOrder, SquadState, SquadTarget,
+};
+pub use state::{PlayerBase, RoomAction, WorldState, mix_seed, next_u64, next_unit_f32};

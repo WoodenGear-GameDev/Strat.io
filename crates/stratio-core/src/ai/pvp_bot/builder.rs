@@ -1,15 +1,18 @@
 //! Безлимитная утилити-стройка и апгрейд модулей PvP-бота (`duty cycle`, лимит Улья на Lv1,
 //! ранний анлок Стрелков/Титанов, Узлы строго с Lv3, ROI Движков с воротами и осознанная `Sell`).
-//! Работает строго поверх `&BotView` (без доступа к `&WorldState`).
+//! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`).
 
-use crate::building::{self, BuildingKind, SlotId};
+use crate::arena;
+use crate::building;
+use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::economy;
 use crate::movement;
-use crate::world::{GameCommand, PlayerBase};
+use crate::types::{BuildingKind, SlotId};
+use crate::world::PlayerBase;
 
+use super::memory::{BotMemory, BuildTool, EnergyBudget, PendingReplace};
 use super::perception::BotView;
-use super::{BotMemory, BuildTool, PendingReplace, economy_ai, placement};
+use super::placement;
 
 /// Кандидат на постройку или апгрейд с оценкой полезности и ценой в Энергии.
 struct BuildCandidate {
@@ -23,6 +26,7 @@ struct BuildCandidate {
 pub fn pick_action(
     view: &BotView<'_>,
     mem: &mut BotMemory,
+    budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<(GameCommand, Option<BuildTool>)> {
@@ -30,18 +34,19 @@ pub fn pick_action(
     let cfg = &balance.ai.base_build;
     let ch = &arch.character;
     let hq_lv = base.grid.hq_level();
-    let in_combat = base.combat.last_attacked_sec < balance.pve.hive.combat_pause_sec;
-    let reserve = economy_ai::compute_energy_reserve(base, arch, in_combat, balance);
-    let spendable = (base.economy.energy - reserve).max(0.0);
+    let in_combat = budget.in_combat;
+    let spendable = budget.spendable;
+    let max_spendable = (budget.cap - budget.reserve).max(0.0);
+    let energy_ratio = budget.energy_ratio;
 
     // 0. Если на прошлом цикле мы освободили целый гекс под Узел или Движок — завершаем замену.
     // `Option::take()` извлекает значение и сразу записывает `None`, чтобы намерение не залипло.
     if let Some(pending) = mem.pending_replace.take() {
-        let cost = economy::build_cost(&base.grid, pending.kind, balance);
+        let cost = building::build_cost(&base.grid, pending.kind, balance);
         if !in_combat
             && building::can_place(&base.grid, pending.slot, pending.kind)
             && spendable >= cost.energy
-            && base.economy.essence >= cost.essence
+            && base.economy.essence() >= cost.essence
         {
             let tool = match pending.kind {
                 BuildingKind::Node => BuildTool::Node,
@@ -56,9 +61,6 @@ pub fn pick_action(
             ));
         }
     }
-    let cap = economy::energy_cap(&base.grid, balance).max(1.0);
-    let max_spendable = (cap - reserve).max(0.0);
-    let energy_ratio = base.economy.energy / cap;
 
     let gen_count = base.grid.count_kind(BuildingKind::Generator);
     let turret_count = base.grid.count_kind(BuildingKind::Turret);
@@ -67,14 +69,14 @@ pub fn pick_action(
     let combat_count = turret_count + barracks_count;
     let free_full_hexes = placement::count_free_full_hexes(&base.grid);
 
-    let income = economy::income_per_sec(&base.grid, balance);
-    let expected_drain = estimate_energy_drain(base, balance);
+    let income = building::income_per_sec(&base.grid, balance);
+    let expected_drain = estimate_energy_drain(base, budget, balance);
     let target_income = expected_drain * (1.05 + 0.35 * ch.greed);
 
     // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
     let saving_for_hq = if hq_lv < 3 && ch.tech_rush >= cfg.hq_essence_reserve_tech_rush {
-        let next_hq = economy::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
-        base.economy.essence >= next_hq.essence * cfg.hq_essence_reserve_ratio
+        let next_hq = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
+        base.economy.essence() >= next_hq.essence * cfg.hq_essence_reserve_ratio
     } else {
         false
     };
@@ -91,9 +93,8 @@ pub fn pick_action(
         && !has_lv2_barracks
         && gen_count >= balance.pve.hive.greedy_lv1_gen_limit
         && barracks_count >= 1
-        && combat_count >= 1
     {
-        let lv2_cost = economy::upgrade_cost(BuildingKind::Barracks, 2, balance).energy;
+        let lv2_cost = building::upgrade_cost(BuildingKind::Barracks, 2, balance).energy;
         spendable >= lv2_cost * cfg.early_shooter_save_ratio && spendable < lv2_cost
     } else {
         false
@@ -112,10 +113,13 @@ pub fn pick_action(
     };
 
     // 1. Генераторы: на Lv1 в Кольце 1 строго `<= greedy_lv1_gen_limit` (`3`).
-    let in_ring1 = base.x.hypot(base.y) <= balance.world.ring1_radius;
+    let in_ring1 = arena::ring_index_at(base.x, base.y, balance) == 0;
     let lv1_gen_capped = hq_lv == 1 && in_ring1 && gen_count >= balance.pve.hive.greedy_lv1_gen_limit;
-    if !lv1_gen_capped && !saving_for_lv2_barracks && (in_combat || energy_ratio < cfg.gen_stop_energy_ratio) {
-        let gen_cost = economy::build_cost(&base.grid, BuildingKind::Generator, balance);
+    if !lv1_gen_capped
+        && !saving_for_lv2_barracks
+        && (in_combat || energy_ratio < cfg.gen_stop_energy_ratio)
+    {
+        let gen_cost = building::build_cost(&base.grid, BuildingKind::Generator, balance);
         if gen_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_packed_generator_slot(&base.grid, balance.world.hex_size)
         {
@@ -148,7 +152,7 @@ pub fn pick_action(
             0.5
         };
 
-        let turret_cost = economy::build_cost(&base.grid, BuildingKind::Turret, balance);
+        let turret_cost = building::build_cost(&base.grid, BuildingKind::Turret, balance);
         if turret_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_outer_turret_slot(&base.grid, balance.world.hex_size)
         {
@@ -167,7 +171,7 @@ pub fn pick_action(
             );
         }
 
-        let barracks_cost = economy::build_cost(&base.grid, BuildingKind::Barracks, balance);
+        let barracks_cost = building::build_cost(&base.grid, BuildingKind::Barracks, balance);
         if barracks_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_mid_barracks_slot(&base.grid, balance.world.hex_size)
         {
@@ -188,9 +192,9 @@ pub fn pick_action(
 
     // 3. Узлы — строго с Ядра Lv3 (`docs/architecture.md` §6); Эссенцию не ждём (она не копится пассивно).
     if hq_lv >= 3 && !saving_for_hq && free_full_hexes <= cfg.node_build_max_free_hexes {
-        let node_cost = economy::build_cost(&base.grid, BuildingKind::Node, balance);
+        let node_cost = building::build_cost(&base.grid, BuildingKind::Node, balance);
         if node_cost.energy <= max_spendable
-            && base.economy.essence >= node_cost.essence
+            && base.economy.essence() >= node_cost.essence
             && let Some(slot) = placement::pick_outer_node_slot(
                 &base.grid,
                 balance.world.hex_size,
@@ -222,9 +226,9 @@ pub fn pick_action(
         && engine_count * cfg.engine_per_combat_modules < combat_count
         && cur_speed < target_speed * cfg.engine_build_speed_ratio
     {
-        let eng_cost = economy::build_cost(&base.grid, BuildingKind::Engine, balance);
+        let eng_cost = building::build_cost(&base.grid, BuildingKind::Engine, balance);
         if eng_cost.energy <= max_spendable
-            && base.economy.essence >= eng_cost.essence
+            && base.economy.essence() >= eng_cost.essence
             && let Some(slot) = placement::pick_inner_engine_slot(view, balance.world.hex_size)
         {
             let speed_gap = (target_speed - cur_speed) / target_speed;
@@ -264,8 +268,8 @@ pub fn pick_action(
         {
             continue;
         }
-        let cost = economy::upgrade_cost(b.kind, b.level + 1, balance);
-        if cost.energy > max_spendable || base.economy.essence < cost.essence {
+        let cost = building::upgrade_cost(b.kind, b.level + 1, balance);
+        if cost.energy > max_spendable || base.economy.essence() < cost.essence {
             continue;
         }
         let mut score = 0.9 + ch.upgrade_drive * 1.4;
@@ -275,7 +279,8 @@ pub fn pick_action(
             && gen_count >= balance.pve.hive.greedy_lv1_gen_limit
         {
             score += 2.6;
-        } else if b.kind == BuildingKind::Barracks && b.level == 2 && hq_lv >= 3 && !has_lv3_barracks {
+        } else if b.kind == BuildingKind::Barracks && b.level == 2 && hq_lv >= 3 && !has_lv3_barracks
+        {
             score += 2.8;
         } else if b.kind == BuildingKind::Turret && in_combat {
             score += 1.3;
@@ -297,12 +302,12 @@ pub fn pick_action(
     // освобождаем целый гекс только вне боя и строго под Узел (`Lv3`) или Движок (`Lv2+`),
     // когда ресурсы уже накоплены, и сразу запоминаем `pending_replace` для следующего цикла.
     if free_full_hexes == 0 && !in_combat {
-        let node_cost = economy::build_cost(&base.grid, BuildingKind::Node, balance);
-        let eng_cost = economy::build_cost(&base.grid, BuildingKind::Engine, balance);
+        let node_cost = building::build_cost(&base.grid, BuildingKind::Node, balance);
+        let eng_cost = building::build_cost(&base.grid, BuildingKind::Engine, balance);
         let sell_for = if hq_lv >= 3
             && !saving_for_hq
             && spendable >= node_cost.energy
-            && base.economy.essence >= node_cost.essence
+            && base.economy.essence() >= node_cost.essence
         {
             Some(BuildingKind::Node)
         } else if hq_lv >= 2
@@ -313,7 +318,7 @@ pub fn pick_action(
             && combat_count >= cfg.engine_min_combat_modules + 1
             && engine_count * cfg.engine_per_combat_modules < combat_count.saturating_sub(1)
             && spendable >= eng_cost.energy
-            && base.economy.essence >= eng_cost.essence
+            && base.economy.essence() >= eng_cost.essence
         {
             Some(BuildingKind::Engine)
         } else {
@@ -340,14 +345,11 @@ pub fn pick_action(
 }
 
 /// Оценивает ожидаемое потребление энергии по реалистичному `duty cycle`.
-fn estimate_energy_drain(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
+fn estimate_energy_drain(base: &PlayerBase, budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
     let cfg = &balance.ai.base_build;
-    let mut drain = 0.0_f32;
+    let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
     for b in base.grid.buildings().values() {
-        if let Some(mode) = b.turret_mode() {
-            let stats = balance.combat.turret_level_stats(mode, b.level);
-            drain += stats.shot_cost * stats.fire_rate * cfg.turret_duty_cycle;
-        } else if let Some((paused, drone_kind)) = b.barracks_info()
+        if let Some((paused, drone_kind)) = b.barracks_info()
             && !paused
         {
             let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);

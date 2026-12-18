@@ -1,13 +1,12 @@
 /**
  * Точка входа браузерного клиента Stratio.
- * Подключается к `stratio-game`, монтирует PixiJS v8, миникарту и DOM-HUD поверх `HudBridge` (120 мс).
+ * Подключается к `stratio-game`, монтирует PixiJS v8, read-only миникарту и DOM-HUD поверх `HudBridge`.
  */
 import { Application } from "pixi.js";
 import { mountHudPanel } from "./hud";
 import { createWasmHudActions } from "./hud/bridge";
 import { mountMinimap } from "./renderer/minimap";
 import { mountStage } from "./renderer/stage";
-import type { ArenaConfig, UiState } from "./renderer/types";
 import { connectGameSocket } from "./transport/ws";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
@@ -35,25 +34,36 @@ async function bootstrap(): Promise<void> {
   btnReconnect.addEventListener("click", () => window.location.reload());
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
-  const stage = mountStage(app, engine);
-  const flushOutgoing = connectGameSocket(engine, (status) => {
-    connBanner.hidden = status === null;
-    if (status !== null && connText.textContent !== status) {
-      connText.textContent = status;
-    }
+  const arena = engine.arena_config();
+  const stage = mountStage(app, engine, arena);
+  const minimapCanvas = document.getElementById("minimap") as HTMLCanvasElement;
+  const minimap = mountMinimap(minimapCanvas, arena);
+
+  const flushOutgoing = connectGameSocket(engine, {
+    onStatus(status) {
+      connBanner.hidden = status === null;
+      if (status !== null && connText.textContent !== status) {
+        connText.textContent = status;
+      }
+    },
+    onTitle(title) {
+      if (document.title !== title) {
+        document.title = title;
+      }
+    },
+    onDisconnect() {
+      stage.resetFx();
+    },
   });
   stage.setOnOutgoing(flushOutgoing);
 
-  const arena = engine.arena_config() as ArenaConfig;
-  const minimapCanvas = document.getElementById("minimap") as HTMLCanvasElement;
-  const minimap = mountMinimap(minimapCanvas, engine, arena);
-
   let hudBridge: ReturnType<typeof mountHudPanel> | null = null;
   const syncAll = (): void => {
-    minimap.draw();
-    hudBridge?.sync(engine.ui_state() as UiState);
+    minimap.draw(engine.minimap());
+    hudBridge?.sync(engine.ui_state());
   };
 
+  stage.setOnHudDirty(syncAll);
   hudBridge = mountHudPanel(createWasmHudActions(engine, flushOutgoing, syncAll));
   syncAll();
   window.setInterval(syncAll, HUD_SYNC_INTERVAL_MS);

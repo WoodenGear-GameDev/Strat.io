@@ -1,29 +1,17 @@
-//! Спавн дронов из активных Казарм с проверкой локального `supply` и Энергии.
-//! Опирается на docs/architecture.md §6 и §8: у каждой Казармы свой локальный лимит `3 / 4 / 6`,
-//! независимая пауза и выбранный тип дрона (`Рейдер` Lv1+, `Стрелок` Lv2+, `Титан` Lv3).
+//! Спавн дронов из активных Казарм с проверкой локального `supply` и Энергии (`docs/architecture.md` §6, §8).
 
-use crate::building::{BaseGrid, BuildingKind, ModuleState, SlotId};
 use crate::config::BalanceConfig;
-use crate::economy::EconomyState;
 use crate::grid;
-
-use super::model::{Drone, DroneState, SquadOrder};
+use crate::types::{BuildingKind, SlotId};
+use crate::world::{Drone, DroneState, DronesState, PlayerBase};
 
 /// Золотой угол в радианах — равномерно распределяет стартовые углы орбиты новых дронов.
 const GOLDEN_ANGLE_RAD: f32 = 2.3999632;
 
-/// Продвигает таймеры спавна всех Казарм одной базы на шаг `dt_sec` и добавляет новых дронов в `drones`.
-#[allow(clippy::too_many_arguments)]
-pub fn step_barracks_spawns(
-    owner_id: u32,
-    base_x: f32,
-    base_y: f32,
-    grid: &mut BaseGrid,
-    economy: &mut EconomyState,
-    auto_reinforce: bool,
-    squad_order: SquadOrder,
-    drones: &mut Vec<Drone>,
-    next_drone_id: &mut u32,
+/// Продвигает таймеры спавна всех Казарм одной базы `base` на шаг `dt_sec`.
+pub(crate) fn step_barracks_for_base(
+    drones: &mut DronesState,
+    base: &mut PlayerBase,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -31,22 +19,16 @@ pub fn step_barracks_spawns(
         return;
     }
 
-    let barracks_slots: Vec<SlotId> = grid
+    let barracks_slots: Vec<SlotId> = base
+        .grid
         .buildings()
         .iter()
         .filter_map(|(&slot, b)| (b.kind == BuildingKind::Barracks).then_some(slot))
         .collect();
 
     for slot in barracks_slots {
-        let Some(building) = grid.building_mut(slot) else {
-            continue;
-        };
-        let level = building.level;
-        let ModuleState::Barracks {
-            paused,
-            drone: drone_kind,
-            ref mut spawn_timer_sec,
-        } = building.state
+        let Some((level, paused, drone_kind, spawn_timer_sec)) =
+            base.grid.barracks_spawn_timer_mut(slot)
         else {
             continue;
         };
@@ -57,8 +39,7 @@ pub fn step_barracks_spawns(
         let drone_spec = balance.drones.spec(drone_kind);
         let level_spec = balance.buildings.level(BuildingKind::Barracks, level);
 
-        // Проверяем локальный `supply` именно этой Казармы.
-        if barracks_used_supply(owner_id, slot, drones, balance) + drone_spec.supply_cost
+        if barracks_used_supply(base.id, slot, &drones.items, balance) + drone_spec.supply_cost
             > level_spec.supply_cap
         {
             *spawn_timer_sec = 0.0;
@@ -70,33 +51,30 @@ pub fn step_barracks_spawns(
         if *spawn_timer_sec < spawn_interval {
             continue;
         }
-        if economy.energy < drone_spec.cost {
-            // Таймер дошёл до готовности — ждём Энергию, не сбрасывая прогресс.
+        if !base.economy.spend_energy(drone_spec.cost) {
             *spawn_timer_sec = spawn_interval;
             continue;
         }
 
-        economy.energy -= drone_spec.cost;
         *spawn_timer_sec = 0.0;
-
-        let id = *next_drone_id;
-        *next_drone_id = next_drone_id.wrapping_add(1);
+        let id = drones.next_id;
+        drones.next_id = drones.next_id.wrapping_add(1);
 
         let (local_x, local_y) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
-        let state = if auto_reinforce && squad_order.is_active() {
-            DroneState::SquadTransit
+        let state = if base.squad.auto_reinforce && base.squad.order.is_active() {
+            DroneState::Squad
         } else {
             DroneState::Garrison
         };
 
-        drones.push(Drone {
+        drones.items.push(Drone {
             id,
-            owner_id,
+            owner_id: base.id,
             barracks_slot: slot,
             kind: drone_kind,
             state,
-            x: base_x + local_x,
-            y: base_y + local_y,
+            x: base.x + local_x,
+            y: base.y + local_y,
             recoil_vx: 0.0,
             recoil_vy: 0.0,
             hp: drone_spec.hp,
@@ -107,7 +85,6 @@ pub fn step_barracks_spawns(
     }
 }
 
-/// Считает суммарный `supply`, занятый живыми дронами, выпущенными конкретной Казармой `slot`.
 fn barracks_used_supply(
     owner_id: u32,
     slot: SlotId,

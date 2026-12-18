@@ -69,7 +69,7 @@ lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 memory_ttl_sec = 40.0
 drone_power = [1.0, 2.2, 6.5]
 turret_power = [4.0, 7.5, 12.0]
-hive_min_defense_power = 16.0
+hive_min_defense_power = 24.0
 siege_win_ratio_range = [0.90, 1.25]
 retreat_scan_radius = 320.0
 retreat_power_ratio_range = [1.45, 2.00]
@@ -127,48 +127,48 @@ hive_damaged_threshold_mult = 0.75
 defend_home_window_sec = 4.0
 mission_hold_rally_sec = 2.0
 
-# 7 архетипов PvP-ботов: вес выбора при спавне + 10 осей характера в диапазоне 0.0..=1.0.
+# 7 архетипов PvP-ботов: вес выбора при спавне + 9 осей характера в диапазоне 0.0..=1.0.
 # Макро: expand_drive, upgrade_drive, greed, mobility_drive, tech_rush.
-# Микро: aggression, surgical_focus, preservation, opportunism, risk_tolerance.
+# Микро: aggression, preservation, opportunism, risk_tolerance.
 
 [[archetypes]]
 id = "turret_dropper"
 weight = 1.0
 role = { turret_share = 0.85, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 7.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.55, greed = 0.35, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, surgical_focus = 0.60, preservation = 0.40, opportunism = 0.65, risk_tolerance = 0.75 }
+character = { expand_drive = 0.55, upgrade_drive = 0.55, greed = 0.35, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.40, opportunism = 0.65, risk_tolerance = 0.75 }
 
 [[archetypes]]
 id = "swarm_siege"
 weight = 1.1
 role = { turret_share = 0.10, target_speed = 0.0, army_mix = [0.15, 0.45, 0.40], turret_reserve_sec = 1.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.85, upgrade_drive = 0.50, greed = 0.50, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, surgical_focus = 0.65, preservation = 0.45, opportunism = 0.50, risk_tolerance = 0.65 }
+character = { expand_drive = 0.85, upgrade_drive = 0.50, greed = 0.50, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, preservation = 0.45, opportunism = 0.50, risk_tolerance = 0.65 }
 
 [[archetypes]]
 id = "tempo_hybrid"
 weight = 1.2
 role = { turret_share = 0.40, target_speed = 110.0, army_mix = [0.15, 0.55, 0.30], turret_reserve_sec = 4.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.65, upgrade_drive = 0.65, greed = 0.55, mobility_drive = 0.60, tech_rush = 0.65, aggression = 0.65, surgical_focus = 0.60, preservation = 0.60, opportunism = 0.65, risk_tolerance = 0.55 }
+character = { expand_drive = 0.65, upgrade_drive = 0.65, greed = 0.55, mobility_drive = 0.60, tech_rush = 0.65, aggression = 0.65, preservation = 0.60, opportunism = 0.65, risk_tolerance = 0.55 }
 
 [[archetypes]]
 id = "border_bully"
 weight = 1.0
 role = { turret_share = 0.55, target_speed = 115.0, army_mix = [0.25, 0.45, 0.30], turret_reserve_sec = 5.0, uses_reinforce = true, prefer_border_camp = true, prefer_node_snipe = false }
-character = { expand_drive = 0.65, upgrade_drive = 0.60, greed = 0.45, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, surgical_focus = 0.55, preservation = 0.45, opportunism = 0.75, risk_tolerance = 0.70 }
+character = { expand_drive = 0.65, upgrade_drive = 0.60, greed = 0.45, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, preservation = 0.45, opportunism = 0.75, risk_tolerance = 0.70 }
 
 [[archetypes]]
 id = "opportunist"
 weight = 1.0
 role = { turret_share = 0.30, target_speed = 130.0, army_mix = [0.30, 0.50, 0.20], turret_reserve_sec = 4.0, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_drive = 0.70, tech_rush = 0.60, aggression = 0.50, surgical_focus = 0.65, preservation = 0.75, opportunism = 0.95, risk_tolerance = 0.30 }
+character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_drive = 0.70, tech_rush = 0.60, aggression = 0.50, preservation = 0.75, opportunism = 0.95, risk_tolerance = 0.30 }
 
 [[archetypes]]
 id = "node_sniper"
 weight = 0.9
 role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.50, 0.35, 0.15], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
-character = { expand_drive = 0.50, upgrade_drive = 0.75, greed = 0.50, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, surgical_focus = 0.95, preservation = 0.65, opportunism = 0.60, risk_tolerance = 0.45 }
+character = { expand_drive = 0.50, upgrade_drive = 0.75, greed = 0.50, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.60, risk_tolerance = 0.45 }
 
 [[archetypes]]
 id = "greedy_turtle"
 weight = 0.9
 role = { turret_share = 0.70, target_speed = 0.0, army_mix = [0.10, 0.50, 0.40], turret_reserve_sec = 8.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.60, upgrade_drive = 0.85, greed = 0.90, mobility_drive = 0.30, tech_rush = 0.70, aggression = 0.30, surgical_focus = 0.50, preservation = 0.85, opportunism = 0.45, risk_tolerance = 0.25 }
+character = { expand_drive = 0.60, upgrade_drive = 0.85, greed = 0.90, mobility_drive = 0.30, tech_rush = 0.70, aggression = 0.30, preservation = 0.85, opportunism = 0.45, risk_tolerance = 0.25 }

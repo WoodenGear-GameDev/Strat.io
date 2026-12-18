@@ -1,10 +1,12 @@
 //! Обработка одного WebSocket-соединения игрока (`/ws`).
-//! Опирается на docs/network_and_meta.md §1:
+//! Опирается на docs/network_and_meta.md §1–§2:
 //! - лимит размера входящего WS-фрейма;
-//! - первый обязательный пакет `ClientMsg::Join` с проверкой `PROTOCOL_VERSION` и `DEV_BYPASS_AUTH`;
-//! - при закрытии WS отправляется `RoomEvent::Disconnect`.
+//! - первый обязательный пакет `ClientMsg::Join` с проверкой `PROTOCOL_VERSION` и подписи `join_token`;
+//! - приоритетная доставка служебных пакетов (`biased;` + дочитывание `control_rx` при закрытии),
+//!   чтобы `ServerMsg::GameOver` никогда не терялся при удалении игрока из комнаты.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use stratio_protocol::{ClientMsg, ErrorCode, PROTOCOL_VERSION, ServerMsg};
@@ -22,8 +24,11 @@ pub async fn handle_socket(
     mut socket: WebSocket,
     room_tx: mpsc::Sender<RoomEvent>,
     dev_bypass_auth: bool,
+    internal_secret: Option<Arc<str>>,
 ) {
-    let Some(nickname) = perform_handshake(&mut socket, dev_bypass_auth).await else {
+    let Some(nickname) =
+        perform_handshake(&mut socket, dev_bypass_auth, internal_secret.as_deref()).await
+    else {
         return;
     };
 
@@ -63,9 +68,34 @@ pub async fn handle_socket(
         return;
     }
 
-    // Единый цикл сессии: одновременно читаем команды клиента и отправляем ответы + снапшоты.
+    // Единый цикл сессии с приоритетом `control_rx` (`biased;`):
+    // разовые пакеты (`GameOver`, `ActionError`, `Pong`) всегда уходят раньше закрытия `snapshot_rx`.
     loop {
         tokio::select! {
+            biased;
+            Some(bytes) = receiver.control_rx.recv() => {
+                if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                    break;
+                }
+            }
+            changed = receiver.snapshot_rx.changed() => {
+                if changed.is_err() {
+                    // Комната удалила сессию (например, после `GameOver`) — дочитываем все
+                    // оставшиеся пакеты из `control_rx`, чтобы `GameOver` гарантированно ушёл в сокет.
+                    while let Ok(bytes) = receiver.control_rx.try_recv() {
+                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    break;
+                }
+                let maybe_bytes = receiver.snapshot_rx.borrow_and_update().clone();
+                if let Some(bytes) = maybe_bytes
+                    && socket.send(Message::Binary(bytes.into())).await.is_err()
+                {
+                    break;
+                }
+            }
             incoming = socket.recv() => {
                 match incoming {
                     Some(Ok(Message::Binary(bytes))) => {
@@ -82,36 +112,37 @@ pub async fn handle_socket(
                     Some(Ok(_)) => {}
                 }
             }
-            Some(bytes) = receiver.control_rx.recv() => {
-                if socket.send(Message::Binary(bytes.into())).await.is_err() {
-                    break;
-                }
-            }
-            changed = receiver.snapshot_rx.changed() => {
-                if changed.is_err() {
-                    break;
-                }
-                let maybe_bytes = receiver.snapshot_rx.borrow_and_update().clone();
-                if let Some(bytes) = maybe_bytes
-                    && socket.send(Message::Binary(bytes.into())).await.is_err()
-                {
-                    break;
-                }
-            }
         }
     }
 
     let _ = room_tx.send(RoomEvent::Disconnect { player_id }).await;
 }
 
-/// Ждёт первый бинарный пакет `ClientMsg::Join` с таймаутом `HANDSHAKE_TIMEOUT`,
-/// сверяет `PROTOCOL_VERSION` и извлекает ник.
-async fn perform_handshake(socket: &mut WebSocket, dev_bypass_auth: bool) -> Option<String> {
-    let Ok(Some(Ok(Message::Binary(bytes)))) =
-        tokio::time::timeout(HANDSHAKE_TIMEOUT, socket.recv()).await
-    else {
-        return None;
+/// Ждёт первый бинарный пакет `ClientMsg::Join` в пределах `HANDSHAKE_TIMEOUT`,
+/// отвечает на промежуточные WS `Ping`, сверяет `PROTOCOL_VERSION` и проверяет `join_token`.
+async fn perform_handshake(
+    socket: &mut WebSocket,
+    dev_bypass_auth: bool,
+    internal_secret: Option<&str>,
+) -> Option<String> {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+    let bytes = loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(remaining, socket.recv()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => break bytes,
+            Ok(Some(Ok(Message::Ping(payload)))) => {
+                if socket.send(Message::Pong(payload)).await.is_err() {
+                    return None;
+                }
+            }
+            Ok(Some(Ok(Message::Pong(_)))) => continue,
+            _ => return None,
+        }
     };
+
     let Ok(ClientMsg::Join {
         protocol_version,
         join_token,
@@ -125,18 +156,25 @@ async fn perform_handshake(socket: &mut WebSocket, dev_bypass_auth: bool) -> Opt
         return None;
     }
 
-    if !dev_bypass_auth {
-        send_error(socket, ErrorCode::Unauthorized).await;
-        return None;
+    if dev_bypass_auth {
+        let trimmed = join_token.trim();
+        let nickname = if trimmed.is_empty() {
+            "Player".to_string()
+        } else {
+            trimmed.chars().take(24).collect()
+        };
+        return Some(nickname);
     }
 
-    let trimmed = join_token.trim();
-    let nickname = if trimmed.is_empty() {
-        "Player".to_string()
-    } else {
-        trimmed.chars().take(24).collect()
+    let Some(secret) = internal_secret else {
+        send_error(socket, ErrorCode::Unauthorized).await;
+        return None;
     };
-    Some(nickname)
+    let Ok(claims) = stratio_protocol::verify_join_token(&join_token, secret) else {
+        send_error(socket, ErrorCode::Unauthorized).await;
+        return None;
+    };
+    Some(claims.nickname)
 }
 
 /// Отправляет разовый `ServerMsg::ActionError` перед закрытием соединения.

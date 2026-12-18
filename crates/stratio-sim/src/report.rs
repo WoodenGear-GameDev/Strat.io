@@ -82,81 +82,56 @@ pub fn aggregate(
 
     let mut archetypes = Vec::with_capacity(arch_count);
     for i in 0..arch_count {
-        let spawns: u32 = results.iter().map(|r| r.archetypes[i].spawns).sum();
-        let kills: u32 = results.iter().map(|r| r.archetypes[i].kills).sum();
-        let deaths: u32 = results.iter().map(|r| r.archetypes[i].deaths).sum();
-        let alive: u64 = results.iter().map(|r| r.archetypes[i].alive_ticks).sum();
-        let combat: u64 = results.iter().map(|r| r.archetypes[i].combat_ticks).sum();
-        let top3: u64 = results.iter().map(|r| r.archetypes[i].top3_ticks).sum();
-        let speed_sum: f64 = results.iter().map(|r| r.archetypes[i].speed_sum).sum();
+        let (mut spawns, mut kills, mut deaths) = (0u32, 0u32, 0u32);
+        let (mut alive, mut combat, mut top3, mut lv3_t) = (0u64, 0u64, 0u64, 0u64);
+        let mut speed_sum = 0.0f64;
+        let mut lv3_sums = [0u64; 5];
+        let mut dmg_sums = [0.0f64; 6];
+        let mut kill_matrix = vec![0u32; arch_count];
+        let mut scores = Vec::new();
+        for r in results {
+            let a = &r.archetypes[i];
+            spawns += a.spawns;
+            kills += a.kills;
+            deaths += a.deaths;
+            alive += a.alive_ticks;
+            combat += a.combat_ticks;
+            top3 += a.top3_ticks;
+            lv3_t += a.lv3_ticks;
+            speed_sum += a.speed_sum;
+            scores.extend_from_slice(&a.final_scores);
+            for k in 0..5 {
+                lv3_sums[k] += a.lv3_buildings_sum[k];
+            }
+            for k in 0..6 {
+                dmg_sums[k] += a.damage_by_source[k];
+            }
+            for j in 0..arch_count {
+                kill_matrix[j] += a.kill_matrix[j];
+            }
+        }
 
-        let avg_slots = if total_ticks > 0 {
-            (alive as f64 / total_ticks as f64) as f32
-        } else {
-            0.0
-        };
+        let avg_slots = if total_ticks > 0 { (alive as f64 / total_ticks as f64) as f32 } else { 0.0 };
         let top3_pct = if total_ticks > 0 {
             ((top3 as f64) * 100.0 / (total_ticks as f64 * 3.0)) as f32
         } else {
             0.0
         };
-        let top3_per_slot_pct = if avg_slots > 0.01 {
-            top3_pct / avg_slots
-        } else {
-            0.0
-        };
-        let combat_pct = if alive > 0 {
-            ((combat as f64) * 100.0 / alive as f64) as f32
-        } else {
-            0.0
-        };
-        let avg_speed = if alive > 0 {
-            (speed_sum / alive as f64) as f32
-        } else {
-            0.0
-        };
-        let kd = if deaths > 0 {
-            kills as f32 / deaths as f32
-        } else {
-            kills as f32
-        };
-
-        let mut scores: Vec<f32> = results
-            .iter()
-            .flat_map(|r| r.archetypes[i].final_scores.iter().copied())
-            .collect();
+        let top3_per_slot_pct = if avg_slots > 0.01 { top3_pct / avg_slots } else { 0.0 };
+        let combat_pct = if alive > 0 { ((combat as f64) * 100.0 / alive as f64) as f32 } else { 0.0 };
+        let avg_speed = if alive > 0 { (speed_sum / alive as f64) as f32 } else { 0.0 };
+        let kd = if deaths > 0 { kills as f32 / deaths as f32 } else { kills as f32 };
         let med_score = compute_quantiles(&mut scores).p50;
 
-        let lv3_t: u64 = results.iter().map(|r| r.archetypes[i].lv3_ticks).sum();
         let lv3_div = lv3_t.max(1) as f64;
-        let lv3_build = [
-            (results.iter().map(|r| r.archetypes[i].lv3_turrets_sum).sum::<u64>() as f64 / lv3_div) as f32,
-            (results.iter().map(|r| r.archetypes[i].lv3_barracks_sum).sum::<u64>() as f64 / lv3_div) as f32,
-            (results.iter().map(|r| r.archetypes[i].lv3_gens_sum).sum::<u64>() as f64 / lv3_div) as f32,
-            (results.iter().map(|r| r.archetypes[i].lv3_nodes_sum).sum::<u64>() as f64 / lv3_div) as f32,
-            (results.iter().map(|r| r.archetypes[i].lv3_engines_sum).sum::<u64>() as f64 / lv3_div) as f32,
-        ];
+        let lv3_build = lv3_sums.map(|s| (s as f64 / lv3_div) as f32);
 
-        let mut dmg_sums = [0.0f64; 6];
-        for r in results {
-            for k in 0..6 {
-                dmg_sums[k] += r.archetypes[i].damage_by_source[k];
-            }
-        }
         let total_dmg: f64 = dmg_sums.iter().sum();
-        let mut damage_share_pct = [0.0f32; 6];
-        if total_dmg > 0.0 {
-            for k in 0..6 {
-                damage_share_pct[k] = ((dmg_sums[k] * 100.0) / total_dmg) as f32;
-            }
-        }
-
-        let mut kill_matrix = vec![0u32; arch_count];
-        for r in results {
-            for j in 0..arch_count {
-                kill_matrix[j] += r.archetypes[i].kill_matrix[j];
-            }
-        }
+        let damage_share_pct = if total_dmg > 0.0 {
+            dmg_sums.map(|d| ((d * 100.0) / total_dmg) as f32)
+        } else {
+            [0.0; 6]
+        };
 
         archetypes.push(ArchetypeReport {
             id: balance.ai.archetypes[i].id.clone(),

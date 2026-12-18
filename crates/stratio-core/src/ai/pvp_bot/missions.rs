@@ -5,13 +5,14 @@
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
-use crate::building::{BuildingKind, SlotId};
+use crate::arena;
+use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::drone::{DroneKind, SquadOrder, SquadTarget};
-use crate::movement;
-use crate::world::{GameCommand, PlayerBase};
+use crate::drone;
+use crate::types::{BuildingKind, DroneKind, SlotId};
+use crate::world::{PlayerBase, SquadOrder, SquadTarget};
 
-use super::BotMemory;
+use super::memory::BotMemory;
 use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
 
 /// Шаг поворота угла патрульной разведки кольца (в радианах, ~54°).
@@ -55,7 +56,7 @@ pub fn pick_action(
     let garrison_count = view.my_drones.len().saturating_sub(squad_drones.len());
 
     // 1. Принудительный отзыв из запретного нижнего кольца на Ядре `Lv2–3`.
-    let min_border = movement::min_ring_border(base.grid.hq_level(), balance);
+    let min_border = arena::min_ring_border(base.grid.hq_level(), balance);
     if min_border > 0.0 && !squad_drones.is_empty() {
         let center = squad_centroid(&squad_drones, base);
         let max_depth = max_inner_ring_depth(arch, balance);
@@ -75,10 +76,11 @@ pub fn pick_action(
         let enemy_local = enemy_power_near(&view.enemy_drones, center, tac.retreat_scan_radius, balance);
         let r_range = tac.retreat_power_ratio_range;
         let retreat_ratio = r_range[0] + (r_range[1] - r_range[0]) * ch.aggression;
+        let squad_supply = drones_supply(&squad_drones, balance);
         let siege_depleted = matches!(
             mem.mission,
             SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
-        ) && squad_drones.len() < tac.siege_min_squad_drones;
+        ) && squad_supply < tac.siege_min_squad_drones;
         if enemy_local > my_power * retreat_ratio || siege_depleted {
             return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
         }
@@ -143,16 +145,19 @@ fn evaluate_best_mission(
     let ch = &arch.character;
     let tac = &balance.ai.tactics;
     let hq_lv = base.grid.hq_level();
-    let supply_cap = total_supply_cap(base, balance).max(1);
+    // Сравниваем занятый `used_supply` с `supply_cap` в одних единицах supply
+    // (а не количество голов — иначе Титаны с `supply_cost = 3` не могли набрать `min_wave`).
+    let supply_cap = drone::total_supply_cap(&base.grid, balance).max(1) as usize;
+    let used_supply = drones_supply(&view.my_drones, balance);
     let wave_r = tac.wave_ready_ratio_range;
-    let min_wave = if hq_lv == 1 {
+    let min_wave_supply = if hq_lv == 1 {
         2usize
     } else {
         let ratio = wave_r[1] - (wave_r[1] - wave_r[0]) * ch.aggression;
         ((supply_cap as f32) * ratio).round().max(3.0) as usize
     };
     let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
-    let wave_ready = view.my_drones.len() >= min_wave || (in_field && view.my_drones.len() >= 2);
+    let wave_ready = used_supply >= min_wave_supply || (in_field && used_supply >= 2);
     let my_power = drones_power(&view.my_drones, balance);
     let has_ranged = view.my_drones.iter().any(|d| d.kind != DroneKind::Raider);
 
@@ -165,7 +170,7 @@ fn evaluate_best_mission(
     }
 
     // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа).
-    let min_border = movement::min_ring_border(hq_lv, balance);
+    let min_border = arena::min_ring_border(hq_lv, balance);
     let max_depth = max_inner_ring_depth(arch, balance);
     let shooter_supply = balance.drones.shooter.supply_cost as usize;
     // При `!has_ranged` все живые дроны — Рейдеры (`supply_cost = 1`), поэтому `len()` равен занятому supply.
@@ -280,8 +285,15 @@ fn execute_mission(
             None
         }
         SquadMission::ContestBeacon { attractor_id } => {
-            let attr = view.attractors.iter().find(|a| a.id == attractor_id)?;
-            issue_point_order(base, mem, attr.pos, tac, force_resend)
+            let _attr = view.attractors.iter().find(|a| a.id == attractor_id)?;
+            if !force_resend
+                && base.squad.order.is_targeting_attractor(attractor_id)
+                && mem.last_order_age_sec < tac.order_antispam_sec
+            {
+                return None;
+            }
+            mem.last_order_age_sec = 0.0;
+            Some(GameCommand::SquadOrderAttractor { attractor_id })
         }
         SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
             let is_hive = matches!(mem.mission, SquadMission::RaidHive { .. });
@@ -289,17 +301,7 @@ fn execute_mission(
             if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id)
                 && let Some(slot) = pick_visible_target_module(vb, view, arch, is_hive, balance)
             {
-                let already = matches!(
-                    base.squad.order,
-                    SquadOrder::Active {
-                        target: SquadTarget::Entity {
-                            target_player_id,
-                            slot: cur_slot,
-                            ..
-                        },
-                        ..
-                    } if target_player_id == target_id && cur_slot == slot
-                );
+                let already = base.squad.order.is_targeting_entity(target_id, Some(slot));
                 if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
                     return None;
                 }
@@ -453,7 +455,7 @@ fn pick_scout_point(
     balance: &BalanceConfig,
 ) -> Point {
     let hq_lv = view.me.grid.hq_level();
-    let min_r = movement::min_ring_border(hq_lv, balance);
+    let min_r = arena::min_ring_border(hq_lv, balance);
     let max_r = match hq_lv {
         1 => balance.world.ring1_radius,
         2 => balance.world.ring2_radius,
@@ -482,7 +484,7 @@ fn pick_scout_point(
     let radius = if arch.role.prefer_border_camp && min_r > 0.0 {
         min_r + 120.0
     } else {
-        movement::equilibrium_radius(hq_lv, balance)
+        arena::equilibrium_radius(hq_lv, balance)
     };
     Point {
         x: radius * mem.scout_angle.cos(),
@@ -516,7 +518,7 @@ fn should_auto_reinforce(
     let Some(pos) = target_pos else {
         return false;
     };
-    let min_border = movement::min_ring_border(view.me.grid.hq_level(), balance);
+    let min_border = arena::min_ring_border(view.me.grid.hq_level(), balance);
     if min_border <= 0.0 {
         return true;
     }
@@ -583,7 +585,7 @@ fn current_target_hp_ratio(view: &BotView<'_>, mem: &BotMemory) -> Option<f32> {
     }
 }
 
-fn enemy_power_near(
+pub(super) fn enemy_power_near(
     enemies: &[VisibleDrone],
     center: Point,
     radius: f32,
@@ -603,12 +605,10 @@ fn drones_power(drones: &[VisibleDrone], balance: &BalanceConfig) -> f32 {
         .sum()
 }
 
-fn total_supply_cap(base: &PlayerBase, balance: &BalanceConfig) -> usize {
-    base.grid
-        .buildings()
-        .values()
-        .filter(|b| b.kind == BuildingKind::Barracks)
-        .map(|b| balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap as usize)
+fn drones_supply(drones: &[VisibleDrone], balance: &BalanceConfig) -> usize {
+    drones
+        .iter()
+        .map(|d| balance.drones.spec(d.kind).supply_cost as usize)
         .sum()
 }
 

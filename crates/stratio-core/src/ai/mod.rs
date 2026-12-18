@@ -1,18 +1,16 @@
 //! Модуль ИИ: директор заполнения комнаты, системные Ульи и PvP-боты.
 //! Опирается на docs/architecture.md §9: `AiState` хранится отдельно от `WorldState`,
-//! а все изменения жизненного цикла комнаты идут строго через `RoomAction`.
+//! читает мир строго в режиме read-only и возвращает только `(GameCommand, RoomAction)`.
 
 mod director;
-pub mod hive;
+mod hive;
 mod pvp_bot;
 
+use crate::command::GameCommand;
 use crate::config::BalanceConfig;
-use crate::world::{GameCommand, RoomAction, WorldState};
+use crate::world::{RoomAction, WorldState};
 
-/// Дефолтный сид ИИ для `AiState::new` (обратная совместимость без явного сида).
-const DEFAULT_AI_SEED: u64 = 1;
-
-/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game`).
+/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game` и `stratio-sim`).
 pub struct AiState {
     director: director::DirectorState,
     hive: hive::HiveState,
@@ -20,11 +18,6 @@ pub struct AiState {
 }
 
 impl AiState {
-    /// Создаёт начальное состояние ИИ и директора с дефолтным сидом (`DEFAULT_AI_SEED`).
-    pub fn new(balance: &BalanceConfig) -> Self {
-        Self::with_seed(balance, DEFAULT_AI_SEED)
-    }
-
     /// Создаёт начальное состояние ИИ и директора с заданным детерминированным сидом матча.
     pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         Self {

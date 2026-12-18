@@ -1,16 +1,14 @@
 //! Граница честного восприятия PvP-бота (`docs/network_and_meta.md` §3).
 //! Это единственный модуль внутри `ai/pvp_bot/`, который принимает `&WorldState`.
-//! Он фильтрует арену строго через `movement::collect_player_vision` с запасом `server_fog_pad`
-//! (1-в-1 с `stratio-game/src/visibility/fog.rs`) и обновляет личную память `SeenBase`.
+//! Фильтрация арены идёт строго через `crate::vision` (единый источник правды с сервером).
 
 use std::collections::BTreeMap;
 
-use crate::building::{BuildingKind, SlotId};
-use crate::combat;
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::drone::{DroneKind, DroneState};
-use crate::movement::{self, VisionArea};
-use crate::world::{PlayerBase, WorldState};
+use crate::types::{BuildingKind, DroneKind, SlotId};
+use crate::vision::{self, VisionArea};
+use crate::world::{DroneState, PlayerBase, WorldState};
 
 /// Именованная точка на арене (вместо кортежей `(f32, f32)`).
 #[derive(Clone, Copy)]
@@ -30,6 +28,7 @@ pub struct VisibleModule {
 /// Один видимый дрон (свой либо чужой, прошедший фильтр тумана войны).
 #[derive(Clone, Copy)]
 pub struct VisibleDrone {
+    pub owner_id: u32,
     pub kind: DroneKind,
     pub state: DroneState,
     pub pos: Point,
@@ -46,14 +45,13 @@ pub struct VisibleAttractor {
     pub is_active: bool,
 }
 
-/// Видимая прямо сейчас чужая база (прошедшая фильтр `movement::collect_player_vision + server_fog_pad`).
+/// Видимая прямо сейчас чужая база (прошедшая фильтр `vision::collect_player_vision + server_fog_pad`).
 pub struct VisibleBase {
     pub id: u32,
     pub pos: Point,
     /// `true`, только если сам центр/слот Ядра `(0, 0)` находится в круге обзора.
     pub center_visible: bool,
-    /// Уровень Ядра доступен только когда виден слот Ядра (`center_visible == true`),
-    /// чтобы краевой обзор не подглядывал уровень скрытого Ядра.
+    /// Уровень Ядра доступен только когда виден слот Ядра (`center_visible == true`).
     pub hq_level: Option<u8>,
     pub zone_radius: f32,
     pub is_hive: bool,
@@ -82,8 +80,7 @@ pub struct SeenBase {
 }
 
 /// Отфильтрованный срез мира для одного PvP-бота.
-/// Все модули принятия решений (`economy_ai`, `builder`, `missions`, `turrets`, `mobility`)
-/// работают строго с `&BotView` и не имеют доступа к `&WorldState`.
+/// Все модули принятия решений работают строго с `&BotView` и не имеют доступа к `&WorldState`.
 pub struct BotView<'a> {
     pub me: &'a PlayerBase,
     pub vision: Vec<VisionArea>,
@@ -106,7 +103,7 @@ pub fn build_view<'a>(
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> BotView<'a> {
-    let vision = movement::collect_player_vision(
+    let vision_areas = vision::collect_player_vision(
         me.id,
         me.x,
         me.y,
@@ -115,9 +112,9 @@ pub fn build_view<'a>(
         balance,
     );
     let pad = balance.world.server_fog_pad;
-    let (my_drones, enemy_drones) = collect_visible_drones(world, me.id, &vision, pad);
-    let visible_bases = collect_visible_bases(world, me, &vision, pad, balance);
-    update_seen_bases(world, &visible_bases, &vision, pad, seen_bases, dt_sec, balance);
+    let (my_drones, enemy_drones) = collect_visible_drones(world, me.id, &vision_areas, pad);
+    let visible_bases = collect_visible_bases(world, me, &enemy_drones, &vision_areas, pad, balance);
+    update_seen_bases(world, &visible_bases, &vision_areas, pad, seen_bases, dt_sec, balance);
 
     let attractors = world
         .attractors
@@ -138,12 +135,20 @@ pub fn build_view<'a>(
         .iter()
         .map(|spot| Point { x: spot.x, y: spot.y })
         .collect();
-    let top_leaders = collect_top_leader_points(world, me.id, balance);
-    let intruder_pings = collect_intruder_ping_points(world, me.id, balance);
+    let top_leaders = vision::collect_top_leaders(world, balance)
+        .into_iter()
+        .filter(|leader| leader.player_id != me.id)
+        .map(|leader| Point { x: leader.x, y: leader.y })
+        .collect();
+    let intruder_pings = vision::collect_intruder_pings(world, balance)
+        .into_iter()
+        .filter(|ping| ping.owner_id != me.id)
+        .map(|ping| Point { x: ping.x, y: ping.y })
+        .collect();
 
     BotView {
         me,
-        vision,
+        vision: vision_areas,
         my_drones,
         enemy_drones,
         visible_bases,
@@ -170,31 +175,25 @@ pub fn turret_power_of_level(level: u8, balance: &BalanceConfig) -> f32 {
     balance.ai.tactics.turret_power[idx]
 }
 
-/// Проверяет попадание точки `(x, y)` в круги обзора игрока с учётом `server_fog_pad`.
-pub fn is_point_visible(x: f32, y: f32, vision: &[VisionArea], pad: f32) -> bool {
-    vision
-        .iter()
-        .any(|area| (x - area.x).hypot(y - area.y) <= area.radius + pad)
-}
-
 /// Собирает всех своих дронов и только видимых вражеских дронов (`vision + pad`).
 fn collect_visible_drones(
     world: &WorldState,
     my_id: u32,
-    vision: &[VisionArea],
+    vision_areas: &[VisionArea],
     pad: f32,
 ) -> (Vec<VisibleDrone>, Vec<VisibleDrone>) {
     let mut mine = Vec::new();
     let mut enemies = Vec::new();
     for d in &world.drones.items {
         let entry = VisibleDrone {
+            owner_id: d.owner_id,
             kind: d.kind,
             state: d.state,
             pos: Point { x: d.x, y: d.y },
         };
         if d.owner_id == my_id {
             mine.push(entry);
-        } else if is_point_visible(d.x, d.y, vision, pad) {
+        } else if vision::is_point_visible(d.x, d.y, vision_areas, pad) {
             enemies.push(entry);
         }
     }
@@ -205,7 +204,8 @@ fn collect_visible_drones(
 fn collect_visible_bases(
     world: &WorldState,
     me: &PlayerBase,
-    vision: &[VisionArea],
+    enemy_drones: &[VisibleDrone],
+    vision_areas: &[VisionArea],
     pad: f32,
     balance: &BalanceConfig,
 ) -> Vec<VisibleBase> {
@@ -216,7 +216,7 @@ fn collect_visible_bases(
         if other_id == me.id {
             continue;
         }
-        let center_visible = is_point_visible(other.x, other.y, vision, pad);
+        let center_visible = vision::is_point_visible(other.x, other.y, vision_areas, pad);
         let mut visible_modules = Vec::new();
         let mut visible_turret_count = 0usize;
         let mut visible_engine_count = 0usize;
@@ -228,8 +228,8 @@ fn collect_visible_bases(
         let mut vis_y_sum = 0.0_f32;
 
         for (&slot, b) in other.grid.buildings() {
-            let (bx, by) = combat::building_world_pos(other, slot, hex_size);
-            if !is_point_visible(bx, by, vision, pad) {
+            let (bx, by) = arena::slot_world_pos(other.x, other.y, slot, hex_size);
+            if !vision::is_point_visible(bx, by, vision_areas, pad) {
                 continue;
             }
             let ratio = if b.max_hp > 0.0 { b.hp / b.max_hp } else { 1.0 };
@@ -273,14 +273,13 @@ fn collect_visible_bases(
             }
         };
         let perceived_hq_level = center_visible.then(|| other.grid.hq_level());
-        let perceived_zr = movement::zone_radius(perceived_hq_level.unwrap_or(1), balance);
+        let perceived_zr = arena::zone_radius(perceived_hq_level.unwrap_or(1), balance);
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
         let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
-        for d in &world.drones.items {
+        for d in enemy_drones {
             if d.owner_id == other_id
-                && (d.x - perceived_pos.x).hypot(d.y - perceived_pos.y) <= def_r
-                && is_point_visible(d.x, d.y, vision, pad)
+                && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
             {
                 defense_power += drone_power(d.kind, balance);
             }
@@ -312,58 +311,12 @@ fn collect_visible_bases(
     result
 }
 
-/// Легальное исключение Топ-3: строго координаты `(x, y)` 3 лучших не-Ульев (без `player_id` и щита).
-fn collect_top_leader_points(
-    world: &WorldState,
-    my_id: u32,
-    balance: &BalanceConfig,
-) -> Vec<Point> {
-    let min_score = balance.world.minimap_leader_min_score;
-    let mut ranked: Vec<&PlayerBase> = world
-        .bases
-        .values()
-        .filter(|b| !b.is_hive() && b.score >= min_score)
-        .collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-    ranked
-        .into_iter()
-        .take(3)
-        .filter(|b| b.id != my_id)
-        .map(|b| Point { x: b.x, y: b.y })
-        .collect()
-}
-
-/// Легальное исключение `intruder_ping`: координаты высокотировых дронов во внутренних кольцах.
-fn collect_intruder_ping_points(
-    world: &WorldState,
-    my_id: u32,
-    balance: &BalanceConfig,
-) -> Vec<Point> {
-    let mut pings = Vec::new();
-    for d in &world.drones.items {
-        if d.owner_id == my_id {
-            continue;
-        }
-        let Some(owner) = world.bases.get(&d.owner_id) else {
-            continue;
-        };
-        if owner.combat.shield.is_ring_pressure_immune() {
-            continue;
-        }
-        let min_border = movement::min_ring_border(owner.grid.hq_level(), balance);
-        if min_border > 0.0 && d.x.hypot(d.y) < min_border {
-            pings.push(Point { x: d.x, y: d.y });
-        }
-    }
-    pings
-}
-
 /// Обновляет память тумана войны: старит записи по `memory_ttl_sec`, мгновенно очищает пустые
 /// точки в прямом обзоре и не затирает известные данные при частичном обзоре края базы.
 fn update_seen_bases(
     world: &WorldState,
     visible_bases: &[VisibleBase],
-    vision: &[VisionArea],
+    vision_areas: &[VisionArea],
     pad: f32,
     seen_bases: &mut BTreeMap<u32, SeenBase>,
     dt_sec: f32,
@@ -375,12 +328,11 @@ fn update_seen_bases(
         if entry.age_sec > ttl {
             return false;
         }
-        // Если последняя известная точка попала в прямой обзор, проверяем, стоит ли там база.
-        if is_point_visible(entry.pos.x, entry.pos.y, vision, pad) {
+        if vision::is_point_visible(entry.pos.x, entry.pos.y, vision_areas, pad) {
             let still_there = visible_bases.iter().any(|vb| {
                 vb.id == other_id
                     && (vb.pos.x - entry.pos.x).hypot(vb.pos.y - entry.pos.y)
-                        <= movement::zone_radius(entry.hq_level, balance) + pad
+                        <= arena::zone_radius(entry.hq_level, balance) + pad
             });
             still_there && world.bases.contains_key(&other_id)
         } else {

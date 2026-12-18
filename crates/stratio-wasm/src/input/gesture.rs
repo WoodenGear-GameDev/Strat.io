@@ -3,8 +3,8 @@
 
 use std::collections::HashSet;
 
-use stratio_core::building::SlotId;
-use stratio_core::movement::VisionArea;
+use stratio_core::types::SlotId;
+use stratio_core::vision::VisionArea;
 
 use crate::camera::Camera;
 
@@ -79,6 +79,12 @@ impl GestureTracker {
 
     pub fn is_pinch(&self) -> bool {
         matches!(self.kind, GestureKind::Pinch { .. })
+    }
+
+    /// Полностью сбрасывает активные указатели и текущий жест (при переподключении/сбросе матча).
+    pub fn clear(&mut self) {
+        self.active.clear();
+        self.kind = GestureKind::Idle;
     }
 
     /// Регистрирует нажатие указателя. Если `brush_world == Some((wx, wy))` и это 1-й указатель,

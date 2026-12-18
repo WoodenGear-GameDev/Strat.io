@@ -1,10 +1,12 @@
 //! Поясная раскладка зданий PvP-бота и безопасный выбор слота для осознанной продажи (`Sell`).
 //! Работает строго поверх `&BaseGrid` и `&BotView` (без доступа к `&WorldState`).
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::BTreeSet;
 
-use crate::building::{self, BaseGrid, BuildingKind, SlotId};
+use crate::building::{self, BaseGrid};
 use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
+use crate::pve;
+use crate::types::{BuildingKind, SlotId};
 
 use super::perception::{BotView, Point};
 
@@ -48,8 +50,7 @@ pub fn pick_packed_generator_slot(grid: &BaseGrid, hex_size: f32) -> Option<Slot
 
 /// Ставит Турель на внешний периметр базы с разносом от уже стоящих Турелей.
 pub fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    let existing = collect_kind_positions(grid, BuildingKind::Turret, hex_size);
-    pick_spaced_outer_slot(grid, BuildingKind::Turret, &existing, hex_size)
+    pve::pick_spaced_outer_slot(grid, BuildingKind::Turret, hex_size)
 }
 
 /// Ставит Узел на внешний гекс с разносом от уже стоящих Узлов,
@@ -151,7 +152,7 @@ pub fn count_free_full_hexes(grid: &BaseGrid) -> usize {
 /// - Генератор рассматривается, только если он единственный живой ромб в своём гексе;
 /// - под `Node` пропускает внутренние слоты с нулевым приростом `open_hexes` и предпочитает край с максимумом новых гексов;
 /// - учитывает `turret_share` архетипа в `keep_cost` Турели/Казармы;
-/// - проверяет связность BFS от Ядра `(0, 0)`, чтобы продажа не вызвала каскадное обрушение.
+/// - проверяет связность через `building::is_safe_to_sell` (единый BFS ядра).
 pub fn pick_safe_sell_slot_for_full_hex(
     grid: &BaseGrid,
     desired_kind: BuildingKind,
@@ -183,7 +184,7 @@ pub fn pick_safe_sell_slot_for_full_hex(
         } else {
             0
         };
-        if !is_safe_to_sell(grid, slot) {
+        if !building::is_safe_to_sell(grid, slot) {
             continue;
         }
         let keep_cost = match b.kind {
@@ -214,33 +215,6 @@ fn count_new_open_hexes(grid: &BaseGrid, coord: AxialCoord, node_hex_radius: i32
         .count()
 }
 
-/// Возвращает `true`, если после удаления `removed_slot` все остальные живые модули
-/// базы остаются связными с Ядром `(0, 0)` (слот не является точкой сочленения).
-fn is_safe_to_sell(grid: &BaseGrid, removed_slot: SlotId) -> bool {
-    let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
-    if removed_slot == hq_slot || !grid.has_building(hq_slot) {
-        return false;
-    }
-
-    let expected_remaining = grid.buildings().len().saturating_sub(1);
-    let mut visited: HashSet<SlotId> = HashSet::with_capacity(expected_remaining);
-    let mut queue: VecDeque<SlotId> = VecDeque::new();
-    visited.insert(hq_slot);
-    queue.push_back(hq_slot);
-
-    while let Some(current) = queue.pop_front() {
-        for neighbor in building::adjacent_live_slots(grid, current) {
-            if neighbor == removed_slot {
-                continue;
-            }
-            if visited.insert(neighbor) {
-                queue.push_back(neighbor);
-            }
-        }
-    }
-    visited.len() == expected_remaining
-}
-
 fn collect_kind_positions(grid: &BaseGrid, kind: BuildingKind, hex_size: f32) -> Vec<Point> {
     grid.buildings()
         .iter()
@@ -251,36 +225,6 @@ fn collect_kind_positions(grid: &BaseGrid, kind: BuildingKind, hex_size: f32) ->
         })
         .collect()
 }
-
-fn pick_spaced_outer_slot(
-    grid: &BaseGrid,
-    kind: BuildingKind,
-    existing: &[Point],
-    hex_size: f32,
-) -> Option<SlotId> {
-    let mut best: Option<SlotCandidate> = None;
-    for &coord in grid.open_hexes() {
-        let slot = SlotId::Full(coord);
-        if !building::can_place(grid, slot, kind) {
-            continue;
-        }
-        let (x, y) = grid::axial_to_pixel(coord, hex_size);
-        let min_other = if existing.is_empty() {
-            0.0
-        } else {
-            existing
-                .iter()
-                .map(|pt| (x - pt.x).hypot(y - pt.y))
-                .fold(f32::INFINITY, f32::min)
-        };
-        let score = x.hypot(y) + min_other;
-        if best.as_ref().is_none_or(|prev| score > prev.score) {
-            best = Some(SlotCandidate { slot, score });
-        }
-    }
-    best.map(|cand| cand.slot)
-}
-
 fn nearest_visible_base(view: &BotView<'_>) -> Option<Point> {
     view.visible_bases
         .iter()

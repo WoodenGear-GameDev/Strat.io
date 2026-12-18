@@ -1,15 +1,20 @@
 /**
  * Сцена PixiJS v8 (`GameStage`): арена в стиле прототипа (`#121316`, сетка 100 px, 3 кольца + `r_eq`),
- * полигональные периметры баз, линии связи Узлов, 6 зданий, 3 дрона, FX, туман войны и проброс ввода в Rust.
- * Никакой игровой логики в TS: 1 вызов `engine.step_frame(dtSec)` на кадр возвращает весь `FrameView`.
+ * полигональные периметры баз, линии связи Узлов, 6 зданий, 3 дрона, Аттракторы, FX, туман войны
+ * и проброс ввода в Rust. Ровно 1 вызов `engine.step_frame(dtSec)` на кадр возвращает весь `FrameView`.
  */
 import { type Application, Container, Graphics, Text } from "pixi.js";
-import type { ClientApp } from "../wasm-pkg/stratio_wasm";
-import { drawBuildings, drawDashedCircle } from "./buildings";
+import type {
+  ArenaConfigView,
+  BaseOverlayView,
+  ClientApp,
+  HoverSnapView,
+} from "../wasm-pkg/stratio_wasm";
+import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
-import { FxState } from "./fx";
-import type { ArenaConfig, BaseOverlayView, FrameView, HoverSnapView } from "./types";
+import { drawAttractors, FxState } from "./fx";
+import { drawDashedCircle, scalePoly } from "./primitives";
 
 const GRID_STEP_PX = 100;
 const HOVER_VALID_BUILD = 0x81c995;
@@ -19,10 +24,12 @@ const HOVER_SELL = 0xff7a92;
 
 export interface StageHandle {
   setOnOutgoing(callback: () => void): void;
+  setOnHudDirty(callback: () => void): void;
+  resetFx(): void;
 }
 
-export function mountStage(app: Application, engine: ClientApp): StageHandle {
-  return new GameStage(app, engine);
+export function mountStage(app: Application, engine: ClientApp, arena: ArenaConfigView): StageHandle {
+  return new GameStage(app, engine, arena);
 }
 
 class GameStage implements StageHandle {
@@ -42,14 +49,15 @@ class GameStage implements StageHandle {
   private readonly unitRhombuses: Float32Array[];
   private readonly hexSize: number;
   private onOutgoing: () => void = () => {};
+  private onHudDirty: () => void = () => {};
 
   constructor(
     private readonly app: Application,
     private readonly engine: ClientApp,
+    arena: ArenaConfigView,
   ) {
     this.unitHex = engine.unit_hex_vertices();
     this.unitRhombuses = [0, 1, 2].map((s) => engine.unit_rhombus_vertices(s));
-    const arena = engine.arena_config() as ArenaConfig;
     this.hexSize = arena.hex_size;
     this.fogOverlay = new FogOverlay(app.screen.width, app.screen.height);
 
@@ -69,6 +77,14 @@ class GameStage implements StageHandle {
 
   setOnOutgoing(callback: () => void): void {
     this.onOutgoing = callback;
+  }
+
+  setOnHudDirty(callback: () => void): void {
+    this.onHudDirty = callback;
+  }
+
+  resetFx(): void {
+    this.fxState.reset();
   }
 
   private bindEvents(): void {
@@ -99,6 +115,7 @@ class GameStage implements StageHandle {
       }
       if (this.engine.pointer_down(e.pointerId, sx, sy, e.pointerType, e.button)) {
         this.onOutgoing();
+        this.onHudDirty();
       }
     });
 
@@ -106,12 +123,14 @@ class GameStage implements StageHandle {
       const [sx, sy] = toPoint(e);
       if (this.engine.pointer_move(e.pointerId, sx, sy)) {
         this.onOutgoing();
+        this.onHudDirty();
       }
     });
 
     canvas.addEventListener("pointerup", (e) => {
       if (this.engine.pointer_up(e.pointerId, e.timeStamp)) {
         this.onOutgoing();
+        this.onHudDirty();
       }
     });
 
@@ -126,6 +145,7 @@ class GameStage implements StageHandle {
         e.preventDefault();
       }
       this.onOutgoing();
+      this.onHudDirty();
     });
     window.addEventListener("keyup", (e) => this.engine.key_up(e.code));
     window.addEventListener("blur", () => this.engine.clear_keys());
@@ -134,7 +154,7 @@ class GameStage implements StageHandle {
   }
 
   private renderFrame(dtSec: number): void {
-    const frame = this.engine.step_frame(dtSec) as FrameView;
+    const frame = this.engine.step_frame(dtSec);
     const { offset_x, offset_y, zoom } = frame.camera;
     this.world.position.set(offset_x, offset_y);
     this.world.scale.set(zoom);
@@ -154,25 +174,22 @@ class GameStage implements StageHandle {
     this.fxState.pushHitscanShots(frame.hitscan_shots);
     this.fxState.pushMeleeHits(frame.melee_hits, frame.drones);
     const meleeOffsets = this.fxState.step(dtSec);
-    const visionCircles = this.engine.vision_circles_flat();
 
     this.drawHover(frame.hover);
-    drawRouteArcs(this.routeLayer, this.engine.squad_target_arc(), this.engine.base_route_arc());
+    drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
     drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
-    this.fxState.draw(
-      this.fxLayer,
-      frame.shields,
-      frame.teleport,
-      visionCircles,
-      this.engine.attractors_flat(),
-    );
+
+    this.fxLayer.clear();
+    drawAttractors(this.fxLayer, frame.attractors);
+    this.fxState.draw(this.fxLayer, frame.shields, frame.teleport, frame.vision_circles);
+
     this.fogOverlay.draw(
       this.app.screen.width,
       this.app.screen.height,
       offset_x,
       offset_y,
       zoom,
-      visionCircles,
+      frame.vision_circles,
     );
   }
 
@@ -188,7 +205,7 @@ class GameStage implements StageHandle {
       for (let i = 0; i < o.hex_centers.length; i += 2) {
         const cx = o.hex_centers[i];
         const cy = o.hex_centers[i + 1];
-        const poly = scaledPoly(this.unitHex, cx, cy, this.hexSize);
+        const poly = scalePoly(this.unitHex, cx, cy, this.hexSize);
         if (o.is_mine && gridMode === 1) {
           const occupied = o.occupied_flags[i / 2] === 1;
           g.poly(poly)
@@ -203,7 +220,7 @@ class GameStage implements StageHandle {
             g.stroke({ width: 1, color: accent, alpha: 0.11 });
             if (gridMode === 2) {
               for (const rh of this.unitRhombuses) {
-                g.poly(scaledPoly(rh, cx, cy, this.hexSize)).stroke({ width: 1, color: accent, alpha: 0.24 });
+                g.poly(scalePoly(rh, cx, cy, this.hexSize)).stroke({ width: 1, color: accent, alpha: 0.24 });
               }
             }
           }
@@ -276,7 +293,7 @@ class GameStage implements StageHandle {
 
     // Новые открываемые гексы при превью Узла.
     for (let i = 0; i < snap.new_hex_centers.length; i += 2) {
-      const poly = scaledPoly(this.unitHex, snap.new_hex_centers[i], snap.new_hex_centers[i + 1], this.hexSize);
+      const poly = scalePoly(this.unitHex, snap.new_hex_centers[i], snap.new_hex_centers[i + 1], this.hexSize);
       g.poly(poly)
         .fill({ color: 0xa8c7fa, alpha: 0.08 })
         .stroke({ width: 1.5, color: 0xa8c7fa, alpha: 0.5 });
@@ -288,7 +305,7 @@ class GameStage implements StageHandle {
     }
 
     const verts = snap.rhombus >= 0 ? this.unitRhombuses[snap.rhombus] : this.unitHex;
-    const poly = scaledPoly(verts, snap.center_x, snap.center_y, this.hexSize);
+    const poly = scalePoly(verts, snap.center_x, snap.center_y, this.hexSize);
     g.poly(poly)
       .fill({ color, alpha: 0.24 })
       .stroke({ width: 2.2, color, alpha: 0.92 });
@@ -296,7 +313,7 @@ class GameStage implements StageHandle {
 }
 
 /** Строит статический слой арены 1 раз при старте: сетка `100 px`, 3 кольца, `r_eq` и подписи. */
-function buildArenaStaticLayer(arena: ArenaConfig): Container {
+function buildArenaStaticLayer(arena: ArenaConfigView): Container {
   const container = new Container();
   const g = new Graphics();
   const r = arena.map_radius;
@@ -338,12 +355,4 @@ function buildArenaStaticLayer(arena: ArenaConfig): Container {
     container.addChild(t);
   }
   return container;
-}
-
-function scaledPoly(verts: Float32Array, ox: number, oy: number, radius: number): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < verts.length; i += 2) {
-    out.push(ox + verts[i] * radius, oy + verts[i + 1] * radius);
-  }
-  return out;
 }

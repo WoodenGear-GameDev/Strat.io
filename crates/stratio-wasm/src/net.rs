@@ -1,23 +1,24 @@
 //! Сетевой мост браузерного WASM (`NetClient`): конечные автоматы `NetSession` и `TeleportState`,
-//! единая очередь предикта (`PendingAction`) и полный сброс данных матча через `MatchData::default()`.
+//! единая очередь предикта (`PendingAction`), ограниченные буферы боевых событий и полный сброс `MatchData`.
 //! Опирается на docs/network_and_meta.md §1 и docs/client_and_controls.md §1.
 
 use std::collections::VecDeque;
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{
-    self, BaseGrid, Building, BuildingKind, ModuleState, RepairProgress, SlotId, TurretMode,
-};
-use stratio_core::drone::DroneKind;
+use stratio_core::building::{self, BaseGrid, Building, ModuleState, RepairProgress};
 use stratio_core::economy::EconomyState;
 use stratio_core::grid::{AxialCoord, Rhombus};
+use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, ClientMsg, DroneSnapshot, ErrorCode, HitscanShot,
     IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot,
-    PROTOCOL_VERSION, RedFogMarker, ServerMsg, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker,
+    NetTurretMode, NetWeaponType, PROTOCOL_VERSION, RedFogMarker, ServerMsg, ShieldSnapshot,
+    TeleportSnapshot, TopLeaderMarker,
 };
 
 const MAX_QUEUE_LEN: usize = 64;
+/// Потолок накопленных боевых событий при свёрнутой вкладке (защита от утечки памяти).
+const MAX_PENDING_FX_EVENTS: usize = 128;
 const TELEPORT_SNAP_JUMP_DIST: f32 = 120.0;
 const TELEPORT_DONE_MIN_DIST: f32 = 40.0;
 
@@ -62,12 +63,13 @@ pub struct PacketOutcome {
 #[derive(Default)]
 pub struct MatchData {
     pub server_tick: u32,
+    /// Сколько секунд прошло на клиенте с прихода последнего `WorldSnapshot` (для плавных 60 FPS таймеров).
+    pub since_snapshot_sec: f32,
     /// Точный TPS сервера, присланный в последнем `ServerMsg::Pong`.
     pub server_tps: f32,
     pub score: u32,
     pub under_attack: bool,
     pub my_shield: Option<ShieldSnapshot>,
-    pub my_color_id: u8,
     pub my_zone_radius: f32,
     pub teleport: TeleportState,
     pub other_bases: Vec<BaseSnapshot>,
@@ -166,7 +168,7 @@ impl NetClient {
             PendingAction::Build(slot, kind) => ClientMsg::Build {
                 seq,
                 slot: encode_slot(slot),
-                kind: encode_kind(kind),
+                kind: encode_building_kind(kind),
             },
             PendingAction::Upgrade(slot) => ClientMsg::Upgrade { seq, slot: encode_slot(slot) },
             PendingAction::Repair(slot) => ClientMsg::Repair { seq, slot: encode_slot(slot) },
@@ -175,12 +177,12 @@ impl NetClient {
                 seq,
                 slot: encode_slot(slot),
                 paused,
-                drone_kind: NetDroneKind::from_u8(dk.to_u8()).unwrap_or(NetDroneKind::Raider),
+                drone_kind: encode_drone_kind(dk),
             },
             PendingAction::SetTurretMode(slot, mode) => ClientMsg::SetTurretMode {
                 seq,
                 slot: encode_slot(slot),
-                mode: mode.to_u8(),
+                mode: encode_turret_mode(mode),
             },
         };
         self.push_raw(&msg);
@@ -244,15 +246,15 @@ impl NetClient {
                 PacketOutcome::default()
             }
             ServerMsg::Snapshot(snap) => {
-                economy.energy = snap.energy;
-                economy.essence = snap.essence;
+                *economy = EconomyState::from_values(snap.energy, snap.essence);
                 self.data.server_tick = snap.tick;
+                self.data.since_snapshot_sec = 0.0;
                 self.data.score = snap.score;
                 self.data.under_attack = snap.under_attack;
                 self.data.drones = snap.drones;
                 self.data.attractors = snap.attractors;
-                self.data.hitscan_shots.extend(snap.hitscan_shots);
-                self.data.melee_hits.extend(snap.melee_hits);
+                push_capped(&mut self.data.hitscan_shots, snap.hitscan_shots);
+                push_capped(&mut self.data.melee_hits, snap.melee_hits);
                 self.data.top_leaders = snap.top_leaders;
                 self.data.intruder_pings = snap.intruder_pings;
                 self.data.red_fog = snap.red_fog;
@@ -272,7 +274,6 @@ impl NetClient {
                         let prev_tp_busy = self.is_teleport_busy();
                         *base_origin = (entry.x, entry.y);
                         self.data.my_shield = entry.shield;
-                        self.data.my_color_id = entry.color_id;
                         self.data.my_zone_radius = entry.zone_radius;
                         self.data.teleport =
                             reconcile_teleport(self.data.teleport, entry.teleport, snap.last_ack_seq);
@@ -360,19 +361,49 @@ pub fn encode_slot(slot: SlotId) -> NetSlot {
     }
 }
 
-pub fn decode_kind(kind: NetBuildingKind) -> BuildingKind {
-    BuildingKind::from_u8(kind.to_u8()).unwrap_or(BuildingKind::Hq)
+pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
+    BuildingKind::from_u8(kind as u8).unwrap_or(BuildingKind::Hq)
 }
 
-fn encode_kind(kind: BuildingKind) -> NetBuildingKind {
+pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
+    DroneKind::from_u8(kind as u8).unwrap_or(DroneKind::Raider)
+}
+
+pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
+    TurretMode::from_u8(mode as u8).unwrap_or(TurretMode::Autocannon)
+}
+
+pub fn is_turret_weapon(weapon: NetWeaponType) -> bool {
+    !matches!(weapon, NetWeaponType::Shooter)
+}
+
+fn encode_building_kind(kind: BuildingKind) -> NetBuildingKind {
     NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
 }
 
+fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
+    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
+}
+
+fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
+    NetTurretMode::from_u8(mode.to_u8()).unwrap_or(NetTurretMode::Autocannon)
+}
+
+fn push_capped<T>(buf: &mut Vec<T>, incoming: Vec<T>) {
+    buf.extend(incoming);
+    if buf.len() > MAX_PENDING_FX_EVENTS {
+        let drop_count = buf.len() - MAX_PENDING_FX_EVENTS;
+        buf.drain(0..drop_count);
+    }
+}
+
 fn reconcile_teleport(cur: TeleportState, srv: Option<TeleportSnapshot>, ack: u32) -> TeleportState {
-    if let Some(tp) = srv {
+    if let Some(tp) = srv
+        && let Some((target_x, target_y)) = tp.target
+    {
         return TeleportState::Charging {
-            target_x: tp.target_x,
-            target_y: tp.target_y,
+            target_x,
+            target_y,
             remaining_sec: tp.remaining_sec,
         };
     }
@@ -388,15 +419,15 @@ fn apply_my_base_snapshot(entry: &BaseSnapshot, base: &mut BaseGrid, balance: &B
         .iter()
         .filter_map(|b| {
             let slot = decode_slot(b.slot)?;
-            let kind = decode_kind(b.kind);
+            let kind = decode_building_kind(b.kind);
             let state = match kind {
                 BuildingKind::Barracks => ModuleState::Barracks {
                     paused: b.barracks_paused,
-                    drone: DroneKind::from_u8(b.barracks_drone.to_u8()).unwrap_or(DroneKind::Raider),
+                    drone: decode_drone_kind(b.barracks_drone),
                     spawn_timer_sec: 0.0,
                 },
                 BuildingKind::Turret => ModuleState::Turret {
-                    mode: TurretMode::from_u8(b.turret_mode).unwrap_or(TurretMode::Autocannon),
+                    mode: decode_turret_mode(b.turret_mode),
                     cooldown_sec: 0.0,
                 },
                 _ => ModuleState::Passive,
@@ -430,7 +461,7 @@ fn apply_my_base_snapshot(entry: &BaseSnapshot, base: &mut BaseGrid, balance: &B
 fn format_error_code(code: ErrorCode, seq: u32) -> String {
     let label = match code {
         ErrorCode::ProtocolMismatch => "ProtocolMismatch (обновите страницу)",
-        ErrorCode::Unauthorized => "Unauthorized (требуется DEV_BYPASS_AUTH=1)",
+        ErrorCode::Unauthorized => "Unauthorized (требуется валидный join_token)",
         ErrorCode::RoomFull => "RoomFull (комната переполнена)",
         ErrorCode::InvalidSlot => "InvalidSlot",
         ErrorCode::NotEnoughResources => "NotEnoughResources",

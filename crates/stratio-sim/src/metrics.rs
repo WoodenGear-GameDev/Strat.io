@@ -5,11 +5,12 @@
 use std::collections::BTreeMap;
 
 use stratio_core::ai::AiState;
-use stratio_core::building::BuildingKind;
-use stratio_core::combat::{CoreEvent, DamageSource};
+use stratio_core::arena;
+use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
 use stratio_core::movement;
-use stratio_core::world::{GameCommand, WorldState};
+use stratio_core::types::BuildingKind;
+use stratio_core::world::{CoreEvent, DamageSource, WorldState};
 
 /// Окно (в секундах) после последнего получения урона, в течение которого бот считается «в бою».
 const COMBAT_ACTIVE_WINDOW_SEC: f32 = 5.0;
@@ -28,11 +29,8 @@ pub struct ArchetypeMetrics {
     /// Нанесённый урон по 6 источникам: `[Raider, Shooter, Titan, Autocannon, Plasma, Siege]`.
     pub damage_by_source: [f64; 6],
     pub lv3_ticks: u64,
-    pub lv3_turrets_sum: u64,
-    pub lv3_barracks_sum: u64,
-    pub lv3_gens_sum: u64,
-    pub lv3_nodes_sum: u64,
-    pub lv3_engines_sum: u64,
+    /// Сумма модулей на Lv3: `[Turrets, Barracks, Generators, Nodes, Engines]`.
+    pub lv3_buildings_sum: [u64; 5],
     pub speed_sum: f64,
     /// Строка матрицы убийств: сколько раз этот архетип убил HQ архетипа `j`.
     pub kill_matrix: Vec<u32>,
@@ -105,11 +103,7 @@ impl ArchetypeMetrics {
             top3_ticks: 0,
             damage_by_source: [0.0; 6],
             lv3_ticks: 0,
-            lv3_turrets_sum: 0,
-            lv3_barracks_sum: 0,
-            lv3_gens_sum: 0,
-            lv3_nodes_sum: 0,
-            lv3_engines_sum: 0,
+            lv3_buildings_sum: [0; 5],
             speed_sum: 0.0,
             kill_matrix: vec![0; archetype_count],
         }
@@ -167,6 +161,7 @@ impl MetricsTracker {
             GameCommand::BaseTeleport { .. } => self.metrics.teleport_cmds += 1,
             GameCommand::SquadOrderPoint { .. }
             | GameCommand::SquadOrderEntity { .. }
+            | GameCommand::SquadOrderAttractor { .. }
             | GameCommand::SquadRecallHome => self.metrics.squad_order_cmds += 1,
             _ => {}
         }
@@ -342,11 +337,16 @@ impl MetricsTracker {
 
             if hq_lv >= 3 {
                 am.lv3_ticks += 1;
-                am.lv3_turrets_sum += base.grid.count_kind(BuildingKind::Turret) as u64;
-                am.lv3_barracks_sum += base.grid.count_kind(BuildingKind::Barracks) as u64;
-                am.lv3_gens_sum += base.grid.count_kind(BuildingKind::Generator) as u64;
-                am.lv3_nodes_sum += base.grid.count_kind(BuildingKind::Node) as u64;
-                am.lv3_engines_sum += base.grid.count_kind(BuildingKind::Engine) as u64;
+                let kinds = [
+                    BuildingKind::Turret,
+                    BuildingKind::Barracks,
+                    BuildingKind::Generator,
+                    BuildingKind::Node,
+                    BuildingKind::Engine,
+                ];
+                for (idx, kind) in kinds.into_iter().enumerate() {
+                    am.lv3_buildings_sum[idx] += base.grid.count_kind(kind) as u64;
+                }
             }
             live_scores.push((base_id, arch_idx, base.score));
         }
@@ -359,7 +359,7 @@ impl MetricsTracker {
 
         // 3. Подсчитываем живых дронов по 3 кольцам.
         for d in &world.drones.items {
-            let r = ring_index(d.x, d.y, balance);
+            let r = arena::ring_index_at(d.x, d.y, balance) as usize;
             self.metrics.alive_drones_ticks_by_ring[r] += 1;
         }
 
@@ -420,7 +420,7 @@ impl MetricsTracker {
     }
 }
 
-fn damage_source_index(source: DamageSource) -> usize {
+pub(crate) fn damage_source_index(source: DamageSource) -> usize {
     match source {
         DamageSource::Raider => 0,
         DamageSource::Shooter => 1,
@@ -436,15 +436,4 @@ fn is_turret_source(source: DamageSource) -> bool {
         source,
         DamageSource::TurretAutocannon | DamageSource::TurretPlasma | DamageSource::TurretSiege
     )
-}
-
-fn ring_index(x: f32, y: f32, balance: &BalanceConfig) -> usize {
-    let r = x.hypot(y);
-    if r <= balance.world.ring1_radius {
-        0
-    } else if r <= balance.world.ring2_radius {
-        1
-    } else {
-        2
-    }
 }

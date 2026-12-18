@@ -42,7 +42,7 @@ export class FogOverlay {
     camOffsetX: number,
     camOffsetY: number,
     camZoom: number,
-    visionCircles: Float32Array,
+    visionCircles: ReadonlyArray<number>,
   ): void {
     const cw = Math.max(1, Math.round(viewW * FOG_RESOLUTION_SCALE));
     const ch = Math.max(1, Math.round(viewH * FOG_RESOLUTION_SCALE));

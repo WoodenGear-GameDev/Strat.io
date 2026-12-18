@@ -1,25 +1,31 @@
 //! 60 FPS визуальное сглаживание и анимационное состояние в Rust (`stratio-wasm`):
-//! позиции баз и дронов, курс Рейдера, доворот стволов Турелей и тряска/вспышка зданий при уроне.
+//! единая линейная интерполяция + мягкая экстраполяция `SmoothedPos` для баз и дронов,
+//! курс дрона, доворот стволов Турелей и тряска/вспышка зданий при уроне.
 //! Живёт строго в Rust, чтобы в TypeScript не было никакой расчётной/анимационной логики.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use stratio_core::building::{BaseGrid, BuildingKind, SlotId};
+use stratio_core::building::BaseGrid;
 use stratio_core::grid;
+use stratio_core::types::{BuildingKind, SlotId};
 use stratio_protocol::{BaseSnapshot, DroneSnapshot, HitscanShot};
 
 use crate::net;
 
-/// Скорость экспоненциального подтягивания позиций (комфортно при пинге 200+ мс).
-const SMOOTH_SPEED: f32 = 16.0;
+/// Длительность одного серверного тика (`20` Гц).
+const SERVER_TICK_SEC: f32 = 0.05;
+/// Минимальное и максимальное окно линейного перехода до новой точки снапшота (с).
+const MIN_INTERP_SEC: f32 = 0.05;
+const MAX_INTERP_SEC: f32 = 0.25;
+/// Потолок мягкой затухающей экстраполяции по скорости при TCP-джиттере (с).
+const MAX_EXTRAPOLATION_SEC: f32 = 0.20;
 /// Порог мгновенного снапа (спавн или Гиперпрыжок, чтобы база не «летела» через всю карту).
 const SMOOTH_SNAP_DIST: f32 = 220.0;
-/// Порог дотягивания до точной серверной координаты (px).
-const SMOOTH_EPSILON: f32 = 0.25;
-/// Минимальное смещение дрона для обновления его угла курса (px).
-const HEADING_MIN_STEP: f32 = 0.35;
-/// Скорость плавного доворота ствола Турели к последнему выстрелу (рад/с).
+/// Минимальное смещение дрона за кадр для обновления его угла курса (px).
+const HEADING_MIN_STEP: f32 = 0.20;
+/// Скорость плавного доворота курса дрона и ствола Турели (рад/с).
+const HEADING_TURN_SPEED: f32 = 16.0;
 const TURRET_TURN_SPEED: f32 = 14.0;
 /// Длительность тряски и вспышки здания при получении урона (с).
 const BUILDING_HIT_SEC: f32 = 0.22;
@@ -28,6 +34,7 @@ const BUILDING_SHAKE_PX: f32 = 3.5;
 
 /// Срез состояния мира для синхронизации `VisualSmoother` после снапшота.
 pub struct SyncInput<'a> {
+    pub server_tick: u32,
     pub my_id: Option<u32>,
     pub my_origin: (f32, f32),
     pub my_base: &'a BaseGrid,
@@ -40,10 +47,72 @@ pub struct SyncInput<'a> {
 /// Уникальный ключ здания для трекинга угла Турели и вспышки урона: `(player_id, q, r, rhombus)`.
 pub type BuildingKey = (u32, i32, i32, i8);
 
+/// Единая 60 FPS линейная интерполяция + мягкая экстраполяция позиции (и для баз, и для дронов).
+#[derive(Clone, Copy)]
+struct SmoothedPos {
+    prev: (f32, f32),
+    target: (f32, f32),
+    cur: (f32, f32),
+    vel: (f32, f32),
+    elapsed: f32,
+    duration: f32,
+}
+
+impl SmoothedPos {
+    fn new(pos: (f32, f32)) -> Self {
+        Self {
+            prev: pos,
+            target: pos,
+            cur: pos,
+            vel: (0.0, 0.0),
+            elapsed: 0.0,
+            duration: MIN_INTERP_SEC,
+        }
+    }
+
+    /// Задаёт новую серверную точку и вычисляет честную скорость по реальному числу тиков `step_sec`.
+    fn set_target(&mut self, new_target: (f32, f32), step_sec: f32) {
+        if (new_target.0 - self.cur.0).hypot(new_target.1 - self.cur.1) > SMOOTH_SNAP_DIST {
+            *self = Self::new(new_target);
+            return;
+        }
+        let safe_dt = step_sec.max(SERVER_TICK_SEC);
+        self.vel = (
+            (new_target.0 - self.target.0) / safe_dt,
+            (new_target.1 - self.target.1) / safe_dt,
+        );
+        self.prev = self.cur;
+        self.target = new_target;
+        self.elapsed = 0.0;
+        self.duration = step_sec.clamp(MIN_INTERP_SEC, MAX_INTERP_SEC);
+    }
+
+    /// Продвигает позицию на `dt_sec` и возвращает смещение `(dx, dy)` за этот кадр.
+    fn step(&mut self, dt_sec: f32) -> (f32, f32) {
+        let old = self.cur;
+        self.elapsed += dt_sec;
+        if self.elapsed <= self.duration {
+            let t = (self.elapsed / self.duration).clamp(0.0, 1.0);
+            self.cur = (
+                self.prev.0 + (self.target.0 - self.prev.0) * t,
+                self.prev.1 + (self.target.1 - self.prev.1) * t,
+            );
+        } else {
+            // При задержке снапшота — короткая экстраполяция с линейно затухающей к нулю скоростью.
+            let extra = (self.elapsed - self.duration).min(MAX_EXTRAPOLATION_SEC);
+            let eff = extra - 0.5 * extra * extra / MAX_EXTRAPOLATION_SEC;
+            self.cur = (
+                self.target.0 + self.vel.0 * eff,
+                self.target.1 + self.vel.1 * eff,
+            );
+        }
+        (self.cur.0 - old.0, self.cur.1 - old.1)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct SmoothedDrone {
-    x: f32,
-    y: f32,
+    pos: SmoothedPos,
     heading: f32,
 }
 
@@ -64,7 +133,8 @@ struct BuildingHitState {
 #[derive(Default)]
 pub struct VisualSmoother {
     pub anim_time: f32,
-    bases: HashMap<u32, (f32, f32)>,
+    last_tick: Option<u32>,
+    bases: HashMap<u32, SmoothedPos>,
     drones: HashMap<u32, SmoothedDrone>,
     turrets: HashMap<BuildingKey, TurretAngle>,
     hits: HashMap<BuildingKey, BuildingHitState>,
@@ -73,6 +143,7 @@ pub struct VisualSmoother {
 impl VisualSmoother {
     pub fn clear(&mut self) {
         self.anim_time = 0.0;
+        self.last_tick = None;
         self.bases.clear();
         self.drones.clear();
         self.turrets.clear();
@@ -80,13 +151,13 @@ impl VisualSmoother {
     }
 
     pub fn base_pos(&self, player_id: u32, fallback: (f32, f32)) -> (f32, f32) {
-        self.bases.get(&player_id).copied().unwrap_or(fallback)
+        self.bases.get(&player_id).map_or(fallback, |b| b.cur)
     }
 
     pub fn drone_state(&self, drone_id: u32, fallback: (f32, f32)) -> (f32, f32, f32) {
         self.drones
             .get(&drone_id)
-            .map_or((fallback.0, fallback.1, -FRAC_PI_2), |d| (d.x, d.y, d.heading))
+            .map_or((fallback.0, fallback.1, -FRAC_PI_2), |d| (d.pos.cur.0, d.pos.cur.1, d.heading))
     }
 
     pub fn turret_angle(&self, key: BuildingKey) -> f32 {
@@ -107,16 +178,22 @@ impl VisualSmoother {
         (ratio, angle.cos() * amp, (angle * 1.37).sin() * amp)
     }
 
-    /// Синхронизирует живые ID баз/дронов, отслеживает урон по зданиям и поворот Турелей по выстрелам.
+    /// Синхронизирует живые ID баз/дронов, цели интерполяции, урон по зданиям и поворот Турелей.
     pub fn sync(&mut self, input: SyncInput<'_>) {
+        let step_sec = match self.last_tick {
+            Some(prev) if input.server_tick > prev => (input.server_tick - prev) as f32 * SERVER_TICK_SEC,
+            _ => SERVER_TICK_SEC,
+        };
+        self.last_tick = Some(input.server_tick);
+
         let mut live_bases = HashSet::with_capacity(input.other_bases.len() + 1);
         if let Some(id) = input.my_id {
             live_bases.insert(id);
-            snap_base_if_far(&mut self.bases, id, input.my_origin);
+            update_base(&mut self.bases, id, input.my_origin, step_sec);
         }
         for other in input.other_bases {
             live_bases.insert(other.player_id);
-            snap_base_if_far(&mut self.bases, other.player_id, (other.x, other.y));
+            update_base(&mut self.bases, other.player_id, (other.x, other.y), step_sec);
         }
         self.bases.retain(|id, _| live_bases.contains(id));
 
@@ -124,14 +201,13 @@ impl VisualSmoother {
         for d in input.drones {
             live_drones.insert(d.id);
             match self.drones.get_mut(&d.id) {
-                Some(cur) if (d.x - cur.x).hypot(d.y - cur.y) > SMOOTH_SNAP_DIST => {
-                    cur.x = d.x;
-                    cur.y = d.y;
-                }
+                Some(entry) => entry.pos.set_target((d.x, d.y), step_sec),
                 None => {
-                    self.drones.insert(d.id, SmoothedDrone { x: d.x, y: d.y, heading: -FRAC_PI_2 });
+                    self.drones.insert(
+                        d.id,
+                        SmoothedDrone { pos: SmoothedPos::new((d.x, d.y)), heading: -FRAC_PI_2 },
+                    );
                 }
-                _ => {}
             }
         }
         self.drones.retain(|id, _| live_drones.contains(id));
@@ -155,7 +231,7 @@ impl VisualSmoother {
                     let key = building_key(other.player_id, slot);
                     live_keys.insert(key);
                     self.record_building_hp(key, b.hp);
-                    if net::decode_kind(b.kind) == BuildingKind::Turret {
+                    if net::decode_building_kind(b.kind) == BuildingKind::Turret {
                         let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
                         turret_positions.push((key, other.x + cx, other.y + cy));
                     }
@@ -165,9 +241,9 @@ impl VisualSmoother {
         self.hits.retain(|k, _| live_keys.contains(k));
         self.turrets.retain(|k, _| live_keys.contains(k));
 
-        // По выстрелам Турелей (`weapon_type <= 2`) запоминаем целевой угол ближайшей Турели.
+        // По выстрелам Турелей запоминаем целевой угол ближайшей Турели.
         for shot in input.shots {
-            if shot.weapon_type > 2 {
+            if !net::is_turret_weapon(shot.weapon_type) {
                 continue;
             }
             let mut best: Option<(BuildingKey, f32)> = None;
@@ -187,41 +263,19 @@ impl VisualSmoother {
         }
     }
 
-    /// Продвигает все 60 FPS сглаживания и таймеры на `dt_sec`.
-    pub fn step(
-        &mut self,
-        dt_sec: f32,
-        my_id: Option<u32>,
-        my_origin: (f32, f32),
-        other_bases: &[BaseSnapshot],
-        drones: &[DroneSnapshot],
-    ) {
+    /// Продвигает все 60 FPS интерполяции, углы и вспышки урона на `dt_sec`.
+    pub fn step(&mut self, dt_sec: f32) {
         self.anim_time = (self.anim_time + dt_sec) % 3600.0;
-        let alpha = 1.0 - (-SMOOTH_SPEED * dt_sec).exp();
+        let heading_alpha = 1.0 - (-HEADING_TURN_SPEED * dt_sec).exp();
         let turn_alpha = 1.0 - (-TURRET_TURN_SPEED * dt_sec).exp();
 
-        if let Some(id) = my_id {
-            lerp_base(&mut self.bases, id, my_origin, alpha);
+        for base in self.bases.values_mut() {
+            base.step(dt_sec);
         }
-        for other in other_bases {
-            lerp_base(&mut self.bases, other.player_id, (other.x, other.y), alpha);
-        }
-        for d in drones {
-            if let Some(cur) = self.drones.get_mut(&d.id) {
-                let dx = d.x - cur.x;
-                let dy = d.y - cur.y;
-                let dist = dx.hypot(dy);
-                if dist > HEADING_MIN_STEP {
-                    let target_heading = dy.atan2(dx);
-                    cur.heading = lerp_angle(cur.heading, target_heading, alpha);
-                }
-                if dist <= SMOOTH_EPSILON {
-                    cur.x = d.x;
-                    cur.y = d.y;
-                } else {
-                    cur.x += dx * alpha;
-                    cur.y += dy * alpha;
-                }
+        for d in self.drones.values_mut() {
+            let (dx, dy) = d.pos.step(dt_sec);
+            if dx.hypot(dy) > HEADING_MIN_STEP {
+                d.heading = lerp_angle(d.heading, dy.atan2(dx), heading_alpha);
             }
         }
         for turret in self.turrets.values_mut() {
@@ -259,27 +313,12 @@ pub fn building_key(player_id: u32, slot: SlotId) -> BuildingKey {
     (player_id, c.q, c.r, rh)
 }
 
-fn snap_base_if_far(map: &mut HashMap<u32, (f32, f32)>, id: u32, target: (f32, f32)) {
+fn update_base(map: &mut HashMap<u32, SmoothedPos>, id: u32, target: (f32, f32), step_sec: f32) {
     match map.get_mut(&id) {
-        Some(pos) if (target.0 - pos.0).hypot(target.1 - pos.1) > SMOOTH_SNAP_DIST => *pos = target,
+        Some(entry) => entry.set_target(target, step_sec),
         None => {
-            map.insert(id, target);
+            map.insert(id, SmoothedPos::new(target));
         }
-        _ => {}
-    }
-}
-
-fn lerp_base(map: &mut HashMap<u32, (f32, f32)>, id: u32, target: (f32, f32), alpha: f32) {
-    let Some(pos) = map.get_mut(&id) else {
-        return;
-    };
-    let dx = target.0 - pos.0;
-    let dy = target.1 - pos.1;
-    if dx.hypot(dy) <= SMOOTH_EPSILON {
-        *pos = target;
-    } else {
-        pos.0 += dx * alpha;
-        pos.1 += dy * alpha;
     }
 }
 

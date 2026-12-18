@@ -2,8 +2,7 @@
  * Нижняя полоса из 4 тактических кнопок (`База`, `Дроны`, `Автоподкреп`, `Домой`).
  * Опирается на docs/client_and_controls.md §2–§3 и docs/roadmap.md (Этап B.1).
  */
-import type { UiState } from "../renderer/types";
-import type { HudActions } from "./bridge";
+import type { HudActions, UiState } from "./bridge";
 import { setText } from "./index";
 
 /** Подключает 4 тактические кнопки над нижней панелью инструментов. */

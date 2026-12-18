@@ -12,10 +12,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use stratio_core::ai::{self, AiState};
-use stratio_core::combat::CoreEvent;
+use stratio_core::command;
 use stratio_core::config::{BalanceConfig, BalanceSources};
 use stratio_core::tick;
-use stratio_core::world::WorldState;
+use stratio_core::world::{CoreEvent, WorldState};
 
 use jsonl::JsonlLogger;
 use metrics::{MetricsTracker, SeedMetrics};
@@ -169,53 +169,46 @@ fn parse_args() -> Result<Option<SimArgs>, String> {
                 return Ok(None);
             }
             "--seeds" => {
-                let val = iter.next().ok_or("ожидалось число после --seeds")?;
-                args.seeds = val.parse::<usize>().map_err(|_| "неверный --seeds")?;
+                args.seeds = next_parsed(&mut iter, "--seeds")?;
                 if args.seeds == 0 {
                     return Err("--seeds должен быть >= 1".to_string());
                 }
             }
-            "--seed-start" => {
-                let val = iter.next().ok_or("ожидалось число после --seed-start")?;
-                args.seed_start = val.parse::<u64>().map_err(|_| "неверный --seed-start")?;
-            }
+            "--seed-start" => args.seed_start = next_parsed(&mut iter, "--seed-start")?,
             "--minutes" => {
-                let val = iter.next().ok_or("ожидалось число после --minutes")?;
-                args.minutes = val.parse::<f32>().map_err(|_| "неверный --minutes")?;
+                args.minutes = next_parsed(&mut iter, "--minutes")?;
                 if !args.minutes.is_finite() || args.minutes <= 0.0 {
                     return Err("--minutes должен быть > 0".to_string());
                 }
             }
             "--threads" => {
-                let val = iter.next().ok_or("ожидалось число после --threads")?;
-                args.threads = val.parse::<usize>().map_err(|_| "неверный --threads")?;
+                args.threads = next_parsed(&mut iter, "--threads")?;
                 if args.threads == 0 {
                     return Err("--threads должен быть >= 1".to_string());
                 }
             }
-            "--balance" => {
-                let val = iter.next().ok_or("ожидался путь после --balance")?;
-                args.balance_dir = Some(PathBuf::from(val));
-            }
-            "--out" => {
-                let val = iter.next().ok_or("ожидался путь после --out")?;
-                args.out_json = Some(PathBuf::from(val));
-            }
-            "--compare" => {
-                let val = iter.next().ok_or("ожидался путь после --compare")?;
-                args.compare_path = Some(PathBuf::from(val));
-            }
-            "--profile" => {
-                args.profile = true;
-            }
-            "--jsonl" => {
-                let val = iter.next().ok_or("ожидался путь после --jsonl")?;
-                args.jsonl_path = Some(PathBuf::from(val));
-            }
+            "--balance" => args.balance_dir = Some(PathBuf::from(next_val(&mut iter, "--balance")?)),
+            "--out" => args.out_json = Some(PathBuf::from(next_val(&mut iter, "--out")?)),
+            "--compare" => args.compare_path = Some(PathBuf::from(next_val(&mut iter, "--compare")?)),
+            "--profile" => args.profile = true,
+            "--jsonl" => args.jsonl_path = Some(PathBuf::from(next_val(&mut iter, "--jsonl")?)),
             other => return Err(format!("неизвестный аргумент: {other}")),
         }
     }
     Ok(Some(args))
+}
+
+fn next_val(iter: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    iter.next().ok_or_else(|| format!("ожидалось значение после {flag}"))
+}
+
+fn next_parsed<T: std::str::FromStr>(
+    iter: &mut impl Iterator<Item = String>,
+    flag: &str,
+) -> Result<T, String> {
+    next_val(iter, flag)?
+        .parse::<T>()
+        .map_err(|_| format!("неверный {flag}"))
 }
 
 /// Загружает `BalanceConfig` из вшитых дефолтов, переопределяя только файлы, найденные в `dir`.
@@ -318,10 +311,10 @@ fn run_single_seed(
         let (ai_cmds, room_actions) =
             ai::collect_ai_commands(&world, &mut ai_state, TICK_DT_SEC, balance);
         for action in room_actions {
-            world.apply_room_action(action, balance);
+            command::apply_room_action(&mut world, action, balance);
         }
         for (participant_id, cmd) in ai_cmds {
-            let applied = world.apply_command(participant_id, cmd, balance);
+            let applied = command::apply_command(&mut world, participant_id, cmd, balance).is_ok();
             tracker.record_command(&cmd, applied);
             if let Some(log) = logger.as_deref_mut() {
                 log.record_command(

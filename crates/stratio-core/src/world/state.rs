@@ -1,37 +1,27 @@
-//! Тонкий контейнер композиции игровой комнаты (`WorldState`) и ядро участника (`PlayerBase`).
-//! Доменные типы и логика вынесены по фичам (`movement`, `drone`, `combat`, `attractor`),
-//! а оркестратор фаз тика живёт в `crate::tick::step_tick`.
+//! Чистый контейнер состояния игровой комнаты (`WorldState`) и участника (`PlayerBase`).
+//! Опирается на docs/architecture.md §5 и §7:
+//! не импортирует доменные системы (`movement`, `drone`, `combat`, `pve`, `ai`, `tick`, `command`).
+//! Исполнение команд живёт в `crate::command`, фазы тика — в `crate::tick`.
 
 use std::collections::BTreeMap;
 
-use crate::ai;
-use crate::attractor::AttractorState;
-use crate::building::{self, ActionError, BaseGrid, BuildingKind, SlotId};
-use crate::combat::{self, BaseShield, CombatState, PlayerCombat};
+use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
-use crate::drone::{DronesState, SquadState};
 use crate::economy::EconomyState;
-use crate::movement::BaseMotion;
+use crate::types::ParticipantKind;
 
-use super::command::{self, GameCommand};
+use super::entities::{
+    AttractorState, BaseMotion, CombatState, DronesState, PlayerCombat, SquadState,
+};
 use super::spawn::{self, SpawnPoint};
 
 /// Количество цветов палитры игроков (циклически назначаются по `player_id`).
 const PLAYER_COLOR_COUNT: u8 = 8;
-/// Дефолтный сид комнаты для `WorldState::new` (обратная совместимость без явного сида).
-const DEFAULT_WORLD_SEED: u64 = 1;
 /// Доменная соль потока случайности мира (первые 64 бита дробной части числа π).
 const WORLD_SALT: u64 = 0x243F_6A88_85A3_08D3;
 
-/// Тип участника в комнате: живой игрок, PvP-бот или системная база Улья.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ParticipantKind {
-    Human,
-    Bot,
-    Hive,
-}
-
-/// Состояние одной базы игрока: ядро участника + по одному доменному полю каждой фичи.
+/// Состояние одной базы участника: идентификация, координаты и доменные агрегаты.
+/// Чисто сетевое поле `last_ack_seq` намеренно вынесено в `stratio-game`.
 pub struct PlayerBase {
     pub id: u32,
     pub kind: ParticipantKind,
@@ -44,7 +34,6 @@ pub struct PlayerBase {
     pub motion: BaseMotion,
     pub squad: SquadState,
     pub combat: PlayerCombat,
-    pub last_ack_seq: u32,
     pub score: f32,
     pub kills: u32,
     pub buildings_destroyed: u32,
@@ -67,7 +56,6 @@ impl PlayerBase {
 
 /// Системное действие жизненного цикла комнаты, недоступное обычным игрокам (`docs/architecture.md` §9).
 pub enum RoomAction {
-    SpawnAttractor { ring: u8, x: f32, y: f32 },
     SpawnBot { nickname: String },
     DespawnBot { player_id: u32 },
     SpawnHive { slot_index: u8 },
@@ -86,11 +74,6 @@ pub struct WorldState {
 }
 
 impl WorldState {
-    /// Создаёт пустую комнату с дефолтным сидом (`DEFAULT_WORLD_SEED`).
-    pub fn new(balance: &BalanceConfig) -> Self {
-        Self::with_seed(balance, DEFAULT_WORLD_SEED)
-    }
-
     /// Создаёт пустую комнату с заданным детерминированным сидом матча `match_seed`
     /// и предвычисляет якорные точки спирали подсолнуха в Кольце 1.
     pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
@@ -105,7 +88,7 @@ impl WorldState {
             spawn_anchors,
             bases: BTreeMap::new(),
             drones: DronesState::new(),
-            combat: CombatState::new(),
+            combat: CombatState::default(),
             attractors: AttractorState::new(balance, world_seed),
         }
     }
@@ -114,39 +97,8 @@ impl WorldState {
         self.next_player_id
     }
 
-    /// Возвращает базовый детерминированный сид комнаты для внутренних систем (`ai::hive`).
     pub(crate) fn world_seed(&self) -> u64 {
         self.world_seed
-    }
-
-    /// Исполняет одну игровую команду участника (`GameCommand`) в Фазе 1 тика.
-    pub fn apply_command(
-        &mut self,
-        player_id: u32,
-        cmd: GameCommand,
-        balance: &BalanceConfig,
-    ) -> bool {
-        command::apply_command(self, player_id, cmd, balance)
-    }
-
-    /// Исполняет системное действие жизненного цикла комнаты (`RoomAction`).
-    pub fn apply_room_action(&mut self, action: RoomAction, balance: &BalanceConfig) {
-        match action {
-            RoomAction::SpawnAttractor { ring, x, y } => {
-                self.attractors.spawn(ring, x, y, balance);
-            }
-            RoomAction::SpawnBot { nickname } => {
-                self.spawn_base(nickname, ParticipantKind::Bot, balance);
-            }
-            RoomAction::DespawnBot { player_id } => {
-                if self.bases.get(&player_id).is_some_and(|b| b.is_bot()) {
-                    self.remove_player(player_id);
-                }
-            }
-            RoomAction::SpawnHive { slot_index } => {
-                ai::hive::spawn_hive(self, slot_index, balance);
-            }
-        }
     }
 
     /// Добавляет нового живого игрока в комнату со спавн-щитом `40` с и возвращает `player_id`.
@@ -155,14 +107,18 @@ impl WorldState {
     }
 
     /// Общий спавн базы (человека, PvP-бота или Улья) по спирали подсолнуха в Кольце 1.
+    /// Лимит `max_players` считается только по игрокам и PvP-ботам (3 системных Улья слоты не отъедают).
     pub(crate) fn spawn_base(
         &mut self,
         nickname: String,
         kind: ParticipantKind,
         balance: &BalanceConfig,
     ) -> Option<u32> {
-        if self.bases.len() >= balance.world.max_players {
-            return None;
+        if kind != ParticipantKind::Hive {
+            let active_players = self.bases.values().filter(|b| !b.is_hive()).count();
+            if active_players >= balance.world.max_players {
+                return None;
+            }
         }
 
         let mut existing_centers: Vec<(f32, f32)> =
@@ -171,8 +127,6 @@ impl WorldState {
         let player_id = self.next_player_id;
         self.next_player_id += 1;
 
-        // Упаковываем 32-битный `tick` в верхнюю половину `u64`, а `player_id` — в нижнюю,
-        // чтобы разные пары `(tick, player_id)` не пересекались по битам и не схлопывались при XOR.
         let event_key = ((self.tick as u64) << 32) | (player_id as u64);
         let seed = mix_seed(self.world_seed ^ event_key);
         let (x, y) = spawn::pick_spawn_point(
@@ -195,9 +149,8 @@ impl WorldState {
                 grid: BaseGrid::new(balance),
                 economy: EconomyState::new(balance),
                 motion: BaseMotion::Idle,
-                squad: SquadState::new(),
+                squad: SquadState::default(),
                 combat: PlayerCombat::new(balance.world.spawn_protection_sec),
-                last_ack_seq: 0,
                 score: 0.0,
                 kills: 0,
                 buildings_destroyed: 0,
@@ -206,62 +159,23 @@ impl WorldState {
         );
         Some(player_id)
     }
-
-    /// Удаляет участника и его дронов из комнаты и сбрасывает чужой фокус/приказы по его базе.
-    pub fn remove_player(&mut self, player_id: u32) {
-        self.bases.remove(&player_id);
-        self.drones.remove_player_drones(player_id);
-        combat::retarget_attackers(&mut self.bases, player_id, None, None, None);
-    }
-
-    /// Улучшает модуль в слоте `slot`; при апе Ядра автоматически включает щит `15` с.
-    pub fn upgrade_module(
-        &mut self,
-        player_id: u32,
-        slot: SlotId,
-        balance: &BalanceConfig,
-    ) -> Result<BuildingKind, ActionError> {
-        let Some(base) = self.bases.get_mut(&player_id) else {
-            return Err(ActionError::InvalidSlot);
-        };
-        let kind = building::upgrade(&mut base.grid, &mut base.economy, slot, balance)?;
-        if kind == BuildingKind::Hq {
-            base.combat.shield = BaseShield::HqUpgrade {
-                remaining_sec: balance.world.hq_upgrade_shield_sec,
-            };
-        }
-        Ok(kind)
-    }
-
-    /// Добровольно продаёт модуль игрока и очищает чужой фокус/приказы по проданному слоту.
-    pub fn sell_building(
-        &mut self,
-        player_id: u32,
-        slot: SlotId,
-        balance: &BalanceConfig,
-    ) -> Result<(), ActionError> {
-        let Some(base) = self.bases.get_mut(&player_id) else {
-            return Err(ActionError::InvalidSlot);
-        };
-        let pos = combat::building_world_pos(base, slot, balance.world.hex_size);
-        building::sell(&mut base.grid, &mut base.economy, slot, balance)?;
-        combat::retarget_attackers(&mut self.bases, player_id, Some(slot), None, Some(pos));
-        Ok(())
-    }
-
-    /// Продвигает мир на один фиксированный тик (`dt_sec = 0.05` с на `20` Гц).
-    pub fn step_tick(&mut self, dt_sec: f32, balance: &BalanceConfig) {
-        crate::tick::step_tick(self, dt_sec, balance);
-    }
 }
 
 /// Детерминированный 64-битный миксер (`SplitMix64`) с лавинным эффектом.
-/// Превращает последовательные сиды (`1, 2, 3, ...`) в независимые псевдослучайные числа
-/// без обращения к системному времени ОС и без внешних крейтов.
 pub fn mix_seed(mut z: u64) -> u64 {
-    // `wrapping_add` / `wrapping_mul` выполняют арифметику по модулю 2^64 без паники в debug-сборке.
-    z = z.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    next_u64(&mut z)
+}
+
+/// Один шаг детерминированного ГПСЧ `SplitMix64` (единый для `pve` и `ai`, вместо 3 копий).
+pub fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+/// Псевдослучайное число в полуинтервале `[0.0, 1.0)` из старших 24 бит `SplitMix64`.
+pub fn next_unit_f32(state: &mut u64) -> f32 {
+    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
 }

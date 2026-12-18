@@ -16,9 +16,9 @@ telegraph_sec = 20.0
 radius = 36.0
 
 # HP и прямые награды (без орбов) по кольцам арены: [Кольцо 1, Кольцо 2, Кольцо 3].
-hp_by_ring = [10000.0, 20000.0, 38000.0]
-essence_by_ring = [400.0, 800.0, 1400.0]
-energy_by_ring = [350.0, 700.0, 1200.0]
+hp_by_ring = [4500.0, 20000.0, 38000.0]
+essence_by_ring = [200.0, 800.0, 1400.0]
+energy_by_ring = [250.0, 700.0, 1200.0]
 score_by_ring = [300.0, 500.0, 750.0]
 
 [hive]
@@ -39,13 +39,13 @@ turret_priority_bias_px = 200.0
 aggro_base_pad_px = 220.0
 combat_pause_sec = 8.0
 respawn_sec = 25.0
-aggro_range = 650.0
+aggro_range = 480.0
 wave_size = 4
 greedy_lv1_gen_limit = 3
 
 # Прямые награды за разрушение Ядра и модулей Улья (без орбов).
 hq_essence_reward = 120.0
-generator_essence_reward = 5.0
+generator_essence_reward = 3.0
 hq_energy_reward = 240.0
 hq_score_reward = 300.0
 module_score_reward = 50.0
