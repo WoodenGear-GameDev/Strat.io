@@ -15,7 +15,7 @@
 
     stratio/
     ├── AGENTS.md
-    ├── Cargo.toml                  # Workspace (5 крейтов) + профиль wasm-release
+    ├── Cargo.toml                  # Workspace (6 крейтов) + профиль wasm-release
     ├── rust-toolchain.toml         # Фиксация версии Rust и таргета wasm32
     ├── balance/                    # Централизованные конфиги баланса (TOML)
     │   ├── world.toml              # 3 кольца, гравитация, спираль спавна, R_dock, щиты 40/15 с, туман
@@ -67,13 +67,14 @@
     │   │   ├── matchmaking/        # routes.rs (одна нода из конфига + счётчик онлайна)
     │   │   ├── leaderboard/        # routes.rs, queries.rs
     │   │   └── internal/           # routes.rs
-    │   └── stratio-wasm/src/       # Толстый клиент в браузере (.wasm)
-    │       ├── lib.rs
-    │       ├── net/                # codec.rs, interpolation.rs, prediction.rs (стройка)
-    │       ├── camera/             # state.rs, follow.rs (allowVisionClamp)
-    │       ├── input/              # pointer.rs, double_tap.rs, brush.rs, hotkeys.rs
-    │       ├── render/             # world.rs, fx.rs (hitscan + MeleeHit), preview.rs
-    │       └── hud/                # snapshots.rs
+    │   ├── stratio-wasm/src/       # Толстый клиент в браузере (.wasm)
+    │   │   ├── lib.rs
+    │   │   ├── net/                # codec.rs, interpolation.rs, prediction.rs (стройка)
+    │   │   ├── camera/             # state.rs, follow.rs (allowVisionClamp)
+    │   │   ├── input/              # pointer.rs, double_tap.rs, brush.rs, hotkeys.rs
+    │   │   ├── render/             # world.rs, fx.rs (hitscan + MeleeHit), preview.rs
+    │   │   └── hud/                # snapshots.rs
+    │   └── stratio-sim/src/        # Headless-симулятор баланса и ИИ (JSONL-телеметрия, A/B-сравнение, профилирование; не загрязняет stratio-core)
     └── client/src/                 # Тонкий TypeScript-драйвер (Vite + PixiJS v8)
         ├── main.ts
         ├── styles/                 # Стили UI (адаптация визуала прототипа)
@@ -82,7 +83,7 @@
         ├── hud/                    # bridge.ts (контракт), index.ts, stats.ts, toolbar.ts, tactical_bar.ts, selection.ts, leaderboard.ts
         └── lobby/                  # api.ts, auth_panel.ts, rankings.ts
 
-*(Пост-игровые инструменты — `src-tauri/`, headless-симулятор `crates/stratio-sim/` и внешнее логирование телеметрии — добавляются отдельно после релиза основной игры, не загрязняя `stratio-core`.)*
+*(Десктопная обёртка `src-tauri/` добавляется отдельно после веб-релиза. Headless-симулятор `crates/stratio-sim/` и его внешняя JSONL-телеметрия уже вынесены в отдельный крейт воркспейса, не загрязняя `stratio-core`.)*
 
 ## 3. Централизованный баланс (`balance/*.toml`)
 - В целевой архитектуре игровые параметры распределяются по 7 доменным TOML-файлам в корневой папке `balance/` (`world.toml`, `buildings.toml`, `combat.toml`, `drones.toml`, `economy.toml`, `pve.toml`, `ai.toml`). Каждый файл и каждый ключ добавляются **по мере реализации соответствующей механики (Just-In-Time)**, а не пустыми файлами на старте.
@@ -96,7 +97,7 @@
   2. параметры спирали подсолнуха для спавна (`N = 64–128`, `R_min`, `R_max`);
   3. жёсткий лимит игроков в комнате (`max_players`).
 - `BalanceConfig::embedded()` в `stratio-core/src/config/` вшивает файлы при компиляции через `include_str!` и парсит один раз при старте — `stratio-wasm` работает без ФС, а клиент и сервер используют идентичные числа.
-- Функции симуляции принимают `&BalanceConfig` параметром (без глобальных констант), чтобы сервер или будущий `stratio-sim` могли подгружать изменённый конфиг в рантайме.
+- Функции симуляции принимают `&BalanceConfig` параметром (без глобальных констант), чтобы сервер или `stratio-sim` могли подгружать изменённый конфиг в рантайме.
 - При WS-рукопожатии `stratio-game` сверяет `protocol_version` в `Join`; дополнительная сверка хеша баланса (`balance_hash`) вынесена в пост-MVP.
 
 ## 4. 3-кольцевая арена и гравитация масс (`world/rings.rs`)
@@ -129,8 +130,8 @@
   - **Экспоненциальная цена Узлов и Движков (`1.45^N`):** множитель `1.45^N` за каждый уже построенный модуль этого типа применяется **только к цене в Эссенции (`essence_cost`) при постройке Lv1**; цена в Энергии и цены апгрейдов Lv2/Lv3 фиксированные.
   - **Турель (3 режима, мгновенная реконфигурация `0` с):**
     - `0` **Автопушка** (Lv1+) — быстрый `hitscan`;
-    - `1` **Плазма** (Lv2+) — `hitscan` со сплешом (`r = 32/38`, `45%` урона по юнитам);
-    - `2` **Осадная** (Lv3) — дальнобойный `hitscan` с повышенным уроном по зданиям (`building_dmg_mult: 1.35`).
+    - `1` **Плазма** (Lv2+) — `hitscan` со сплешом (`r = 56/68`, `45%` урона по юнитам);
+    - `2` **Осадная** (Lv3) — дальнобойный `hitscan` с повышенным уроном по зданиям (`building_dmg_mult: 2.10`).
   - **Казарма / «Дроны» (пауза и выбор типа дрона):**
     - каждую Казарму можно поставить на **паузу / пуск** и выбрать производимый тип дрона: **Рейдер** (Lv1+, supply `1`), **Стрелок** (Lv2+, supply `2`), **Титан** (Lv3, supply `3`);
     - спавн проверяет **локальный** `supply` конкретной Казармы (`3 / 4 / 6` по уровням; глобальный `unit_cap` вычисляется для HUD).

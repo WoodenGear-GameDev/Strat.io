@@ -58,8 +58,7 @@ pub fn pick_action(
     let min_border = movement::min_ring_border(base.grid.hq_level(), balance);
     if min_border > 0.0 && !squad_drones.is_empty() {
         let center = squad_centroid(&squad_drones, base);
-        let depth_range = tac.inner_ring_max_depth_range;
-        let max_depth = depth_range[0] + (depth_range[1] - depth_range[0]) * ch.risk_tolerance;
+        let max_depth = max_inner_ring_depth(arch, balance);
         if center.x.hypot(center.y) < min_border - max_depth {
             return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
         }
@@ -166,12 +165,27 @@ fn evaluate_best_mission(
     }
 
     // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа).
+    let min_border = movement::min_ring_border(hq_lv, balance);
+    let max_depth = max_inner_ring_depth(arch, balance);
+    let shooter_supply = balance.drones.shooter.supply_cost as usize;
+    // При `!has_ranged` все живые дроны — Рейдеры (`supply_cost = 1`), поэтому `len()` равен занятому supply.
+    // Если свободного места под Стрелка уже нет, разрешаем Lv1-боту бить целый Аттрактор Рейдерами.
+    let raiders_blocked_cap = !has_ranged && view.my_drones.len() + shooter_supply > supply_cap;
     if wave_ready {
         for attr in &view.attractors {
             if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
                 continue;
             }
-            if hq_lv == 1 && !has_ranged && attr.hp_ratio >= tac.beacon_lv1_min_damaged_hp {
+            if hq_lv == 1
+                && !has_ranged
+                && !raiders_blocked_cap
+                && attr.hp_ratio >= tac.beacon_lv1_min_damaged_hp
+            {
+                continue;
+            }
+            // Не выбираем Аттрактор глубже порога отзыва в нижнем кольце, чтобы не гонять отряд туда-сюда.
+            let attr_r = attr.pos.x.hypot(attr.pos.y);
+            if min_border > 0.0 && attr_r < min_border - max_depth {
                 continue;
             }
             let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
@@ -371,12 +385,23 @@ fn pick_visible_target_module(
         .iter()
         .min_by_key(|m| {
             if is_hive {
-                match m.kind {
-                    BuildingKind::Turret => 0,
-                    BuildingKind::Hq => 1,
-                    BuildingKind::Generator => 2,
-                    BuildingKind::Barracks => 3,
-                    _ => 4,
+                if raiders_majority {
+                    // Рейдеры бьют Генераторы с бонусом 1.70x (против 0.45x по Турелям/Ядру) и добывают Эссенцию.
+                    match m.kind {
+                        BuildingKind::Generator => 0,
+                        BuildingKind::Barracks => 1,
+                        BuildingKind::Turret => 2,
+                        BuildingKind::Hq => 3,
+                        _ => 4,
+                    }
+                } else {
+                    match m.kind {
+                        BuildingKind::Turret => 0,
+                        BuildingKind::Hq => 1,
+                        BuildingKind::Generator => 2,
+                        BuildingKind::Barracks => 3,
+                        _ => 4,
+                    }
                 }
             } else if arch.role.prefer_node_snipe {
                 if raiders_majority {
@@ -395,6 +420,15 @@ fn pick_visible_target_module(
                         BuildingKind::Engine => 3,
                         _ => 4,
                     }
+                }
+            } else if raiders_majority {
+                match m.kind {
+                    BuildingKind::Generator => 0,
+                    BuildingKind::Barracks => 1,
+                    BuildingKind::Engine => 2,
+                    BuildingKind::Turret => 3,
+                    BuildingKind::Node => 4,
+                    BuildingKind::Hq => 5,
                 }
             } else {
                 match m.kind {
@@ -592,4 +626,10 @@ fn squad_centroid(drones: &[VisibleDrone], fallback: &PlayerBase) -> Point {
         x: sx / n,
         y: sy / n,
     }
+}
+
+/// Максимальная глубина залёта отряда в запретное нижнее кольцо для текущего архетипа.
+fn max_inner_ring_depth(arch: &BotArchetypeConfig, balance: &BalanceConfig) -> f32 {
+    let range = balance.ai.tactics.inner_ring_max_depth_range;
+    range[0] + (range[1] - range[0]) * arch.character.risk_tolerance
 }

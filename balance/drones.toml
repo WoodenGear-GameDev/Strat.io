@@ -36,10 +36,10 @@ bounce_building = 290.0
 coll_bounce_building = 240.0
 
 [shooter]
-cost = 18.0
+cost = 30.0
 radius = 9.5
 hp = 145.0
-damage = 35.0
+damage = 24.0
 attack_cooldown_sec = 0.73
 speed = 175.0
 range = 265.0
