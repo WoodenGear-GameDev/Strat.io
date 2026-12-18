@@ -39,9 +39,9 @@ combat_heat_ttl_sec = 7.5
 [turret_autocannon]
 min_level = 1
 levels = [
-  { damage = 12.0, fire_rate = 2.50, range = 280.0, shot_cost = 0.5, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
-  { damage = 18.0, fire_rate = 2.70, range = 300.0, shot_cost = 1.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
-  { damage = 27.0, fire_rate = 2.90, range = 320.0, shot_cost = 2.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
+  { damage = 8.0, fire_rate = 2.50, range = 280.0, shot_cost = 0.5, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
+  { damage = 13.0, fire_rate = 2.70, range = 300.0, shot_cost = 1.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
+  { damage = 20.0, fire_rate = 2.90, range = 320.0, shot_cost = 2.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
 ]
 
 # Режим 1: Плазма (Турель Lv2+) — hitscan со сплешом (`60%` урона по юнитам в радиусе 60/72).
