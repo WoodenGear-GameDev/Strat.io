@@ -64,7 +64,8 @@ pub(crate) fn step_drones(
         let welzl_r = base.grid.welzl().radius;
         let spec = balance.drones.spec(drone_copy.kind);
         let current_ring = arena::ring_of_point(drone_copy.x, drone_copy.y, balance);
-        let intruder_tiers = if base.combat.shield.is_ring_pressure_immune() {
+        // Системный Улей имеет `hq_level = 2`, но живёт в Кольце 1 — поле давления на его дронов не действует.
+        let intruder_tiers = if base.is_hive() || base.combat.shield.is_ring_pressure_immune() {
             0
         } else {
             base.grid.hq_level().saturating_sub(current_ring)

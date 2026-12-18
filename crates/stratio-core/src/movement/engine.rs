@@ -21,13 +21,21 @@ use super::{push, teleport};
 const BASE_ARRIVE_EPS_PX: f32 = 2.0;
 /// Радиус захвата гарнизонных дронов сверх `zone_radius` при переносе базы (`docs/architecture.md` §8).
 const PATROL_CARRY_EXTRA_PX: f32 = 120.0;
+/// Запас сверх `welzl_r`, чтобы орбита гарнизона (`welzl_r + 14`) базы с Узлами не залезала в нижнее кольцо.
+const GARRISON_BORDER_PAD_PX: f32 = 30.0;
 
 /// Задаёт точку движения базы на Движках (`BaseMove`), игнорируется во время зарядки телепорта.
 pub(crate) fn set_base_move(base: &mut PlayerBase, x: f32, y: f32, balance: &BalanceConfig) {
     if matches!(base.motion, BaseMotion::Teleporting { .. }) {
         return;
     }
-    let (cx, cy) = clamp_base_target(x, y, base.grid.hq_level(), balance);
+    let (cx, cy) = clamp_base_target(
+        x,
+        y,
+        base.grid.hq_level(),
+        base.grid.welzl().radius,
+        balance,
+    );
     base.motion = BaseMotion::MoveTo { x: cx, y: cy };
 }
 
@@ -105,8 +113,9 @@ pub(crate) fn step_base_movements(
     // 3. Гравитация 3 колец + финальный зажим внутри арены (после пуша!) + один перенос патруля.
     for ((&id, base), (old_x, old_y)) in bases.iter_mut().zip(old_positions) {
         let hq_level = base.grid.hq_level();
+        let welzl_r = base.grid.welzl().radius;
         if !base.is_hive() && !matches!(base.motion, BaseMotion::Teleporting { .. }) {
-            step_mass_gravity(&mut base.x, &mut base.y, hq_level, dt_sec, balance);
+            step_mass_gravity(&mut base.x, &mut base.y, hq_level, welzl_r, dt_sec, balance);
         }
         let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(1.0);
         (base.x, base.y) = arena::clamp_to_radius(base.x, base.y, max_r);
@@ -139,11 +148,12 @@ fn step_mass_gravity(
     x: &mut f32,
     y: &mut f32,
     hq_level: u8,
+    welzl_r: f32,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
     let r = x.hypot(*y);
-    let target_min_r = min_ring_target_radius(hq_level, balance);
+    let target_min_r = min_ring_target_radius(hq_level, welzl_r, balance);
 
     if r < target_min_r {
         let step = (balance.world.gravity_pull_strength * dt_sec)
@@ -155,17 +165,24 @@ fn step_mass_gravity(
     }
 }
 
-fn min_ring_target_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
+fn min_ring_target_radius(hq_level: u8, welzl_r: f32, balance: &BalanceConfig) -> f32 {
     let min_border = arena::min_ring_border(hq_level, balance);
     if min_border > 0.0 {
-        min_border + balance.world.ring_margin
+        let margin = balance.world.ring_margin.max(welzl_r + GARRISON_BORDER_PAD_PX);
+        min_border + margin
     } else {
         0.0
     }
 }
 
-fn clamp_base_target(x: f32, y: f32, hq_level: u8, balance: &BalanceConfig) -> (f32, f32) {
-    let min_r = min_ring_target_radius(hq_level, balance);
+fn clamp_base_target(
+    x: f32,
+    y: f32,
+    hq_level: u8,
+    welzl_r: f32,
+    balance: &BalanceConfig,
+) -> (f32, f32) {
+    let min_r = min_ring_target_radius(hq_level, welzl_r, balance);
     let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(min_r + 1.0);
     let r = x.hypot(y);
     if r < min_r {

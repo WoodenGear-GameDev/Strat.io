@@ -137,7 +137,8 @@ pub fn collect_intruder_pings(
         let Some(owner) = world.bases.get(&d.owner_id) else {
             continue;
         };
-        if owner.combat.shield.is_ring_pressure_immune() {
+        // Системный Улей живёт в Кольце 1 с Ядром Lv2 и не считается нарушителем кольца.
+        if owner.is_hive() || owner.combat.shield.is_ring_pressure_immune() {
             continue;
         }
         let ring = arena::ring_of_point(d.x, d.y, balance);
