@@ -14,6 +14,9 @@ use crate::world::{GameCommand, PlayerBase};
 use super::perception::{self, BotView, Point, VisibleBase};
 use super::{BotMemory, next_unit_f32};
 
+/// Углы веерного поиска точки кайта (в радианах от направления прочь от угрозы).
+const KITE_ANGLE_OFFSETS: [f32; 5] = [0.0, 0.45, -0.45, 0.90, -0.90];
+
 /// Кандидат точки побега для Гиперпрыжка с минимальной дистанцией до известных врагов.
 struct EscapeCandidate {
     pos: Point,
@@ -46,11 +49,12 @@ pub fn pick_teleport(
     let stronger_close = view.visible_bases.iter().any(|vb| {
         !vb.is_hive
             && !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= my_zr + 320.0
-            && vb.visible_turret_power > my_t_power * 1.15
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
+                <= my_zr + tac.escape_stronger_scan_extra_px
+            && vb.visible_turret_power > my_t_power * tac.attack_tp_power_mult_range[1]
     });
-    let need_escape = (hq_ratio < panic_threshold || (stronger_close && hq_ratio < 0.76))
-        && !(speed >= tac.escape_engine_min_speed && hq_ratio > 0.65);
+    let need_escape = (hq_ratio < panic_threshold || (stronger_close && hq_ratio < tac.escape_stronger_hp))
+        && !(speed >= tac.escape_engine_min_speed && hq_ratio > tac.escape_engine_safe_hp);
 
     if need_escape {
         return pick_escape_point(view, mem, rng_seed, balance)
@@ -62,7 +66,11 @@ pub fn pick_teleport(
         && mem.combat_ready
         && base.combat.last_attacked_sec >= balance.ai.tactics.attack_tp_calm_sec
     {
-        let power_mult = if arch.role.turret_share >= 0.80 { 1.05 } else { 1.15 };
+        let power_mult = if arch.role.turret_share >= 0.80 {
+            tac.attack_tp_power_mult_range[0]
+        } else {
+            tac.attack_tp_power_mult_range[1]
+        };
         let post_reserve = dynamic_attack_tp_reserve(base, balance);
         for vb in &view.visible_bases {
             if vb.is_hive || vb.has_shield {
@@ -72,7 +80,7 @@ pub fn pick_teleport(
                 continue;
             }
             let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
-            if speed > 1.0 && dist / speed <= 6.0 {
+            if speed > 1.0 && dist / speed <= tac.tp_vs_move_max_sec {
                 continue;
             }
             let stand_off = my_zr + vb.zone_radius + balance.world.teleport_zone_clearance + 14.0;
@@ -138,15 +146,15 @@ pub fn pick_move(
                 return Some(GameCommand::ClearFocus);
             }
             let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
-            let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r);
-            return issue_move_if_far(base, pt);
+            let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r, tac.kite_step_px);
+            return issue_move_if_far(base, pt, tac.move_antispam_dist);
         }
         if !mem.combat_ready {
             return base.combat.manual_focus.map(|_| GameCommand::ClearFocus);
         }
     }
 
-    if speed < 45.0 || my_turrets < 2 || !mem.combat_ready {
+    if speed < tac.attack_move_min_speed || my_turrets < 2 || !mem.combat_ready {
         return None;
     }
 
@@ -156,7 +164,7 @@ pub fn pick_move(
             continue;
         }
         let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
-        if dist > balance.ai.tactics.attractor_move_max_dist {
+        if dist > tac.attractor_move_max_dist {
             continue;
         }
         let rival_near = view.visible_bases.iter().any(|vb| {
@@ -167,14 +175,15 @@ pub fn pick_move(
         if rival_near {
             continue;
         }
-        let desired_dist = my_zr + 175.0;
-        if dist > desired_dist + 45.0 {
+        // Подлетаем так, чтобы передние и фланговые турели (`range = 280–340`) уверенно доставали до маяка.
+        let desired_dist = my_zr + tac.attractor_stop_extra_px;
+        if dist > desired_dist + 35.0 {
             let angle = (base.y - attr.pos.y).atan2(base.x - attr.pos.x);
             let pt = Point {
                 x: attr.pos.x + angle.cos() * desired_dist,
                 y: attr.pos.y + angle.sin() * desired_dist,
             };
-            return issue_move_if_far(base, pt);
+            return issue_move_if_far(base, pt, tac.move_antispam_dist);
         }
     }
 
@@ -185,24 +194,31 @@ pub fn pick_move(
         if vb.is_hive || vb.has_shield {
             continue;
         }
-        if my_turrets <= vb.visible_turret_count || my_t_power <= vb.visible_turret_power * 1.10 {
+        if my_turrets <= vb.visible_turret_count
+            || my_t_power <= vb.visible_turret_power * tac.attack_move_power_mult
+        {
             continue;
         }
         let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
-        if dist <= 1300.0 && dist < best_dist {
+        if dist <= tac.enemy_move_max_dist && dist < best_dist {
             best_dist = dist;
             best_enemy = Some(vb);
         }
     }
     if let Some(enemy) = best_enemy {
-        let stop_dist = my_zr + enemy.zone_radius + 140.0;
-        if best_dist > stop_dist + 40.0 {
+        // Останавливаемся у границы физического скольжения баз (`teleport_zone_clearance + enemy_stop_extra_px`),
+        // чтобы в радиус огня турелей попадали и модули, и Ядро врага.
+        let stop_dist = my_zr
+            + enemy.zone_radius
+            + balance.world.teleport_zone_clearance
+            + tac.enemy_stop_extra_px;
+        if best_dist > stop_dist + 25.0 {
             let angle = (base.y - enemy.pos.y).atan2(base.x - enemy.pos.x);
             let pt = Point {
                 x: enemy.pos.x + angle.cos() * stop_dist,
                 y: enemy.pos.y + angle.sin() * stop_dist,
             };
-            return issue_move_if_far(base, pt);
+            return issue_move_if_far(base, pt, tac.move_antispam_dist);
         }
     }
     None
@@ -297,10 +313,12 @@ fn find_visible_threat(
     balance: &BalanceConfig,
 ) -> Option<Point> {
     let base = view.me;
+    let tac = &balance.ai.tactics;
     let my_zr = movement::zone_radius(base.grid.hq_level(), balance);
     for vb in &view.visible_bases {
         if !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= my_zr + 380.0
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
+                <= my_zr + tac.kite_threat_base_extra_px
             && vb.visible_turret_power > my_t_power
         {
             return Some(vb.pos);
@@ -308,9 +326,10 @@ fn find_visible_threat(
     }
     if speed >= 120.0 || arch.character.preservation >= 0.40 {
         for d in &view.enemy_drones {
-            if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= my_zr + 280.0
+            if (d.pos.x - base.x).hypot(d.pos.y - base.y)
+                <= my_zr + tac.kite_threat_drone_extra_px
                 && (d.kind == DroneKind::Titan
-                    || base.combat.last_attacked_sec < balance.ai.tactics.attack_tp_calm_sec)
+                    || base.combat.last_attacked_sec < tac.attack_tp_calm_sec)
             {
                 return Some(d.pos);
             }
@@ -325,16 +344,16 @@ fn pick_best_kite_point(
     away_angle: f32,
     min_r: f32,
     max_r: f32,
+    kite_step_px: f32,
 ) -> Point {
     let base = view.me;
-    let offsets = [0.0_f32, 0.45, -0.45, 0.90, -0.90];
     let mut best = Point { x: base.x, y: base.y };
     let mut best_score = f32::NEG_INFINITY;
-    for off in offsets {
+    for off in KITE_ANGLE_OFFSETS {
         let ang = away_angle + off;
         let pt = Point {
-            x: base.x + ang.cos() * 380.0,
-            y: base.y + ang.sin() * 380.0,
+            x: base.x + ang.cos() * kite_step_px,
+            y: base.y + ang.sin() * kite_step_px,
         };
         let r = pt.x.hypot(pt.y);
         if r < min_r + 40.0 || r > max_r {
@@ -382,9 +401,9 @@ fn min_dist_to_known_bases(view: &BotView<'_>, mem: &BotMemory, pt: Point) -> f3
     min_d
 }
 
-fn issue_move_if_far(base: &PlayerBase, pt: Point) -> Option<GameCommand> {
+fn issue_move_if_far(base: &PlayerBase, pt: Point, antispam_dist: f32) -> Option<GameCommand> {
     if let BaseMotion::MoveTo { x: mx, y: my } = base.motion
-        && (mx - pt.x).hypot(my - pt.y) < 80.0
+        && (mx - pt.x).hypot(my - pt.y) < antispam_dist
     {
         return None;
     }

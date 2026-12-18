@@ -14,6 +14,9 @@ use crate::world::{GameCommand, PlayerBase};
 use super::BotMemory;
 use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
 
+/// Шаг поворота угла патрульной разведки кольца (в радианах, ~54°).
+const SCOUT_ANGLE_STEP_RAD: f32 = 0.95;
+
 /// 6 миссий отряда PvP-бота.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SquadMission {
@@ -58,7 +61,7 @@ pub fn pick_action(
         let depth_range = tac.inner_ring_max_depth_range;
         let max_depth = depth_range[0] + (depth_range[1] - depth_range[0]) * ch.risk_tolerance;
         if center.x.hypot(center.y) < min_border - max_depth {
-            return recall_to_rally(base, mem);
+            return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
         }
     }
 
@@ -76,9 +79,9 @@ pub fn pick_action(
         let siege_depleted = matches!(
             mem.mission,
             SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
-        ) && squad_drones.len() < 3;
+        ) && squad_drones.len() < tac.siege_min_squad_drones;
         if enemy_local > my_power * retreat_ratio || siege_depleted {
-            return recall_to_rally(base, mem);
+            return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
         }
     }
 
@@ -93,7 +96,7 @@ pub fn pick_action(
         evaluate_best_mission(view, mem, arch, balance)
     };
 
-    let current_valid = is_mission_valid(view, mem.mission, &mem.seen_bases);
+    let current_valid = is_mission_valid(view, mem.mission, &mem.seen_bases, balance);
     let should_switch = if do_urgent_defend && mem.mission != SquadMission::DefendHome {
         true
     } else if !current_valid {
@@ -122,10 +125,10 @@ pub fn pick_action(
         ));
     }
 
-    // 5. Исполнение миссии + слияние гарнизона (`>= 4` дронов дома при выключенном `auto_reinforce`).
+    // 5. Исполнение миссии + слияние гарнизона при выключенном `auto_reinforce`.
     let need_merge = !base.squad.auto_reinforce
         && !squad_drones.is_empty()
-        && garrison_count >= 4
+        && garrison_count >= tac.garrison_merge_min_drones
         && garrison_count >= squad_drones.len();
     execute_mission(view, mem, arch, balance, need_merge).map(|cmd| (cmd, do_urgent_defend))
 }
@@ -142,12 +145,12 @@ fn evaluate_best_mission(
     let tac = &balance.ai.tactics;
     let hq_lv = base.grid.hq_level();
     let supply_cap = total_supply_cap(base, balance).max(1);
+    let wave_r = tac.wave_ready_ratio_range;
     let min_wave = if hq_lv == 1 {
         2usize
     } else {
-        ((supply_cap as f32) * (0.65 - 0.30 * ch.aggression))
-            .round()
-            .max(3.0) as usize
+        let ratio = wave_r[1] - (wave_r[1] - wave_r[0]) * ch.aggression;
+        ((supply_cap as f32) * ratio).round().max(3.0) as usize
     };
     let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
     let wave_ready = view.my_drones.len() >= min_wave || (in_field && view.my_drones.len() >= 2);
@@ -168,12 +171,12 @@ fn evaluate_best_mission(
             if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
                 continue;
             }
-            if hq_lv == 1 && !has_ranged && attr.hp_ratio >= 0.95 {
+            if hq_lv == 1 && !has_ranged && attr.hp_ratio >= tac.beacon_lv1_min_damaged_hp {
                 continue;
             }
             let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
             let ring_ok = hq_lv > attr.ring || attr.ring + 1 == hq_lv;
-            if !ring_ok && dist > 1400.0 {
+            if !ring_ok && dist > tac.beacon_cross_ring_max_dist {
                 continue;
             }
             let score = (4.5 + ch.opportunism * 2.5) / (1.0 + dist / 1200.0);
@@ -206,8 +209,8 @@ fn evaluate_best_mission(
             } else {
                 seen.defense_power.max(3.0)
             };
-            let threshold = if seen.is_hive && seen.hp_ratio < 0.85 {
-                win_threshold * 0.75
+            let threshold = if seen.is_hive && seen.hp_ratio < tac.hive_damaged_hp {
+                win_threshold * tac.hive_damaged_threshold_mult
             } else {
                 win_threshold
             };
@@ -303,9 +306,13 @@ fn execute_mission(
     }
 }
 
-fn recall_to_rally(base: &PlayerBase, mem: &mut BotMemory) -> Option<(GameCommand, bool)> {
+fn recall_to_rally(
+    base: &PlayerBase,
+    mem: &mut BotMemory,
+    rally_hold_sec: f32,
+) -> Option<(GameCommand, bool)> {
     mem.mission = SquadMission::Rally;
-    mem.mission_hold_sec = 2.0;
+    mem.mission_hold_sec = rally_hold_sec;
     if base.squad.auto_reinforce {
         Some((GameCommand::SquadSetAutoReinforce { enabled: false }, false))
     } else if !matches!(base.squad.order, SquadOrder::None) {
@@ -437,7 +444,7 @@ fn pick_scout_point(
         return leader;
     }
 
-    mem.scout_angle = (mem.scout_angle + 0.95).rem_euclid(TAU);
+    mem.scout_angle = (mem.scout_angle + SCOUT_ANGLE_STEP_RAD).rem_euclid(TAU);
     let radius = if arch.role.prefer_border_camp && min_r > 0.0 {
         min_r + 120.0
     } else {
@@ -498,9 +505,12 @@ fn is_mission_valid(
     view: &BotView<'_>,
     mission: SquadMission,
     seen_bases: &BTreeMap<u32, SeenBase>,
+    balance: &BalanceConfig,
 ) -> bool {
     match mission {
-        SquadMission::DefendHome => view.me.combat.last_attacked_sec < 4.0,
+        SquadMission::DefendHome => {
+            view.me.combat.last_attacked_sec < balance.ai.tactics.defend_home_window_sec
+        }
         SquadMission::ContestBeacon { attractor_id } => {
             view.attractors.iter().any(|a| a.id == attractor_id)
         }
@@ -521,7 +531,7 @@ fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 
         SquadMission::ContestBeacon { .. } => tac.mission_hold_beacon_sec,
         SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. } => tac.mission_hold_siege_sec,
         SquadMission::Scout => tac.mission_hold_scout_sec,
-        SquadMission::Rally => 2.0,
+        SquadMission::Rally => tac.mission_hold_rally_sec,
     }
 }
 

@@ -56,6 +56,13 @@ engine_min_combat_modules = 2
 engine_per_combat_modules = 4
 engine_build_speed_ratio = 0.85
 engine_upgrade_speed_ratio = 0.92
+# Ворота Узлов/Движков при дефиците гексов, ремонт и стартовый микс Стрелков на Lv1.
+node_build_max_free_hexes = 4
+engine_low_hex_threshold = 3
+engine_low_hex_penalty = 0.5
+repair_turret_combat_min_pres = 0.40
+repair_partial_min_ratio = 0.45
+lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 
 [tactics]
 # Память тумана войны, веса боевой мощи и пороги осады/отступления.
@@ -82,14 +89,43 @@ beacon_telegraph_lead_sec = 15.0
 # Режимы Турелей, кайт на Движках и пороги Гиперпрыжка.
 defense_scan_extra_px = 220.0
 turret_low_energy_ratio = 0.15
-turret_combat_reconfig_hp = 0.90
+turret_combat_window_sec = 4.0
+turret_scan_extra_px = 420.0
+turret_plasma_swarm_min = 4
+turret_siege_share = 0.65
+turret_plasma_idle_range = [0.25, 0.55]
+turret_plasma_swarm_range = [0.55, 0.80]
 kite_min_speed = 55.0
+attack_move_min_speed = 45.0
 attractor_move_max_dist = 1500.0
+enemy_move_max_dist = 1300.0
+attractor_stop_extra_px = 115.0
+enemy_stop_extra_px = 10.0
+move_antispam_dist = 80.0
+tp_vs_move_max_sec = 6.0
+attack_tp_power_mult_range = [1.05, 1.15]
+attack_move_power_mult = 1.10
 escape_engine_min_speed = 85.0
 escape_hq_hp_range = [0.42, 0.56]
+escape_stronger_scan_extra_px = 320.0
+escape_stronger_hp = 0.76
+escape_engine_safe_hp = 0.65
+kite_threat_base_extra_px = 380.0
+kite_threat_drone_extra_px = 280.0
+kite_step_px = 380.0
 attack_tp_calm_sec = 2.0
 attack_tp_post_turret_sec = 5.5
 teleport_jitter_px = 40.0
+# Пороги миссий отряда, волн, Аттракторов, Улья и обороны дома.
+siege_min_squad_drones = 3
+garrison_merge_min_drones = 4
+wave_ready_ratio_range = [0.35, 0.65]
+beacon_lv1_min_damaged_hp = 0.95
+beacon_cross_ring_max_dist = 1400.0
+hive_damaged_hp = 0.85
+hive_damaged_threshold_mult = 0.75
+defend_home_window_sec = 4.0
+mission_hold_rally_sec = 2.0
 
 # 7 архетипов PvP-ботов: вес выбора при спавне + 10 осей характера в диапазоне 0.0..=1.0.
 # Макро: expand_drive, upgrade_drive, greed, mobility_drive, tech_rush.

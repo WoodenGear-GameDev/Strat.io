@@ -27,9 +27,10 @@ pub fn pick_action(
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let in_combat = base.combat.last_attacked_sec < 4.0;
+    let tac = &balance.ai.tactics;
+    let in_combat = base.combat.last_attacked_sec < tac.turret_combat_window_sec;
     let cap = economy::energy_cap(&base.grid, balance).max(1.0);
-    let low_energy = in_combat && base.economy.energy < cap * balance.ai.tactics.turret_low_energy_ratio;
+    let low_energy = in_combat && base.economy.energy < cap * tac.turret_low_energy_ratio;
 
     let mut turrets: Vec<TurretEntry> = base
         .grid
@@ -37,9 +38,8 @@ pub fn pick_action(
         .iter()
         .filter_map(|(&slot, b)| {
             let mode = b.turret_mode()?;
-            if b.level < 2
-                || (in_combat && b.hp < b.max_hp * balance.ai.tactics.turret_combat_reconfig_hp)
-            {
+            // Смена режима Турели в Stratio мгновенная (`0` с), поэтому повреждённые турели тоже можно переключать.
+            if b.level < 2 {
                 return None;
             }
             let (lx, ly) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
@@ -67,7 +67,7 @@ pub fn pick_action(
         return None;
     }
 
-    let scan_r = movement::zone_radius(base.grid.hq_level(), balance) + 420.0;
+    let scan_r = movement::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
     let mut enemy_swarm = 0usize;
     let mut enemy_titans = 0usize;
     for d in &view.enemy_drones {
@@ -91,14 +91,24 @@ pub fn pick_action(
     let desired_siege = if lv3_count == 0 {
         0
     } else if arch.role.turret_share >= 0.70 || enemy_base_near || enemy_titans > 0 {
-        ((lv3_count as f32) * 0.65).ceil() as usize
+        ((lv3_count as f32) * tac.turret_siege_share).ceil() as usize
     } else {
         lv3_count / 3
     };
-    let desired_plasma = if enemy_swarm >= 6 {
-        ((total.saturating_sub(desired_siege)) as f32 * 0.60).ceil() as usize
-    } else if enemy_swarm >= 3 {
-        1.min(total.saturating_sub(desired_siege))
+    let non_siege = total.saturating_sub(desired_siege);
+    let pres = arch.character.preservation;
+    let idle_r = tac.turret_plasma_idle_range;
+    let swarm_r = tac.turret_plasma_swarm_range;
+    // В дуэли база-на-базу без роя переводим не-осадные турели в `Autocannon` ради максимального DPS по зданиям;
+    // в мирное время держим дежурную долю `Plasma` по `preservation`, а при рое поднимаем до боевого диапазона.
+    let desired_plasma = if enemy_base_near && enemy_swarm == 0 {
+        0
+    } else if enemy_swarm >= tac.turret_plasma_swarm_min {
+        let share = swarm_r[0] + (swarm_r[1] - swarm_r[0]) * pres;
+        ((non_siege as f32) * share).ceil() as usize
+    } else if non_siege >= 2 {
+        let share = idle_r[0] + (idle_r[1] - idle_r[0]) * pres;
+        ((non_siege as f32) * share).round().max(1.0) as usize
     } else {
         0
     };

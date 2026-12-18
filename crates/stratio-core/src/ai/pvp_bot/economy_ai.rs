@@ -58,7 +58,7 @@ pub fn pick_action(
     // 4. Периодическая адаптация состава дронов в Казармах по видимой разведке врага (`6.0` с).
     if mem.barracks_adapt_timer_sec <= 0.0 {
         mem.barracks_adapt_timer_sec = balance.ai.base_build.barracks_adapt_interval_sec;
-        if let Some(cmd) = pick_barracks_drone_mode(view, arch) {
+        if let Some(cmd) = pick_barracks_drone_mode(view, arch, balance) {
             return Some((cmd, false));
         }
     }
@@ -183,12 +183,15 @@ fn pick_repair_action(
         if in_combat {
             match b.kind {
                 BuildingKind::Hq | BuildingKind::Node => {}
-                BuildingKind::Turret if pres >= 0.40 => {}
+                BuildingKind::Turret
+                    if pres >= balance.ai.base_build.repair_turret_combat_min_pres => {}
                 _ => continue,
             }
         }
         let repair_cost = (b.max_hp - b.hp) * balance.economy.repair_energy_per_hp;
-        if b.kind != BuildingKind::Hq && spendable < repair_cost * 0.45 {
+        if b.kind != BuildingKind::Hq
+            && spendable < repair_cost * balance.ai.base_build.repair_partial_min_ratio
+        {
             continue;
         }
         let kind_weight = match b.kind {
@@ -242,7 +245,11 @@ fn pick_hq_upgrade(
 
 /// Подстраивает типы дронов в Казармах под `arch.role.army_mix` и видимую разведку врага из `BotView`.
 /// Казармы сортируются `Lv1 -> Lv3`, чтобы Lv1 закрывали Рейдеров, а Lv2/Lv3 — Стрелков и Титанов.
-fn pick_barracks_drone_mode(view: &BotView<'_>, arch: &BotArchetypeConfig) -> Option<GameCommand> {
+fn pick_barracks_drone_mode(
+    view: &BotView<'_>,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
     let mut barracks: Vec<BarracksEntry> = view
         .me
         .grid
@@ -263,7 +270,7 @@ fn pick_barracks_drone_mode(view: &BotView<'_>, arch: &BotArchetypeConfig) -> Op
     }
     barracks.sort_by_key(|entry| entry.level);
 
-    let mut mix = adapted_army_mix(view, arch, &barracks);
+    let mut mix = adapted_army_mix(view, arch, &barracks, balance);
     let mix_sum = (mix[0] + mix[1] + mix[2]).max(0.01);
     mix = [mix[0] / mix_sum, mix[1] / mix_sum, mix[2] / mix_sum];
 
@@ -310,9 +317,10 @@ fn adapted_army_mix(
     view: &BotView<'_>,
     arch: &BotArchetypeConfig,
     barracks: &[BarracksEntry],
+    balance: &BalanceConfig,
 ) -> [f32; 3] {
     if view.me.grid.hq_level() == 1 && barracks.iter().any(|b| b.level >= 2) {
-        return [0.25, 0.75, 0.0];
+        return balance.ai.base_build.lv1_shooter_army_mix;
     }
 
     let mut mix = arch.role.army_mix;

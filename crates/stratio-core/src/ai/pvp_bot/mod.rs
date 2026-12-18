@@ -12,6 +12,7 @@ mod turrets;
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 
+use crate::building::{BuildingKind, SlotId};
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone::SquadOrder;
 use crate::economy;
@@ -42,6 +43,13 @@ pub enum BuildTool {
     Upgrade,
 }
 
+/// Одноразовое намерение построить `kind` в только что освобождённый через `Sell` целый гекс `slot`.
+#[derive(Clone, Copy)]
+pub struct PendingReplace {
+    pub slot: SlotId,
+    pub kind: BuildingKind,
+}
+
 /// Персональная память одного PvP-бота (живёт внутри `AiState`, вне `WorldState`).
 pub struct BotMemory {
     pub archetype_idx: usize,
@@ -52,6 +60,7 @@ pub struct BotMemory {
     pub focus: FocusArea,
     pub actions_in_focus: u8,
     pub last_build_tool: Option<BuildTool>,
+    pub pending_replace: Option<PendingReplace>,
     pub seen_bases: BTreeMap<u32, SeenBase>,
     pub prev_hp_ratio: f32,
     pub hp_loss_per_sec: f32,
@@ -122,6 +131,7 @@ pub fn step(
             focus: FocusArea::Base,
             actions_in_focus: 0,
             last_build_tool: None,
+            pending_replace: None,
             seen_bases: BTreeMap::new(),
             prev_hp_ratio: 1.0,
             hp_loss_per_sec: 0.0,
@@ -184,7 +194,7 @@ pub fn step(
             economy_ai::pick_action(&view, mem, arch, balance)
                 .map(|(cmd, is_up)| (FocusArea::Base, cmd, is_up.then_some(BuildTool::Upgrade), false))
                 .or_else(|| {
-                    builder::pick_action(&view, arch, balance)
+                    builder::pick_action(&view, mem, arch, balance)
                         .map(|(cmd, tool)| (FocusArea::Base, cmd, tool, false))
                 })
         };
