@@ -1,5 +1,5 @@
 /**
- * Панель гостевого входа, авторизации (Вход/Регистрация) и базового профиля для лобби Stratio.
+ * Панель лобби Stratio: главное окно (гость / вошедший игрок), модалка Вход/Регистрация и модалка Профиля.
  * Опирается на `client/src/lobby/api.ts` и docs/network_and_meta.md §4–§5.
  * Все пользовательские и серверные строки вставляются строго через `textContent` (без `innerHTML`).
  */
@@ -13,15 +13,20 @@ import {
   register,
   type AccountProfile,
   type JoinResponse,
+  type RecentMatch,
 } from "./api";
 
 type AuthTab = "login" | "register";
-const GUEST_NICK_KEY = "stratio_guest_nick";
+type ViewMode = "lobby" | "auth" | "profile";
 
-/** Колбэки наружу для запуска матча по `join_token` и реакции на смену сессии. */
+const GUEST_NICK_KEY = "stratio_guest_nick";
+const MAX_VISIBLE_MATCHES = 5;
+
+/** Колбэки наружу для запуска матча по `join_token`, реакции на сессию и открытия лидерборда. */
 export interface AuthPanelCallbacks {
   onJoin: (join: JoinResponse) => void;
   onAuthChange?: (profile: AccountProfile | null) => void;
+  onOpenLeaderboard?: () => void;
 }
 
 /** Управление смонтированной панелью лобби. */
@@ -30,71 +35,149 @@ export interface AuthPanelHandle {
   destroy: () => void;
 }
 
-/** Монтирует панель авторизации в `container` и сразу проверяет cookie-сессию через `getMe()`. */
+/** Монтирует панель лобби в `container` и сразу проверяет cookie-сессию через `getMe()`. */
 export function mountAuthPanel(
   container: HTMLElement,
   callbacks: AuthPanelCallbacks,
 ): AuthPanelHandle {
+  let view: ViewMode = "lobby";
   let tab: AuthTab = "login";
   let profile: AccountProfile | null = null;
   let busy = false;
   let errorText = "";
 
-  const root = el("div", "lobby-card");
+  const root = el("div", "lobby-root");
+
+  // --- 1. Главное окно лобби ---
+  const lobbyCard = el("div", "lobby-card");
   const titleEl = el("h1", "lobby-title", "STRATIO");
-  const errorEl = el("div", "lobby-error hidden");
-  errorEl.setAttribute("role", "alert");
+  const lobbyErrorEl = el("div", "lobby-error hidden");
+  lobbyErrorEl.setAttribute("role", "alert");
 
-  // --- Секция гостя и формы Вход / Регистрация ---
-  const guestView = el("div", "lobby-stack");
-  const guestForm = el("form", "lobby-stack");
-  const guestInput = inputEl("text", "Ник для гостевой игры", "nickname", 24);
+  // Плашка авторизованного игрока (скрыта у гостя).
+  const accountBar = el("div", "account-bar hidden");
+  const accountId = el("div", "account-identity");
+  const avatarEl = el("span", "account-avatar");
+  const accountNameEl = el("strong", "account-name");
+  accountId.append(avatarEl, accountNameEl);
+
+  const accountActions = el("div", "account-actions");
+  const openProfileBtn = btnEl("Профиль", "lobby-btn lobby-btn-tonal lobby-btn-sm", "button");
+  const logoutBtn = btnEl("Выйти", "lobby-btn lobby-btn-danger lobby-btn-sm", "button");
+  accountActions.append(openProfileBtn, logoutBtn);
+  accountBar.append(accountId, accountActions);
+
+  // Форма старта матча: у гостя с полем ника, у авторизованного — только кнопка «В бой».
+  const playForm = el("form", "lobby-stack");
+  const guestInput = inputEl("text", "Введите ник (гость)", "nickname", 24);
   guestInput.value = readGuestNick();
-  const guestBtn = btnEl("Играть гостем", "lobby-btn lobby-btn-primary", "submit");
-  guestForm.append(guestInput, guestBtn);
+  const playBtn = btnEl("▶ В бой", "lobby-btn lobby-btn-primary", "submit");
+  playForm.append(guestInput, playBtn);
 
-  const divider = el("div", "lobby-divider");
-  divider.append(el("span", "", "или аккаунт"));
+  const lobbyRow = el("div", "lobby-row");
+  const openAuthBtn = btnEl("Войти / Регистрация", "lobby-btn lobby-btn-secondary", "button");
+  lobbyRow.append(openAuthBtn);
+  const lbBtn = callbacks.onOpenLeaderboard
+    ? btnEl("Лидерборд", "lobby-btn lobby-btn-secondary", "button")
+    : null;
+  if (lbBtn) lobbyRow.append(lbBtn);
 
+  lobbyCard.append(titleEl, lobbyErrorEl, accountBar, playForm, lobbyRow);
+
+  // --- 2. Модалка Вход / Регистрация ---
+  const authCard = el("div", "lobby-card hidden");
+  const authHeader = el("div", "modal-header");
   const tabsRow = el("div", "lobby-tabs");
   const loginTabBtn = btnEl("Вход", "lobby-tab is-active", "button");
   const registerTabBtn = btnEl("Регистрация", "lobby-tab", "button");
   tabsRow.append(loginTabBtn, registerTabBtn);
+  const closeAuthBtn = btnEl("✕", "close-btn", "button");
+  closeAuthBtn.title = "Закрыть";
+  authHeader.append(tabsRow, closeAuthBtn);
+
+  const authErrorEl = el("div", "lobby-error hidden");
+  authErrorEl.setAttribute("role", "alert");
 
   const authForm = el("form", "lobby-stack");
   const userInput = inputEl("text", "Логин (2–24 символа)", "username", 24);
   const passInput = inputEl("password", "Пароль (от 6 символов)", "current-password");
-  const authSubmitBtn = btnEl("Войти", "lobby-btn lobby-btn-secondary", "submit");
+  const authSubmitBtn = btnEl("Войти", "lobby-btn lobby-btn-primary", "submit");
   authForm.append(userInput, passInput, authSubmitBtn);
+  authCard.append(authHeader, authErrorEl, authForm);
 
-  guestView.append(guestForm, divider, tabsRow, authForm);
+  // --- 3. Модалка Профиля (5 плиток + до 5 последних матчей) ---
+  const profileCard = el("div", "lobby-card hidden");
+  const profileHeader = el("div", "modal-header");
+  const profileTitleEl = el("strong", "modal-title");
+  const closeProfileBtn = btnEl("✕", "close-btn", "button");
+  closeProfileBtn.title = "Закрыть";
+  profileHeader.append(profileTitleEl, closeProfileBtn);
 
-  // --- Секция авторизованного игрока (статистика и матчи добавятся в B.3.2a-3) ---
-  const profileView = el("div", "lobby-stack hidden");
-  const profileNameEl = el("div", "lobby-profile-name");
-  const playBtn = btnEl("Играть", "lobby-btn lobby-btn-primary", "button");
-  const logoutBtn = btnEl("Выйти", "lobby-btn lobby-btn-ghost", "button");
-  profileView.append(profileNameEl, playBtn, logoutBtn);
+  const statsGrid = el("div", "lobby-stats-grid");
+  const statTiles = [
+    createStatTile("Матчи"),
+    createStatTile("Рекорд"),
+    createStatTile("Убийства"),
+    createStatTile("Выживание"),
+    createStatTile("Всего очков"),
+  ];
+  statsGrid.append(...statTiles.map((s) => s.tile));
 
-  root.append(titleEl, errorEl, guestView, profileView);
+  const matchesBox = el("div", "lobby-matches");
+  const matchesList = el("div", "lobby-matches-list");
+  matchesBox.append(el("div", "lobby-matches-title", `Последние матчи (${MAX_VISIBLE_MATCHES})`), matchesList);
+  profileCard.append(profileHeader, statsGrid, matchesBox);
+
+  root.append(lobbyCard, authCard, profileCard);
   container.append(root);
 
   const render = (): void => {
     const isAuthed = profile !== null;
-    guestView.classList.toggle("hidden", isAuthed);
-    profileView.classList.toggle("hidden", !isAuthed);
-    errorEl.textContent = errorText;
-    errorEl.classList.toggle("hidden", errorText.length === 0);
 
-    for (const c of [guestInput, guestBtn, loginTabBtn, registerTabBtn, userInput, passInput, authSubmitBtn, playBtn, logoutBtn]) {
-      c.disabled = busy;
+    lobbyCard.classList.toggle("hidden", view !== "lobby");
+    authCard.classList.toggle("hidden", view !== "auth");
+    profileCard.classList.toggle("hidden", view !== "profile");
+
+    // В главном лобби у авторизованного скрываем поле гостя и кнопку «Войти / Регистрация».
+    accountBar.classList.toggle("hidden", !isAuthed);
+    guestInput.classList.toggle("hidden", isAuthed);
+    openAuthBtn.classList.toggle("hidden", isAuthed);
+    lobbyRow.classList.toggle("hidden", isAuthed && !lbBtn);
+
+    const activeErrorEl = view === "auth" ? authErrorEl : lobbyErrorEl;
+    lobbyErrorEl.classList.add("hidden");
+    authErrorEl.classList.add("hidden");
+    if (errorText) {
+      activeErrorEl.textContent = errorText;
+      activeErrorEl.classList.remove("hidden");
     }
+
+    const controls = [
+      guestInput, playBtn, openAuthBtn, openProfileBtn, logoutBtn,
+      loginTabBtn, registerTabBtn, closeAuthBtn, userInput, passInput, authSubmitBtn, closeProfileBtn,
+    ];
+    if (lbBtn) controls.push(lbBtn);
+    for (const c of controls) c.disabled = busy;
 
     loginTabBtn.classList.toggle("is-active", tab === "login");
     registerTabBtn.classList.toggle("is-active", tab === "register");
     passInput.setAttribute("autocomplete", tab === "login" ? "current-password" : "new-password");
     authSubmitBtn.textContent = tab === "login" ? "Войти" : "Создать аккаунт";
-    profileNameEl.textContent = profile ? `Игрок: ${profile.username}` : "";
+
+    if (profile) {
+      avatarEl.textContent = profile.username.trim().slice(0, 1).toUpperCase() || "?";
+      accountNameEl.textContent = profile.username;
+      profileTitleEl.textContent = `Профиль · ${profile.username}`;
+      const values = [
+        String(profile.games_played),
+        formatNumber(profile.best_score),
+        formatNumber(profile.total_kills),
+        formatDuration(profile.best_survival_sec),
+        formatNumber(profile.total_score),
+      ];
+      statTiles.forEach((tile, idx) => { tile.valueEl.textContent = values[idx]; });
+      renderRecentMatches(matchesList, profile.recent_matches.slice(0, MAX_VISIBLE_MATCHES));
+    }
   };
 
   const run = async (task: () => Promise<void>): Promise<void> => {
@@ -119,11 +202,21 @@ export function mountAuthPanel(
     callbacks.onAuthChange?.(profile);
   });
 
+  openAuthBtn.addEventListener("click", () => { view = "auth"; errorText = ""; render(); });
+  closeAuthBtn.addEventListener("click", () => { view = "lobby"; errorText = ""; render(); });
+  openProfileBtn.addEventListener("click", () => { view = "profile"; errorText = ""; render(); });
+  closeProfileBtn.addEventListener("click", () => { view = "lobby"; errorText = ""; render(); });
+  lbBtn?.addEventListener("click", () => callbacks.onOpenLeaderboard?.());
+
   loginTabBtn.addEventListener("click", () => { tab = "login"; errorText = ""; render(); });
   registerTabBtn.addEventListener("click", () => { tab = "register"; errorText = ""; render(); });
 
-  guestForm.addEventListener("submit", (e) => {
+  playForm.addEventListener("submit", (e) => {
     e.preventDefault();
+    if (profile) {
+      void run(async () => callbacks.onJoin(await joinGame()));
+      return;
+    }
     const nick = guestInput.value.trim();
     saveGuestNick(nick);
     void run(async () => callbacks.onJoin(await joinGame(nick)));
@@ -143,14 +236,15 @@ export function mountAuthPanel(
       else await register(username, password);
       passInput.value = "";
       profile = await getMe();
+      view = "lobby";
       callbacks.onAuthChange?.(profile);
     });
   });
 
-  playBtn.addEventListener("click", () => void run(async () => callbacks.onJoin(await joinGame())));
   logoutBtn.addEventListener("click", () => void run(async () => {
     await logout();
     profile = null;
+    view = "lobby";
     callbacks.onAuthChange?.(null);
   }));
 
@@ -178,6 +272,44 @@ function btnEl(text: string, className: string, type: "button" | "submit"): HTML
   const btn = el("button", className, text);
   btn.type = type;
   return btn;
+}
+
+function createStatTile(label: string): { tile: HTMLDivElement; valueEl: HTMLDivElement } {
+  const tile = el("div", "lobby-stat-tile");
+  const valueEl = el("div", "lobby-stat-value", "0");
+  tile.append(el("div", "lobby-stat-label", label), valueEl);
+  return { tile, valueEl };
+}
+
+function renderRecentMatches(listEl: HTMLElement, matches: RecentMatch[]): void {
+  listEl.replaceChildren();
+  if (matches.length === 0) {
+    listEl.append(el("div", "lobby-matches-empty", "Сыгранных матчей пока нет"));
+    return;
+  }
+  for (const m of matches) {
+    const row = el("div", "lobby-match-row");
+    row.append(
+      el("span", "lobby-match-score", `${formatNumber(m.score)} очк.`),
+      el("span", "lobby-match-meta", `${formatDuration(m.survival_sec)} · ${m.kills} уб. · ${m.buildings_destroyed} зд.`),
+      el("span", "lobby-match-date", formatUnixDate(m.ended_at)),
+    );
+    listEl.append(row);
+  }
+}
+
+function formatNumber(value: number): string {
+  return Math.round(value).toLocaleString("ru-RU");
+}
+
+function formatDuration(totalSec: number): string {
+  const safe = Math.max(0, Math.floor(totalSec));
+  return `${Math.floor(safe / 60)}:${(safe % 60).toString().padStart(2, "0")}`;
+}
+
+function formatUnixDate(unixSec: number): string {
+  if (!Number.isFinite(unixSec) || unixSec <= 0) return "—";
+  return new Date(unixSec * 1000).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 }
 
 function readGuestNick(): string {
