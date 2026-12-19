@@ -1,9 +1,9 @@
 /**
- * Единая палитра 8 цветов игроков (совпадает с `color_id` на сервере).
- * Используется в `stage.ts`, `drones.ts` и `minimap.ts` без дублирования массивов.
+ * Единая палитра цветов игроков (совпадает с `color_id` на сервере) и колец Аттракторов.
+ * Используется в `fx.ts` и `minimap.ts` без дублирования массивов.
  */
 
-export const PLAYER_COLORS: ReadonlyArray<number> = [
+const PLAYER_COLORS: ReadonlyArray<number> = [
   0x38bdf8, // 0: голубой
   0xf87171, // 1: красный
   0x4ade80, // 2: зелёный
@@ -14,10 +14,13 @@ export const PLAYER_COLORS: ReadonlyArray<number> = [
   0xf472b6, // 7: розовый
 ];
 
-export function playerColorHex(colorId: number): number {
-  return PLAYER_COLORS[colorId % PLAYER_COLORS.length] ?? PLAYER_COLORS[0];
-}
+/** Цвета PvE-Аттракторов по индексу кольца (`0` / `1` / `2`) для PixiJS и 2D Canvas. */
+export const ATTRACTOR_RING_COLORS_HEX: ReadonlyArray<number> = [0x38bdf8, 0xf59e0b, 0xe879f9];
+export const ATTRACTOR_RING_COLORS_CSS: ReadonlyArray<string> = ATTRACTOR_RING_COLORS_HEX.map(
+  (hex) => `#${hex.toString(16).padStart(6, "0")}`,
+);
 
 export function playerColorCss(colorId: number): string {
-  return `#${playerColorHex(colorId).toString(16).padStart(6, "0")}`;
+  const hex = PLAYER_COLORS[colorId % PLAYER_COLORS.length] ?? PLAYER_COLORS[0];
+  return `#${hex.toString(16).padStart(6, "0")}`;
 }

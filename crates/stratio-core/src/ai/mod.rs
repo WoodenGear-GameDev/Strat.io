@@ -1,15 +1,16 @@
 //! Модуль ИИ: директор заполнения комнаты, системные Ульи и PvP-боты.
 //! Опирается на docs/architecture.md §9: `AiState` хранится отдельно от `WorldState`,
-//! а все изменения жизненного цикла комнаты идут строго через `RoomAction`.
+//! читает мир строго в режиме read-only и возвращает только `(GameCommand, RoomAction)`.
 
 mod director;
-pub mod hive;
+mod hive;
 mod pvp_bot;
 
+use crate::command::GameCommand;
 use crate::config::BalanceConfig;
-use crate::world::{GameCommand, RoomAction, WorldState};
+use crate::world::{RoomAction, WorldState};
 
-/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game`).
+/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game` и `stratio-sim`).
 pub struct AiState {
     director: director::DirectorState,
     hive: hive::HiveState,
@@ -17,13 +18,18 @@ pub struct AiState {
 }
 
 impl AiState {
-    /// Создаёт начальное состояние ИИ и директора по параметрам `balance/pve.toml` и `balance/ai.toml`.
-    pub fn new(balance: &BalanceConfig) -> Self {
+    /// Создаёт начальное состояние ИИ и директора с заданным детерминированным сидом матча.
+    pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         Self {
             director: director::DirectorState::new(balance),
-            hive: hive::HiveState::new(),
-            pvp: pvp_bot::PvpBotState::new(),
+            hive: hive::HiveState::with_seed(match_seed),
+            pvp: pvp_bot::PvpBotState::with_seed(match_seed),
         }
+    }
+
+    /// Возвращает индекс архетипа PvP-бота `player_id` в `balance.ai.archetypes` (для отчётов/логов).
+    pub fn bot_archetype_index(&self, player_id: u32) -> Option<usize> {
+        self.pvp.archetype_index(player_id)
     }
 }
 

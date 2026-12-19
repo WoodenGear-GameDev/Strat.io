@@ -1,14 +1,12 @@
-//! Простая проверка линии огня (`LoS`) для `hitscan`-выстрелов (docs/architecture.md §8).
-//! Сначала проверяем пересечение отрезка с кэшированным кругом Вельцля вражеской базы,
-//! затем — с её живыми зданиями.
+//! Простая проверка линии огня (`LoS`) для `hitscan`-выстрелов (`docs/architecture.md` §8).
 
-use crate::building::SlotId;
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::grid;
+use crate::types::SlotId;
 use crate::world::PlayerBase;
 
 /// Проверяет, пересекает ли отрезок `(ax, ay) -> (bx, by)` круг с центром `(cx, cy)` и радиусом `r`.
-pub fn segment_hits_circle(
+pub(crate) fn segment_hits_circle(
     ax: f32,
     ay: f32,
     bx: f32,
@@ -33,7 +31,7 @@ pub fn segment_hits_circle(
 
 /// Ищет ближайшее к точке стрельбы `(from_x, from_y)` живое здание базы `target_base`,
 /// которое пересекает луч к `target_slot` (включая само `target_slot`).
-pub fn first_hit_building_on_ray(
+pub(crate) fn first_hit_building_on_ray(
     from_x: f32,
     from_y: f32,
     target_base: &PlayerBase,
@@ -46,23 +44,7 @@ pub fn first_hit_building_on_ray(
         return None;
     }
 
-    let (tcx, tcy) = grid::axial_to_pixel(target_slot.coord(), hex_size);
-    let tx = target_base.x + tcx;
-    let ty = target_base.y + tcy;
-
-    let welzl = target_base.grid.welzl();
-    if !segment_hits_circle(
-        from_x,
-        from_y,
-        tx,
-        ty,
-        target_base.x + welzl.x,
-        target_base.y + welzl.y,
-        welzl.radius,
-    ) {
-        return Some(target_slot);
-    }
-
+    let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, target_slot, hex_size);
     let mut best_slot = target_slot;
     let mut best_dist_sq = (tx - from_x).powi(2) + (ty - from_y).powi(2);
 
@@ -70,9 +52,7 @@ pub fn first_hit_building_on_ray(
         if b.hp <= 0.0 || slot == target_slot {
             continue;
         }
-        let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-        let bx = target_base.x + cx;
-        let by = target_base.y + cy;
+        let (bx, by) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
         let radius = balance.buildings.spec(b.kind).radius * 0.85;
         if segment_hits_circle(from_x, from_y, tx, ty, bx, by, radius) {
             let d_sq = (bx - from_x).powi(2) + (by - from_y).powi(2);

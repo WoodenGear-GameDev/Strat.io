@@ -3,8 +3,7 @@
  * Объединяет модули B.1 (`stats`, `leaderboard`, `selection`, `tactical_bar`, `toolbar`) и системные оверлеи.
  */
 import "../styles/hud.css";
-import type { UiState } from "../renderer/types";
-import type { HudActions, HudBridge } from "./bridge";
+import type { HudActions, HudBridge, UiState } from "./bridge";
 import { mountLeaderboard } from "./leaderboard";
 import { mountSelection } from "./selection";
 import { mountStatsHud } from "./stats";

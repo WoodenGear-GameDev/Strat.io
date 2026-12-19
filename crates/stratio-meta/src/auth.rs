@@ -286,8 +286,8 @@ fn build_session_cookie(value: &str, max_age: i64) -> String {
     format!("{SESSION_COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}")
 }
 
-/// Текущее время Unix в секундах (для вычисления `expires_at`).
-fn current_unix_secs() -> i64 {
+/// Текущее время Unix в секундах (для вычисления `expires_at` и `exp`).
+pub(crate) fn current_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
@@ -295,6 +295,6 @@ fn current_unix_secs() -> i64 {
 }
 
 /// Собирает компактный JSON-ответ с HTTP-статусом ошибки.
-fn error_response(status: StatusCode, error: &'static str) -> Response {
+pub(crate) fn error_response(status: StatusCode, error: &'static str) -> Response {
     (status, Json(ErrorBody { error })).into_response()
 }

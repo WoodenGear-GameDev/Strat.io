@@ -1,16 +1,16 @@
-//! Боевая система Stratio: `hitscan` (3 режима Турели + Стрелок), контактный бой с отдачей,
-//! выбор цели по приоритетам, разрушения, каскад и смерть Ядра.
-//! Опирается на docs/architecture.md §6–§8.
+//! Боевая система Stratio: выталкивание из щитов, `hitscan` (3 режима Турели + Стрелок),
+//! контактный бой с отдачей, разрушения, каскад и смерть Ядра (`docs/architecture.md` §6–§8).
+//! Не зависит от `pve/` — награды за уничтожение Улья возвращаются в `DestroyOutcome`.
 
 mod destroy;
 mod hitscan;
-mod los;
 mod melee;
-mod state;
-mod targeting;
+mod shields;
 
-pub use destroy::{GameOverEvent, RedFogSpot, resolve_destructions, retarget_attackers};
-pub use hitscan::{HitscanShotEvent, step_hitscan};
-pub use melee::{MeleeHitEvent, step_melee};
-pub use state::{BaseShield, CombatState, PlayerCombat, set_manual_focus};
-pub use targeting::{TargetSlot, building_world_pos, pick_aggro_target};
+pub(crate) use destroy::{
+    HiveHqKill, HiveModuleKill, resolve_destructions, retarget_attackers,
+};
+pub use hitscan::HitAttribution;
+pub(crate) use hitscan::{HitTarget, StaticDamageHit, step_hitscan};
+pub(crate) use melee::step_melee;
+pub(crate) use shields::push_drones_out_of_shields;

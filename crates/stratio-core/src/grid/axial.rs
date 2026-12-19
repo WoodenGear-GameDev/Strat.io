@@ -2,13 +2,13 @@
 //! Формулы перенесены 1-в-1 из прототипа (`stratio-vibe-prototype/client/src/game/hex.ts`)
 //! и опираются на docs/architecture.md §6: Ядро всегда стоит в `(0, 0)`, база не вращается.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// √3 с полной точностью `f32` — ширина pointy-top гекса равна `√3 * hex_size`.
 const SQRT_3: f32 = 1.732_050_8;
 
 /// Дискретные аксиальные координаты одного гекса на сетке базы (Ядро всегда в `(0, 0)`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AxialCoord {
     /// Горизонтальная ось сетки (вправо: `+1`, влево: `-1`).
     pub q: i32,
@@ -16,13 +16,8 @@ pub struct AxialCoord {
     pub r: i32,
 }
 
-/// Радиус открытой зоны вокруг Ядра в гексах: `1` на Lv1 (7 гексов), `2` на Lv2+ (19 гексов).
-pub fn core_hex_radius(hq_level: u8) -> i32 {
-    if hq_level <= 1 { 1 } else { 2 }
-}
-
 /// Добавляет в `out` все гексы на расстоянии не больше `radius` шагов от `center`.
-pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut HashSet<AxialCoord>) {
+pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut BTreeSet<AxialCoord>) {
     for q in (center.q - radius)..=(center.q + radius) {
         for r in (center.r - radius)..=(center.r + radius) {
             let hex = AxialCoord { q, r };
@@ -60,7 +55,7 @@ pub fn axial_to_pixel(coord: AxialCoord, hex_size: f32) -> (f32, f32) {
 }
 
 /// Расстояние между двумя гексами в шагах по сетке (максимум по трём кубическим осям `q, r, s`).
-fn hex_distance(a: AxialCoord, b: AxialCoord) -> i32 {
+pub fn hex_distance(a: AxialCoord, b: AxialCoord) -> i32 {
     let dq = (a.q - b.q).abs();
     let dr = (a.r - b.r).abs();
     let ds = ((a.q + a.r) - (b.q + b.r)).abs();

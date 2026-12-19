@@ -21,16 +21,16 @@ camera_wasd_speed = 650.0
 max_players = 40
 spawn_points_count = 96
 spawn_min_radius = 450.0
-spawn_max_radius = 1800.0
+spawn_max_radius = 1650.0
 
-# Щиты базы (40 с спавн / 15 с ап Ядра), физическое выталкивание и гравитация колец (docs/architecture.md §4, §7, §8).
-spawn_protection_sec = 40.0
+# Щиты базы (18 с спавн / 15 с ап Ядра), физическое выталкивание и гравитация колец (docs/architecture.md §4, §7, §8).
+spawn_protection_sec = 18.0
 hq_upgrade_shield_sec = 15.0
 shield_push_extra_radius = 18.0
 shield_push_impulse = 165.0
 shield_reflect_mult = 1.4
 zone_lv2_radius = 145.0
-ring_margin = 60.0
+ring_margin = 200.0
 gravity_pull_strength = 900.0
 max_base_speed = 155.0
 zone_repulsion_strength = 120.0

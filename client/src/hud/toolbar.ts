@@ -2,8 +2,7 @@
  * Нижняя панель инструментов (5 модулей стройки, 3 действия и гиперпрыжок).
  * Опирается на docs/client_and_controls.md §2 и docs/roadmap.md (Этап B.1).
  */
-import type { UiState } from "../renderer/types";
-import type { HudActions } from "./bridge";
+import type { HudActions, UiState } from "./bridge";
 import { formatCost, setText } from "./index";
 
 /** Подключает нижнюю панель инструментов и кнопку Гиперпрыжка. */

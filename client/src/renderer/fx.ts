@@ -1,13 +1,23 @@
 /**
  * Боевые и тактические эффекты PixiJS v8 (`fx.ts`) в палитре прототипа:
  * - трассеры `hitscan` (Автопушка / Плазма + сплеш / Осадная с белым лучом / Стрелок);
- * - рывок и искры при `MeleeHit`;
- * - купола щитов с тёмным треком и убывающей дугой времени;
- * - телепорт с пунктирными кругами зоны обзора и синхронными дугами зарядки.
+ * - рывок и искры при `MeleeHit` (по предвычисленному `dir_rad` из Rust);
+ * - купола щитов и зарядка/превью телепорта;
+ * - отдельная функция `drawAttractors` для PvE-Аттракторов и их телеграфов.
  */
 import type { Graphics } from "pixi.js";
-import { drawDashedCircle, drawDashedSegment } from "./buildings";
-import type { DroneView, HitscanShotView, MeleeHitView, ShieldView, TeleportView } from "./types";
+import type {
+  AttractorView,
+  CrystalView,
+  DroneView,
+  HitscanShotView,
+  MeleeHitView,
+  RewardBurstView,
+  ShieldView,
+  TeleportView,
+} from "../wasm-pkg/stratio_wasm";
+import { ATTRACTOR_RING_COLORS_HEX } from "./palette";
+import { drawDashedCircle, drawDashedSegment, drawHpBar, drawProgressArc } from "./primitives";
 
 interface Tracer {
   fromX: number;
@@ -34,6 +44,23 @@ interface ImpactSpark {
   maxTtl: number;
 }
 
+/** Двухфазная экранная частица награды: сначала «выпадает» и зависает, затем по дуге летит в HUD. */
+interface HudParticle {
+  originX: number;
+  originY: number;
+  dropX: number;
+  dropY: number;
+  arcCtrlX: number;
+  arcCtrlY: number;
+  endX: number;
+  endY: number;
+  kind: number;
+  age: number;
+  dropDuration: number;
+  flyDuration: number;
+  size: number;
+}
+
 const WEAPON_STYLES: ReadonlyArray<{ color: number; width: number }> = [
   { color: 0xe8c584, width: 1.8 }, // 0: Автопушка
   { color: 0x38bdf8, width: 3.2 }, // 1: Плазма
@@ -41,12 +68,150 @@ const WEAPON_STYLES: ReadonlyArray<{ color: number; width: number }> = [
   { color: 0xe09f5a, width: 1.6 }, // 3: Стрелок
 ];
 
-const ATTRACTOR_RING_COLORS: ReadonlyArray<number> = [0x38bdf8, 0xf59e0b, 0xe879f9];
+/** Рисует разрушаемые PvE-Аттракторы и их 20-секундные телеграфы в переданный `Graphics`. */
+export function drawAttractors(g: Graphics, attractors: ReadonlyArray<AttractorView>): void {
+  for (const a of attractors) {
+    const color = ATTRACTOR_RING_COLORS_HEX[a.ring] ?? ATTRACTOR_RING_COLORS_HEX[0];
+    if (a.telegraph_progress > 0) {
+      g.circle(a.x, a.y, a.radius * 1.45)
+        .stroke({ width: 2.5, color, alpha: 0.75 })
+        .circle(a.x, a.y, Math.max(4, a.radius * a.telegraph_progress))
+        .fill({ color, alpha: 0.28 })
+        .stroke({ width: 2, color: 0xffffff, alpha: 0.65 });
+    } else {
+      g.circle(a.x, a.y, a.radius)
+        .fill({ color, alpha: 0.35 })
+        .stroke({ width: 3.5, color, alpha: 0.95 })
+        .circle(a.x, a.y, a.radius * 0.48)
+        .fill({ color: 0xffffff, alpha: 0.85 });
+
+      drawHpBar(g, a.x, a.y - a.radius - 12, a.radius * 2.1, 5, a.hp_ratio, color, 0x0f172a, 0.85);
+    }
+  }
+}
+
+/** Рисует минималистичные золотые кристаллы в векторном стиле Stratio (мелкие и редкие большие). */
+export function drawCrystals(
+  g: Graphics,
+  crystals: ReadonlyArray<CrystalView>,
+  animTime: number,
+): void {
+  for (const c of crystals) {
+    const r = c.radius;
+    const angle = (c.id * 2.399963) % (Math.PI * 2);
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const pulse = 0.5 + 0.5 * Math.sin(animTime * 2.4 + c.id * 0.7);
+
+    // Аккуратное золотое свечение под кристаллом.
+    g.circle(c.x, c.y, r * (c.is_large ? 1.45 : 1.35)).fill({
+      color: 0xf59e0b,
+      alpha: 0.09 + pulse * 0.06,
+    });
+
+    // Вытянутый 4-гранный ромб-кристалл (чистый силуэт под стиль модулей и дронов).
+    const rx = r * 0.72;
+    const ry = r * 1.15;
+    const tx = c.x + sin * ry;
+    const ty = c.y - cos * ry;
+    const bx = c.x - sin * ry;
+    const by = c.y + cos * ry;
+    const lx = c.x - cos * rx;
+    const ly = c.y - sin * rx;
+    const rxx = c.x + cos * rx;
+    const ryy = c.y + sin * rx;
+
+    g.poly([tx, ty, rxx, ryy, bx, by, lx, ly])
+      .fill({ color: 0xf59e0b, alpha: c.is_large ? 0.34 : 0.28 })
+      .stroke({ width: c.is_large ? 2.0 : 1.5, color: 0xfcd34d, alpha: 0.94 });
+
+    // Внутреннее светлое ядро (у крупного кристалла — двойная огранка).
+    const ir = c.is_large ? 0.52 : 0.44;
+    g.poly([
+      c.x + sin * ry * ir,
+      c.y - cos * ry * ir,
+      c.x + cos * rx * ir,
+      c.y + sin * rx * ir,
+      c.x - sin * ry * ir,
+      c.y + cos * ry * ir,
+      c.x - cos * rx * ir,
+      c.y - sin * rx * ir,
+    ]).fill({ color: 0xfef3c7, alpha: 0.8 + pulse * 0.16 });
+
+    if (c.hp_ratio < 0.999) {
+      drawHpBar(g, c.x, c.y - r - 7, r * 2.2, 3, c.hp_ratio, 0xfbbf24, 0x0f172a, 0.85);
+    }
+  }
+}
 
 export class FxState {
   private readonly tracers: Tracer[] = [];
   private readonly meleePulses = new Map<number, MeleePulse>();
   private readonly sparks: ImpactSpark[] = [];
+  private readonly hudParticles: HudParticle[] = [];
+
+  /** Очищает все эфемерные частицы и импульсы при разрыве соединения/перезаходе. */
+  reset(): void {
+    this.tracers.length = 0;
+    this.meleePulses.clear();
+    this.sparks.length = 0;
+    this.hudParticles.length = 0;
+  }
+
+  /** Создаёт золотые (`kind = 0`) или красные (`kind = 1`) частицы: выпадение → пауза → плавная дуга в HUD. */
+  pushRewardBursts(
+    bursts: ReadonlyArray<RewardBurstView>,
+    offsetX: number,
+    offsetY: number,
+    zoom: number,
+    canvasRect: DOMRect,
+  ): void {
+    if (bursts.length === 0) {
+      return;
+    }
+    const energyTarget = readHudTarget("hud-energy", canvasRect, 80, 26);
+    const essenceTarget = readHudTarget("hud-essence", canvasRect, 185, 26);
+
+    for (const b of bursts) {
+      const originX = offsetX + b.x * zoom;
+      const originY = offsetY + b.y * zoom;
+      const [endX, endY] = b.kind === 1 ? essenceTarget : energyTarget;
+      const count = Math.max(3, Math.min(8, Math.round(b.amount / 16)));
+      for (let i = 0; i < count; i += 1) {
+        if (this.hudParticles.length >= 160) {
+          this.hudParticles.shift();
+        }
+        const spreadAngle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.6;
+        const spreadDist = 28 + Math.random() * 44;
+        const dropX = originX + Math.cos(spreadAngle) * spreadDist;
+        const dropY = originY + Math.sin(spreadAngle) * spreadDist;
+
+        // Боковое смещение контрольной точки для плавной дуги к HUD.
+        const midX = (dropX + endX) * 0.5;
+        const midY = (dropY + endY) * 0.5;
+        const dx = endX - dropX;
+        const dy = endY - dropY;
+        const dist = Math.hypot(dx, dy) || 1;
+        const bend = ((i % 2 === 0 ? 1 : -1) * (0.14 + Math.random() * 0.14)) * Math.min(dist, 420);
+
+        this.hudParticles.push({
+          originX,
+          originY,
+          dropX,
+          dropY,
+          arcCtrlX: midX - (dy / dist) * bend,
+          arcCtrlY: midY + (dx / dist) * bend,
+          endX,
+          endY,
+          kind: b.kind,
+          age: 0,
+          dropDuration: 0.34 + Math.random() * 0.14,
+          flyDuration: 0.78 + Math.random() * 0.28,
+          size: 3.0 + Math.random() * 1.8,
+        });
+      }
+    }
+  }
 
   pushHitscanShots(shots: ReadonlyArray<HitscanShotView>): void {
     for (const s of shots) {
@@ -65,7 +230,7 @@ export class FxState {
 
   pushMeleeHits(hits: ReadonlyArray<MeleeHitView>, drones: ReadonlyArray<DroneView>): void {
     for (const h of hits) {
-      const angle = (h.dir_u8 / 256) * Math.PI * 2;
+      const angle = h.dir_rad;
       this.meleePulses.set(h.drone_id, {
         dx: Math.cos(angle) * 7,
         dy: Math.sin(angle) * 7,
@@ -98,6 +263,13 @@ export class FxState {
         this.sparks.splice(i, 1);
       }
     }
+    for (let i = this.hudParticles.length - 1; i >= 0; i -= 1) {
+      const p = this.hudParticles[i];
+      p.age += dtSec;
+      if (p.age >= p.dropDuration + p.flyDuration) {
+        this.hudParticles.splice(i, 1);
+      }
+    }
 
     const offsets = new Map<number, [number, number]>();
     for (const [id, pulse] of this.meleePulses) {
@@ -116,43 +288,8 @@ export class FxState {
     g: Graphics,
     shields: ReadonlyArray<ShieldView>,
     tp: TeleportView | null | undefined,
-    visionCircles: Float32Array,
-    attractors: Float32Array,
+    visionCircles: ReadonlyArray<number>,
   ): void {
-    g.clear();
-
-    // 0. Разрушаемые PvE-Аттракторы и их 20-секундные телеграфы (`[x, y, r, hp, tp, ring]`).
-    for (let i = 0; i + 5 < attractors.length; i += 6) {
-      const ax = attractors[i];
-      const ay = attractors[i + 1];
-      const r = attractors[i + 2];
-      const hpRatio = attractors[i + 3];
-      const tpProgress = attractors[i + 4];
-      const ring = Math.round(attractors[i + 5]);
-      const color = ATTRACTOR_RING_COLORS[ring] ?? ATTRACTOR_RING_COLORS[0];
-
-      if (tpProgress > 0) {
-        g.circle(ax, ay, r * 1.45)
-          .stroke({ width: 2.5, color, alpha: 0.75 })
-          .circle(ax, ay, Math.max(4, r * tpProgress))
-          .fill({ color, alpha: 0.28 })
-          .stroke({ width: 2, color: 0xffffff, alpha: 0.65 });
-      } else {
-        g.circle(ax, ay, r)
-          .fill({ color, alpha: 0.35 })
-          .stroke({ width: 3.5, color, alpha: 0.95 })
-          .circle(ax, ay, r * 0.48)
-          .fill({ color: 0xffffff, alpha: 0.85 });
-
-        const barW = r * 2.1;
-        const barY = ay - r - 12;
-        g.rect(ax - barW * 0.5, barY, barW, 5)
-          .fill({ color: 0x0f172a, alpha: 0.85 })
-          .rect(ax - barW * 0.5, barY, barW * Math.max(0, hpRatio), 5)
-          .fill({ color, alpha: 0.95 });
-      }
-    }
-
     // 1. Купола щитов с тёмным треком и убывающей дугой времени (`-π/2`).
     for (const s of shields) {
       const color = s.is_mine ? (s.is_upgrade ? 0xe8c584 : 0xa8c7fa) : 0xf28b82;
@@ -160,10 +297,7 @@ export class FxState {
         .fill({ color, alpha: 0.06 })
         .stroke({ width: 4.6, color: 0x0e1013, alpha: 0.55 });
       if (s.ratio > 0.01) {
-        const start = -Math.PI / 2;
-        g.moveTo(s.x, s.y - s.radius)
-          .arc(s.x, s.y, s.radius, start, start + Math.PI * 2 * s.ratio)
-          .stroke({ width: 3, color, alpha: 0.88 });
+        drawProgressArc(g, s.x, s.y, s.radius, s.ratio, 3, color, 0.88);
       }
     }
 
@@ -173,24 +307,28 @@ export class FxState {
       const ringR = Math.max(36, tp.zone_radius);
       if (tp.progress <= 0.01) {
         for (let i = 0; i + 2 < visionCircles.length; i += 3) {
-          drawDashedCircle(g, visionCircles[i], visionCircles[i + 1], visionCircles[i + 2], 14, 10, 1.6, 0xbaa5e0, 0.36);
+          drawDashedCircle(
+            g,
+            visionCircles[i],
+            visionCircles[i + 1],
+            visionCircles[i + 2],
+            14,
+            10,
+            1.6,
+            0xbaa5e0,
+            0.36,
+          );
         }
         drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2, color, 0.65);
         drawDashedCircle(g, tp.to_x, tp.to_y, ringR, 12, 8, 2.4, color, 0.9);
       } else {
         drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2.2, 0xbaa5e0, 0.72);
-        const start = -Math.PI / 2;
-        const end = start + Math.PI * 2 * tp.progress;
         g.circle(tp.from_x, tp.from_y, ringR).stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
-        g.moveTo(tp.from_x, tp.from_y - ringR)
-          .arc(tp.from_x, tp.from_y, ringR, start, end)
-          .stroke({ width: 3.2, color: 0xbaa5e0, alpha: 0.92 });
+        drawProgressArc(g, tp.from_x, tp.from_y, ringR, tp.progress, 3.2, 0xbaa5e0, 0.92);
         g.circle(tp.to_x, tp.to_y, ringR)
           .fill({ color: 0xbaa5e0, alpha: 0.14 * tp.progress })
           .stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
-        g.moveTo(tp.to_x, tp.to_y - ringR)
-          .arc(tp.to_x, tp.to_y, ringR, start, end)
-          .stroke({ width: 3.2, color: 0xbaa5e0, alpha: 0.92 });
+        drawProgressArc(g, tp.to_x, tp.to_y, ringR, tp.progress, 3.2, 0xbaa5e0, 0.92);
       }
     }
 
@@ -226,4 +364,62 @@ export class FxState {
       g.stroke({ width: 2, color: 0xffd166, alpha });
     }
   }
+
+  /** Рисует экранные частицы наград поверх тумана войны: выпадение (ease-out) → плавная дуга в HUD (ease-in-out). */
+  drawHudParticles(g: Graphics): void {
+    g.clear();
+    for (const p of this.hudParticles) {
+      let x: number;
+      let y: number;
+      let alpha = 1;
+      let scale = 1;
+
+      if (p.age < p.dropDuration) {
+        // Фаза 1: вылетают из разрушенного объекта и быстро тормозят (ease-out cubic), чтобы их было видно.
+        const raw = p.age / p.dropDuration;
+        const t = 1 - Math.pow(1 - raw, 3);
+        x = p.originX + (p.dropX - p.originX) * t;
+        y = p.originY + (p.dropY - p.originY) * t;
+        scale = 0.75 + 0.35 * t;
+      } else {
+        // Фаза 2: плавный старт и разгон по квадратичной кривой Безье прямо к счётчику HUD.
+        const raw = Math.min(1, (p.age - p.dropDuration) / p.flyDuration);
+        const t = raw * raw * (3 - 2 * raw); // smoothstep, мягче на старте и финише
+        const inv = 1 - t;
+        x = inv * inv * p.dropX + 2 * inv * t * p.arcCtrlX + t * t * p.endX;
+        y = inv * inv * p.dropY + 2 * inv * t * p.arcCtrlY + t * t * p.endY;
+        alpha = raw > 0.84 ? (1 - raw) / 0.16 : 1;
+        scale = 1.1 - raw * 0.32;
+      }
+
+      const isEssence = p.kind === 1;
+      const glowColor = isEssence ? 0xef4444 : 0xf59e0b;
+      const coreColor = isEssence ? 0xfecaca : 0xfef3c7;
+      const s = p.size * scale;
+
+      g.circle(x, y, s * 2.0).fill({ color: glowColor, alpha: alpha * 0.25 });
+      g.poly([x, y - s * 1.25, x + s, y, x, y + s * 1.25, x - s, y])
+        .fill({ color: coreColor, alpha: alpha * 0.95 });
+    }
+  }
+}
+
+function readHudTarget(
+  elementId: string,
+  canvasRect: DOMRect,
+  fallbackX: number,
+  fallbackY: number,
+): [number, number] {
+  const el = document.getElementById(elementId);
+  if (!el) {
+    return [fallbackX, fallbackY];
+  }
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 && rect.height <= 0) {
+    return [fallbackX, fallbackY];
+  }
+  return [
+    rect.left + rect.width * 0.5 - canvasRect.left,
+    rect.top + rect.height * 0.5 - canvasRect.top,
+  ];
 }

@@ -18,17 +18,17 @@ levels = [
 [generator]
 radius = 20.0
 levels = [
-  { cost = 20.0, hp = 120.0, mass = 0.15, energy_cap = 50.0, income_per_sec = 1.8 },
-  { cost = 45.0, hp = 200.0, mass = 0.15, energy_cap = 90.0, income_per_sec = 3.1 },
-  { cost = 95.0, hp = 300.0, mass = 0.15, energy_cap = 95.0, income_per_sec = 4.2 },
+  { cost = 40.0, hp = 120.0, mass = 0.15, energy_cap = 50.0, income_per_sec = 1.8 },
+  { cost = 90.0, hp = 200.0, mass = 0.15, energy_cap = 90.0, income_per_sec = 3.1 },
+  { cost = 190.0, hp = 300.0, mass = 0.15, energy_cap = 95.0, income_per_sec = 4.2 },
 ]
 
 [turret]
 radius = 28.0
 levels = [
-  { cost = 70.0, hp = 300.0, mass = 0.6 },
-  { cost = 160.0, hp = 520.0, mass = 1.0 },
-  { cost = 360.0, hp = 740.0, mass = 1.4 },
+  { cost = 70.0, hp = 450.0, mass = 0.6 },
+  { cost = 160.0, hp = 750.0, mass = 1.0 },
+  { cost = 360.0, hp = 1050.0, mass = 1.4 },
 ]
 
 [barracks]
@@ -42,15 +42,15 @@ levels = [
 [node]
 radius = 28.0
 levels = [
-  { cost = 180.0, essence_cost = 240.0, hp = 900.0, mass = 2.0 },
-  { cost = 320.0, essence_cost = 180.0, hp = 1600.0, mass = 2.0 },
-  { cost = 560.0, essence_cost = 280.0, hp = 2500.0, mass = 2.0 },
+  { cost = 180.0, essence_cost = 150.0, hp = 900.0, mass = 2.0 },
+  { cost = 320.0, essence_cost = 100.0, hp = 1600.0, mass = 2.0 },
+  { cost = 560.0, essence_cost = 160.0, hp = 2500.0, mass = 2.0 },
 ]
 
 [engine]
 radius = 28.0
 levels = [
   { cost = 75.0, essence_cost = 55.0, hp = 260.0, mass = 0.2, thrust = 950.0 },
-  { cost = 150.0, essence_cost = 85.0, hp = 420.0, mass = 0.2, thrust = 1650.0 },
-  { cost = 280.0, essence_cost = 145.0, hp = 600.0, mass = 0.2, thrust = 2500.0 },
+  { cost = 150.0, essence_cost = 85.0, hp = 420.0, mass = 0.2, thrust = 2200.0 },
+  { cost = 280.0, essence_cost = 145.0, hp = 600.0, mass = 0.2, thrust = 3800.0 },
 ]

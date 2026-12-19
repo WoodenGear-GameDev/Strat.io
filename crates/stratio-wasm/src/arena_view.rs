@@ -1,28 +1,21 @@
 //! Геометрия территории баз, внешних периметров `open_hexes`, линий связи Узлов,
 //! превью новых гексов Узла и расчёт перегрева дронов в внутренних кольцах.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use serde::Serialize;
-use stratio_core::building::BuildingKind;
+use stratio_core::arena;
+use stratio_core::building;
 use stratio_core::grid::{self, AxialCoord};
+use stratio_core::types::BuildingKind;
 use stratio_protocol::DroneSnapshot;
+use tsify_next::Tsify;
 
 use crate::net;
-use crate::tactics::ClientState;
-
-/// Смещения 6 соседей для каждого ребра `i` (`v[i] -> v[(i+1)%6]`) pointy-top гекса.
-const HEX_EDGE_NEIGHBORS: [(i32, i32); 6] = [
-    (1, 0),
-    (0, 1),
-    (-1, 1),
-    (-1, 0),
-    (0, -1),
-    (1, -1),
-];
+use crate::state::ClientState;
 
 /// Внешняя территория, сетка, связи Узлов и подпись одной видимой базы.
-#[derive(Serialize)]
+#[derive(Tsify, Serialize)]
 pub struct BaseOverlayView {
     pub player_id: u32,
     pub is_mine: bool,
@@ -67,7 +60,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         .iter()
         .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
         .collect();
-    let my_occupied: HashSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
+    let my_occupied: BTreeSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
     overlays.push(build_one_overlay(
         OverlayMeta {
             player_id: my_id,
@@ -89,7 +82,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         let mut hq_level = 1u8;
         let mut nodes = Vec::new();
         for b in &other.buildings {
-            match net::decode_kind(b.kind) {
+            match net::decode_building_kind(b.kind) {
                 BuildingKind::Hq => hq_level = b.level,
                 BuildingKind::Node => {
                     if let Some(slot) = net::decode_slot(b.slot) {
@@ -99,8 +92,8 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
                 _ => {}
             }
         }
-        let mut open = HashSet::new();
-        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, grid::core_hex_radius(hq_level), &mut open);
+        let mut open = BTreeSet::new();
+        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, arena::core_hex_radius(hq_level), &mut open);
         for &coord in &nodes {
             grid::insert_hex_disk(coord, node_hex_r, &mut open);
         }
@@ -125,7 +118,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
 pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
     let hex_size = s.balance.world.hex_size;
     let origin = s.my_render_origin();
-    let mut disk = HashSet::new();
+    let mut disk = BTreeSet::new();
     grid::insert_hex_disk(center, s.balance.buildings.node_hex_radius, &mut disk);
 
     let mut out = Vec::new();
@@ -140,15 +133,7 @@ pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
 
 /// Вычисляет уровень перегрева дрона (`tier_diff > 0`) при заходе во внутренние кольца.
 pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
-    let r = d.x.hypot(d.y);
-    let w = &s.balance.world;
-    let ring = if r <= w.ring1_radius {
-        1u8
-    } else if r <= w.ring2_radius {
-        2u8
-    } else {
-        3u8
-    };
+    let ring = arena::ring_of_point(d.x, d.y, &s.balance);
     if ring >= 3 {
         return 0;
     }
@@ -159,7 +144,7 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
         let lvl = base
             .buildings
             .iter()
-            .find(|b| net::decode_kind(b.kind) == BuildingKind::Hq)
+            .find(|b| net::decode_building_kind(b.kind) == BuildingKind::Hq)
             .map_or(1, |b| b.level);
         (lvl, base.shield.is_some_and(|sh| sh.is_upgrade))
     } else {
@@ -175,8 +160,8 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
 
 fn build_one_overlay(
     meta: OverlayMeta<'_>,
-    open_hexes: &HashSet<AxialCoord>,
-    occupied: Option<&HashSet<AxialCoord>>,
+    open_hexes: &BTreeSet<AxialCoord>,
+    occupied: Option<&BTreeSet<AxialCoord>>,
     nodes: &[AxialCoord],
     hex_size: f32,
 ) -> BaseOverlayView {
@@ -196,7 +181,7 @@ fn build_one_overlay(
         if cy - hex_size < min_top_y {
             min_top_y = cy - hex_size;
         }
-        for (edge_idx, &(dq, dr)) in HEX_EDGE_NEIGHBORS.iter().enumerate() {
+        for (edge_idx, &(dq, dr)) in building::HEX_EDGE_OFFSETS.iter().enumerate() {
             let neighbor = AxialCoord { q: coord.q + dq, r: coord.r + dr };
             if !open_hexes.contains(&neighbor) {
                 let (v0x, v0y) = grid::unit_hex_vertex(edge_idx);

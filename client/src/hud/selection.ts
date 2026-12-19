@@ -2,8 +2,7 @@
  * Контекстная карточка выделенного здания (`.panel.building-card`).
  * Опирается на docs/client_and_controls.md §2 и docs/roadmap.md (Этап B.1).
  */
-import type { UiState } from "../renderer/types";
-import type { HudActions } from "./bridge";
+import type { HudActions, UiState } from "./bridge";
 import { formatCost, setText } from "./index";
 
 /** Подключает карточку выделенного здания и её контекстные элементы (Турель/Казарма). */
@@ -58,7 +57,7 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
       for (const btn of droneKindBtns) {
         const kind = Number(btn.dataset.droneKind);
         btn.classList.toggle("active", card.barracks.drone_kind === kind);
-        btn.disabled = card.barracks.level < kind + 1;
+        btn.disabled = kind >= card.barracks.unlocked_drones;
       }
     }
 
@@ -67,7 +66,7 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
       for (const btn of turretModeBtns) {
         const mode = Number(btn.dataset.turretMode);
         btn.classList.toggle("active", card.turret.mode === mode);
-        btn.disabled = card.turret.level < mode + 1;
+        btn.disabled = mode >= card.turret.unlocked_modes;
       }
     }
 

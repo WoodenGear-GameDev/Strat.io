@@ -5,19 +5,22 @@
 //!   убеждается в живости ноды (`<= 15` с) и наличии мест, затем подписывает `JoinToken` (`HS256`, `60` с).
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
+#[cfg(debug_assertions)]
+use stratio_protocol::DEFAULT_DEV_SECRET;
+use stratio_protocol::{HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims};
 use tokio::sync::RwLock;
 
-use crate::{auth, db};
+use crate::auth::{self, error_response};
+use crate::db;
 
 /// Адрес WebSocket игровой ноды по умолчанию для локальной разработки.
 const DEFAULT_GAME_WS_URL: &str = "ws://127.0.0.1:8081/ws";
@@ -32,14 +35,8 @@ const NICKNAME_MIN_LEN: usize = 2;
 const NICKNAME_MAX_LEN: usize = 24;
 /// Гостевой ник по умолчанию, если клиент не передал имя.
 const DEFAULT_GUEST_NICKNAME: &str = "Guest";
-/// Имя заголовка для межсерверной авторизации внутренних маршрутов.
-const INTERNAL_SECRET_HEADER: &str = "x-internal-secret";
 /// Идентификатор единственной игровой комнаты на старте.
 const DEFAULT_ROOM_ID: u32 = 0;
-
-/// Временный секрет только для локальной debug-сборки, если `INTERNAL_SECRET` не задан.
-#[cfg(debug_assertions)]
-const DEFAULT_DEV_SECRET: &str = "stratio-dev-internal-secret";
 
 /// Текущее состояние единственной игровой ноды в оперативной памяти.
 struct NodeStatus {
@@ -56,12 +53,6 @@ struct MatchmakingState {
     internal_secret: String,
 }
 
-/// Входное тело для `POST /internal/heartbeat` от игровой ноды `stratio-game`.
-#[derive(Deserialize)]
-struct HeartbeatPayload {
-    players_online: u32,
-}
-
 /// Входное тело для `POST /internal/match-result` от игровой ноды `stratio-game`.
 #[derive(Deserialize)]
 struct MatchResultPayload {
@@ -71,20 +62,10 @@ struct MatchResultPayload {
     kills: i64,
     buildings_destroyed: i64,
 }
-
 /// Входное тело для `POST /api/join` (для гостя можно передать `nickname`).
 #[derive(Deserialize, Default)]
 struct JoinPayload {
     nickname: Option<String>,
-}
-
-/// Полезная нагрузка подписанного JWT-токена, который клиент предъявит `stratio-game`.
-#[derive(Serialize)]
-struct JoinTokenClaims {
-    account_id: Option<i64>,
-    nickname: String,
-    room_id: u32,
-    exp: u64,
 }
 
 /// Успешный ответ `POST /api/join` с адресом WebSocket и подписанным токеном.
@@ -92,12 +73,6 @@ struct JoinTokenClaims {
 struct JoinResponse {
     ws_url: String,
     join_token: String,
-}
-
-/// Компактный JSON-ответ об ошибке для маршрутов матчмейкинга.
-#[derive(Serialize)]
-struct ErrorBody {
-    error: &'static str,
 }
 
 /// Инициализирует состояние единственной игровой ноды и возвращает роутер матчмейкинга.
@@ -167,7 +142,7 @@ async fn match_result_handler(
         return error_response(StatusCode::BAD_REQUEST, "некорректные показатели матча");
     }
 
-    let ended_at = current_unix_secs() as i64;
+    let ended_at = auth::current_unix_secs();
     match db::record_match_result(
         &state.pool,
         payload.account_id,
@@ -220,14 +195,10 @@ async fn join_handler(
         account_id,
         nickname,
         room_id: DEFAULT_ROOM_ID,
-        exp: current_unix_secs() + JOIN_TOKEN_TTL_SECS,
+        exp: (auth::current_unix_secs() as u64) + JOIN_TOKEN_TTL_SECS,
     };
 
-    let Ok(join_token) = jsonwebtoken::encode(
-        &Header::new(Algorithm::HS256),
-        &claims,
-        &EncodingKey::from_secret(state.internal_secret.as_bytes()),
-    ) else {
+    let Ok(join_token) = stratio_protocol::sign_join_token(&claims, &state.internal_secret) else {
         tracing::error!("не удалось подписать join_token");
         return error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка");
     };
@@ -301,15 +272,6 @@ fn load_internal_secret() -> String {
         .filter(|secret| !secret.trim().is_empty())
         .expect("INTERNAL_SECRET обязателен в release-сборке")
 }
-
-/// Текущее время Unix в секундах для вычисления `exp` токена.
-fn current_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
 /// Проверяет заголовок `x-internal-secret` для межсерверных маршрутов `/internal/*`.
 fn verify_internal_secret(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
     let provided = headers
@@ -324,9 +286,4 @@ fn verify_internal_secret(headers: &HeaderMap, expected: &str) -> Result<(), Res
     }
 
     Ok(())
-}
-
-/// Собирает компактный JSON-ответ с HTTP-статусом ошибки.
-fn error_response(status: StatusCode, error: &'static str) -> Response {
-    (status, Json(ErrorBody { error })).into_response()
 }

@@ -15,7 +15,7 @@ pub const ALL_RHOMBUSES: [Rhombus; 3] = [Rhombus::Sector0, Rhombus::Sector1, Rho
 /// Явные числовые значения (`= 0`, `= 1`, `= 2`) позволяют безопасно переводить
 /// вариант в байт `rhombus as u8` на границе WASM и при этом запрещают
 /// существование «четвёртого» ромба на уровне системы типов Rust.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rhombus {
     /// Пара треугольников `(0, 1)` — вершины `[центр, v0, v1, v2]`.
     Sector0 = 0,

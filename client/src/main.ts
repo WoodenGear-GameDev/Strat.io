@@ -1,6 +1,7 @@
 /**
  * Точка входа браузерного клиента Stratio.
- * Подключается к `stratio-game`, монтирует PixiJS v8, миникарту и DOM-HUD поверх `HudBridge` (120 мс).
+ * По умолчанию открывает лобби (`?dev=1` — прямой вход в матч), затем монтирует PixiJS v8,
+ * read-only миникарту и DOM-HUD поверх `HudBridge`.
  */
 import { Application } from "pixi.js";
 import { mountHudPanel } from "./hud";
@@ -8,7 +9,6 @@ import { createWasmHudActions } from "./hud/bridge";
 import { mountLobby, type LobbyHandle, type StartMatchPayload } from "./lobby";
 import { mountMinimap } from "./renderer/minimap";
 import { mountStage } from "./renderer/stage";
-import type { ArenaConfig, UiState } from "./renderer/types";
 import { connectGameSocket, type GameSocketHandle } from "./transport/ws";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
@@ -39,9 +39,9 @@ async function bootstrap(): Promise<void> {
   btnReconnect.addEventListener("click", () => window.location.reload());
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
-  const stage = mountStage(app, engine);
-  const arena = engine.arena_config() as ArenaConfig;
-  const minimap = mountMinimap(minimapCanvas, engine, arena);
+  const arena = engine.arena_config();
+  const stage = mountStage(app, engine, arena);
+  const minimap = mountMinimap(minimapCanvas, arena);
 
   let socket: GameSocketHandle | null = null;
   let inMatch = false;
@@ -52,8 +52,8 @@ async function bootstrap(): Promise<void> {
   const flushOutgoing = (): void => socket?.flushOutgoing();
   const syncAll = (): void => {
     if (!inMatch) return;
-    minimap.draw();
-    hudBridge?.sync(engine.ui_state() as UiState);
+    minimap.draw(engine.minimap());
+    hudBridge?.sync(engine.ui_state());
   };
 
   const setMatchUiVisible = (visible: boolean): void => {
@@ -74,11 +74,21 @@ async function bootstrap(): Promise<void> {
 
     socket = connectGameSocket(
       engine,
-      (status) => {
-        connBanner.hidden = status === null;
-        if (status !== null && connText.textContent !== status) {
-          connText.textContent = status;
-        }
+      {
+        onStatus(status) {
+          connBanner.hidden = status === null;
+          if (status !== null && connText.textContent !== status) {
+            connText.textContent = status;
+          }
+        },
+        onTitle(title) {
+          if (document.title !== title) {
+            document.title = title;
+          }
+        },
+        onDisconnect() {
+          stage.resetFx();
+        },
       },
       payload
         ? { wsUrl: payload.wsUrl, nickname: payload.nickname, joinToken: payload.joinToken }
@@ -96,6 +106,7 @@ async function bootstrap(): Promise<void> {
     lobby?.show(openRegister);
   };
 
+  stage.setOnHudDirty(syncAll);
   hudBridge = mountHudPanel(
     createWasmHudActions(engine, flushOutgoing, syncAll, {
       onGoLobby: () => returnToLobby(false),

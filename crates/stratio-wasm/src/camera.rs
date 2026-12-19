@@ -2,7 +2,7 @@
 //! Опирается на docs/client_and_controls.md §3–§4: зум к курсору, ручной пан
 //! с ограничением по кругам обзора (`allowVisionClamp`) и пружинный перелёт к базе.
 
-use stratio_core::movement::VisionArea;
+use stratio_core::vision::VisionArea;
 
 /// Минимальный и максимальный масштаб камеры (1-в-1 из прототипа `camera.ts`).
 const MIN_ZOOM: f32 = 0.55;

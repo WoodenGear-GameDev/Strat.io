@@ -5,8 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::building::{BuildingKind, TurretMode};
-use crate::drone::DroneKind;
+use crate::types::{BuildingKind, DroneKind, TurretMode};
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {
@@ -26,9 +25,22 @@ pub struct BalanceConfig {
     pub ai: AiConfig,
 }
 
+/// Сырые тексты 7 файлов `balance/*.toml` для чистого парсинга без доступа к ФС (`AGENTS.md` §5).
+/// Позволяет внешнему `stratio-sim` переопределять как все файлы сразу, так и один файл поверх `embedded()`.
+pub struct BalanceSources<'a> {
+    pub world: &'a str,
+    pub buildings: &'a str,
+    pub economy: &'a str,
+    pub drones: &'a str,
+    pub combat: &'a str,
+    pub pve: &'a str,
+    pub ai: &'a str,
+}
+
 /// Поля из `balance/world.toml`, реально используемые в текущем коде (Just-In-Time).
 /// Атрибут `#[derive(Deserialize)]` автоматически генерирует код чтения полей из TOML.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorldConfig {
     /// Радиус описанной окружности одного гекса в мировых пикселях (`balance.json: hex_size`).
     pub hex_size: f32,
@@ -79,6 +91,7 @@ pub struct WorldConfig {
 
 /// Все параметры зданий из `balance/buildings.toml`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BuildingsConfig {
     /// Радиус открываемых гексов вокруг живого Узла (`balance.json: node_hex_radius`).
     pub node_hex_radius: i32,
@@ -100,6 +113,7 @@ pub struct BuildingsConfig {
 /// Фиксированный массив `[BuildingLevelConfig; 3]` заставляет `serde` проверить при старте,
 /// что в TOML заданы ровно 3 уровня.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BuildingSpec {
     pub radius: f32,
     pub levels: [BuildingLevelConfig; 3],
@@ -108,6 +122,7 @@ pub struct BuildingSpec {
 /// Характеристики одного уровня здания.
 /// `#[serde(default)]` подставляет `0.0`, если поле опущено в TOML (например `energy_cap` у Турели).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BuildingLevelConfig {
     /// Стоимость постройки Lv1 или апгрейда на этот уровень в Энергии.
     pub cost: f32,
@@ -138,6 +153,7 @@ pub struct BuildingLevelConfig {
 
 /// Параметры экономики из `balance/economy.toml`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EconomyConfig {
     pub starting_energy: f32,
     pub sell_refund_ratio: f32,
@@ -149,6 +165,7 @@ pub struct EconomyConfig {
 
 /// Параметры дронов и полярного руления из `balance/drones.toml`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DronesConfig {
     pub cross_ring_speed_step: f32,
     pub cross_ring_speed_floor: f32,
@@ -165,6 +182,7 @@ pub struct DronesConfig {
 
 /// Характеристики одного типа дрона (Рейдер / Стрелок / Титан).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DroneSpec {
     pub cost: f32,
     pub radius: f32,
@@ -184,6 +202,7 @@ pub struct DroneSpec {
 
 /// Боевые параметры из `balance/combat.toml`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CombatConfig {
     pub raider_fortified_dmg_mult: f32,
     pub raider_generator_dmg_mult: f32,
@@ -214,6 +233,7 @@ pub struct CombatConfig {
 
 /// Характеристики одного из 3 режимов Турели.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TurretModeSpec {
     pub min_level: u8,
     pub levels: Vec<TurretModeLevelConfig>,
@@ -221,6 +241,7 @@ pub struct TurretModeSpec {
 
 /// Параметры выстрела Турели на конкретном уровне режима.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TurretModeLevelConfig {
     pub damage: f32,
     pub fire_rate: f32,
@@ -233,6 +254,7 @@ pub struct TurretModeLevelConfig {
 
 /// Параметры PvE из `balance/pve.toml`: общая формула дележа наград + секции `[attractor]` и `[hive]`.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PveConfig {
     /// Доля PvE-награды (`0.75`), распределяемая пропорционально нанесённому урону.
     pub damage_share_ratio: f32,
@@ -244,10 +266,32 @@ pub struct PveConfig {
     pub attractor: AttractorConfig,
     /// Параметры баз Улья из секции `[hive]`.
     pub hive: HiveConfig,
+    /// Параметры энергетических кристаллов из секции `[crystal]`.
+    pub crystal: CrystalConfig,
+}
+
+/// Параметры разрушаемых энергетических кристаллов (`balance/pve.toml`, секция `[crystal]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrystalConfig {
+    pub max_active: usize,
+    pub spawn_interval_sec: f32,
+    pub min_dist_from_base: f32,
+    pub min_spacing: f32,
+    pub large_chance: f32,
+    pub small_radius: f32,
+    pub small_hp: f32,
+    pub small_energy: f32,
+    pub small_score: f32,
+    pub large_radius: f32,
+    pub large_hp: f32,
+    pub large_energy: f32,
+    pub large_score: f32,
 }
 
 /// Параметры разрушаемых Аттракторов с HP (`balance/pve.toml`, секция `[attractor]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AttractorConfig {
     pub max_active: usize,
     pub initial_delay_sec: f32,
@@ -266,6 +310,7 @@ pub struct AttractorConfig {
 
 /// Параметры баз Улья в Кольце 1 (`balance/pve.toml`, секция `[hive]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HiveConfig {
     pub count: usize,
     pub hq_level: u8,
@@ -296,6 +341,7 @@ pub struct HiveConfig {
 
 /// Параметры ИИ из `balance/ai.toml`: директор комнаты, человеческие тайминги, макро, тактика и архетипы PvP-ботов.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AiConfig {
     /// Параметры директора заполнения комнаты из секции `[director]`.
     pub director: DirectorConfig,
@@ -311,6 +357,7 @@ pub struct AiConfig {
 
 /// Параметры директора заполнения комнаты (`balance/ai.toml`, секция `[director]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DirectorConfig {
     /// Целевое суммарное число участников (`люди + PvP-боты`) в комнате.
     pub target_participants: usize,
@@ -320,6 +367,7 @@ pub struct DirectorConfig {
 
 /// Человеческие тайминги реакции и гистерезис боеготовности (`balance/ai.toml`, секция `[pacing]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BotPacingConfig {
     pub decision_interval_sec: f32,
     pub focus_pan_to_base_sec: f32,
@@ -337,6 +385,7 @@ pub struct BotPacingConfig {
 
 /// Параметры развития базы и энергобаланса PvP-бота (`balance/ai.toml`, секция `[base_build]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BotMacroConfig {
     pub turret_duty_cycle: f32,
     pub barracks_duty_cycle: f32,
@@ -360,10 +409,17 @@ pub struct BotMacroConfig {
     pub engine_per_combat_modules: usize,
     pub engine_build_speed_ratio: f32,
     pub engine_upgrade_speed_ratio: f32,
+    pub node_build_max_free_hexes: usize,
+    pub engine_low_hex_threshold: usize,
+    pub engine_low_hex_penalty: f32,
+    pub repair_turret_combat_min_pres: f32,
+    pub repair_partial_min_ratio: f32,
+    pub lv1_shooter_army_mix: [f32; 3],
 }
 
 /// Параметры тактики отряда, памяти тумана войны и телепорта (`balance/ai.toml`, секция `[tactics]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BotTacticsConfig {
     pub memory_ttl_sec: f32,
     pub drone_power: [f32; 3],
@@ -384,16 +440,49 @@ pub struct BotTacticsConfig {
     pub order_antispam_dist: f32,
     pub order_antispam_sec: f32,
     pub beacon_telegraph_lead_sec: f32,
+    pub defense_scan_extra_px: f32,
     pub turret_low_energy_ratio: f32,
+    pub turret_combat_window_sec: f32,
+    pub turret_scan_extra_px: f32,
+    pub turret_plasma_swarm_min: usize,
+    pub turret_siege_share: f32,
+    pub turret_plasma_idle_range: [f32; 2],
+    pub turret_plasma_swarm_range: [f32; 2],
     pub kite_min_speed: f32,
+    pub attack_move_min_speed: f32,
+    pub attractor_move_max_dist: f32,
+    pub enemy_move_max_dist: f32,
+    pub attractor_stop_extra_px: f32,
+    pub enemy_stop_extra_px: f32,
+    pub move_antispam_dist: f32,
+    pub tp_vs_move_max_sec: f32,
+    pub attack_tp_power_mult_range: [f32; 2],
+    pub attack_move_power_mult: f32,
     pub escape_engine_min_speed: f32,
     pub escape_hq_hp_range: [f32; 2],
+    pub escape_stronger_scan_extra_px: f32,
+    pub escape_stronger_hp: f32,
+    pub escape_engine_safe_hp: f32,
+    pub kite_threat_base_extra_px: f32,
+    pub kite_threat_drone_extra_px: f32,
+    pub kite_step_px: f32,
+    pub attack_tp_calm_sec: f32,
     pub attack_tp_post_turret_sec: f32,
     pub teleport_jitter_px: f32,
+    pub siege_min_squad_drones: usize,
+    pub garrison_merge_min_drones: usize,
+    pub wave_ready_ratio_range: [f32; 2],
+    pub beacon_lv1_min_damaged_hp: f32,
+    pub beacon_cross_ring_max_dist: f32,
+    pub hive_damaged_hp: f32,
+    pub hive_damaged_threshold_mult: f32,
+    pub defend_home_window_sec: f32,
+    pub mission_hold_rally_sec: f32,
 }
 
 /// Профиль одного архетипа PvP-бота (`balance/ai.toml`, элемент `[[archetypes]]`).
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BotArchetypeConfig {
     pub id: String,
     pub weight: f32,
@@ -403,6 +492,7 @@ pub struct BotArchetypeConfig {
 
 /// Структурная роль архетипа: доля турелей, целевая скорость, состав армии и поведенческие флаги.
 #[derive(Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
 pub struct BotRoleConfig {
     pub turret_share: f32,
     pub target_speed: f32,
@@ -414,8 +504,9 @@ pub struct BotRoleConfig {
     pub prefer_node_snipe: bool,
 }
 
-/// 10 осей характера PvP-бота в диапазоне `0.0..=1.0` (5 макро-векторов и 5 микро-приоритетов).
+/// 9 осей характера PvP-бота в диапазоне `0.0..=1.0` (5 макро-векторов и 4 микро-приоритета).
 #[derive(Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
 pub struct BotCharacterConfig {
     pub expand_drive: f32,
     pub upgrade_drive: f32,
@@ -423,7 +514,6 @@ pub struct BotCharacterConfig {
     pub mobility_drive: f32,
     pub tech_rush: f32,
     pub aggression: f32,
-    pub surgical_focus: f32,
     pub preservation: f32,
     pub opportunism: f32,
     pub risk_tolerance: f32,
@@ -481,40 +571,44 @@ impl BuildingsConfig {
     }
 }
 
+impl BalanceSources<'static> {
+    /// Возвращает вшитые на этапе компиляции тексты всех 7 файлов `balance/*.toml`.
+    pub fn embedded() -> Self {
+        Self {
+            world: include_str!("../../../balance/world.toml"),
+            buildings: include_str!("../../../balance/buildings.toml"),
+            economy: include_str!("../../../balance/economy.toml"),
+            drones: include_str!("../../../balance/drones.toml"),
+            combat: include_str!("../../../balance/combat.toml"),
+            pve: include_str!("../../../balance/pve.toml"),
+            ai: include_str!("../../../balance/ai.toml"),
+        }
+    }
+}
+
 impl BalanceConfig {
     /// Собирает конфиг баланса из вшитых на этапе компиляции файлов `balance/*.toml`.
     pub fn embedded() -> Self {
-        let world_toml = include_str!("../../../../balance/world.toml");
-        let buildings_toml = include_str!("../../../../balance/buildings.toml");
-        let economy_toml = include_str!("../../../../balance/economy.toml");
-        let drones_toml = include_str!("../../../../balance/drones.toml");
-        let combat_toml = include_str!("../../../../balance/combat.toml");
-        let pve_toml = include_str!("../../../../balance/pve.toml");
-        let ai_toml = include_str!("../../../../balance/ai.toml");
-
-        let world: WorldConfig =
-            toml::from_str(world_toml).expect("balance/world.toml должен быть валидным TOML");
-        let buildings: BuildingsConfig = toml::from_str(buildings_toml)
-            .expect("balance/buildings.toml должен быть валидным TOML");
-        let economy: EconomyConfig =
-            toml::from_str(economy_toml).expect("balance/economy.toml должен быть валидным TOML");
-        let drones: DronesConfig =
-            toml::from_str(drones_toml).expect("balance/drones.toml должен быть валидным TOML");
-        let combat: CombatConfig =
-            toml::from_str(combat_toml).expect("balance/combat.toml должен быть валидным TOML");
-        let pve: PveConfig =
-            toml::from_str(pve_toml).expect("balance/pve.toml должен быть валидным TOML");
-        let ai: AiConfig =
-            toml::from_str(ai_toml).expect("balance/ai.toml должен быть валидным TOML");
-
-        Self {
-            world,
-            buildings,
-            economy,
-            drones,
-            combat,
-            pve,
-            ai,
-        }
+        Self::from_toml_sources(&BalanceSources::embedded())
+            .expect("вшитые файлы balance/*.toml должны быть валидными")
     }
+
+    /// Парсит конфиг баланса из переданных строк TOML без доступа к файловой системе.
+    /// При ошибке (или опечатке в ключе благодаря `deny_unknown_fields`) возвращает имя файла и причину.
+    pub fn from_toml_sources(sources: &BalanceSources<'_>) -> Result<Self, String> {
+        Ok(Self {
+            world: parse_toml("world.toml", sources.world)?,
+            buildings: parse_toml("buildings.toml", sources.buildings)?,
+            economy: parse_toml("economy.toml", sources.economy)?,
+            drones: parse_toml("drones.toml", sources.drones)?,
+            combat: parse_toml("combat.toml", sources.combat)?,
+            pve: parse_toml("pve.toml", sources.pve)?,
+            ai: parse_toml("ai.toml", sources.ai)?,
+        })
+    }
+}
+
+/// Парсит один TOML-текст в целевую структуру и добавляет имя файла к тексту ошибки.
+fn parse_toml<T: serde::de::DeserializeOwned>(file_name: &str, text: &str) -> Result<T, String> {
+    toml::from_str(text).map_err(|err| format!("balance/{file_name}: {err}"))
 }

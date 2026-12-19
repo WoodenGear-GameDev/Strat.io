@@ -3,53 +3,48 @@
 > Обновляется на Шаге 4 каждого шага (`AGENTS.md` §3). Жёсткий лимит файла — **60 строк**.
 
 ## Точка входа
-- Сервер игры: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` временно `true`).
+- Сервер игры: `cargo run -p stratio-game` → `http://127.0.0.1:8081` (`GET /health`, `GET /ws`; `DEV_BYPASS_AUTH` опционально).
 - Мета-сервер: `cargo run -p stratio-meta` → `http://127.0.0.1:8080` (`GET /health`, `/api/auth/*`, `/api/join`, `/internal/heartbeat`).
-- Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (подключается к `stratio-game` сразу; опционально `?name=P1&ws=...`).
-- Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace`, `wasm32`, `wasm-pack`, `tsc` + `vite build`).
+- Клиент: `cd client && npm run dev` → `http://127.0.0.1:5173` (подключается к `stratio-game`; опционально `?name=P1&ws=...`).
+- Гейт сборки: `node scripts/verify.mjs` (`cargo check --workspace` с `-D dead_code -D unused`, `wasm32`, `wasm-pack` + `tsify-next`, `tsc` + `vite build`).
 
 ## Сквозная цепочка исполнения
 - Старт: `index.html` → `main.ts` (`ClientApp`, `mountStage`, `connectGameSocket`, `mountMinimap`, `mountHudPanel` поверх `HudBridge` `120` мс).
-- Тик/кадр: ввод (`pointer*`/`double_tap`/`key*`/`TeleportConfirm`/ПКМ) → `ClientApp` (предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` `20` Гц → `visibility/fog.rs` → `outbound.rs`) → `Snapshot`/`MatchLeaderboard`/`GameOver` → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` + `hud/index.ts`.
+- Тик/кадр: ввод (`gesture`/`controls`) → `ClientApp` (`step_frame` за 1 вызов, предикт стройки + `pendingTp`) → `ws.ts` ↔ `stratio-game` (`ws.rs` → `loop_20hz.rs` Фаза 1 `command::apply_command` + `tick` `20` Гц → `visibility.rs` → `outbound.rs`) → `stage.ts` + `drones.ts` + `fx.ts` + `fog.ts` + `minimap.ts` (read-only) + `hud/index.ts`.
 
 ## Живые файлы в репозитории
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
-| `rust-toolchain.toml`, `Cargo.toml`, `scripts/verify.mjs` | Тулчейн `stable` + `wasm32`, 5 крейтов воркспейса, адаптивный гейт сборки. |
+| `rust-toolchain.toml`, `Cargo.toml`, `scripts/{verify,build-map}.mjs`, `scripts/map-template.html` | Тулчейн `stable` + `wasm32`, 6 крейтов, гейт сборки и генератор интерактивной карты (`docs/project-map.html`). |
 | `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
-| `crates/stratio-protocol/{Cargo.toml,src/lib.rs}` | `ClientMsg`/`ServerMsg` (PvP, `AttractorSnapshot`, `MatchLeaderboard`, `GameOver`), `WorldSnapshot`, `postcard`. |
-| `crates/stratio-core/{Cargo.toml,src/{lib,tick}.rs}` | Чистое ядро (`ai`, `attractor`, `building`, `combat`, `config`, `drone`, `economy`, `grid`, `movement`, `pve`, `world`) и оркестратор `tick.rs`. |
-| `crates/stratio-core/src/config/mod.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
-| `crates/stratio-core/src/economy/mod.rs` | `EconomyState` (Энергия до `energy_cap`, Эссенция), пассивный доход и `1.45^N`. |
-| `crates/stratio-core/src/building/{mod,model,placement}.rs` | `BuildingKind`, `SlotId`, `Building` (Казарма/Турель), `BaseGrid`, правило общего ребра. |
-| `crates/stratio-core/src/building/{upgrade,cascade}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, BFS-каскад и руины `3.0` с. |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 5`, `ClientMsg`/`ServerMsg`, `WorldSnapshot` (`crystals`, `reward_bursts`), `join_token`. |
+| `crates/stratio-core/src/{lib,types,arena,economy,vision}.rs` | Чистое ядро (0-cycle DAG): базовые ID/координаты, 3 кольца/гравитация, `EconomyState`, туман войны. |
+| `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
+| `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
 | `crates/stratio-core/src/grid/{mod,axial,rhombus,welzl}.rs` | Аксиальная сетка `(q, r)`, 3 фиксированных ромба и окружность Вельцля по `open_hexes`. |
-| `crates/stratio-core/src/drone/{mod,model,state,spawner,steering}.rs` | `SquadState`/`DronesState`, спавн Казарм, полярное руление и поле давления колец. |
-| `crates/stratio-core/src/movement/{mod,rings,engine}.rs` | `BaseMotion`, гравитация 3 колец, Движки (`set_base_move`, `step_base_movements`) и перенос патруля. |
-| `crates/stratio-core/src/movement/{push,teleport}.rs` | Скольжение баз дисками (`40/50`), щиты (`+18`), Гиперпрыжок (`start_teleport`) и обзор. |
-| `crates/stratio-core/src/combat/{mod,state,los,targeting}.rs` | `PlayerCombat`/`CombatState` (`BaseShield`), raycast LoS, самооборона `<= 65` px и приоритеты. |
-| `crates/stratio-core/src/combat/{hitscan,melee,destroy}.rs` | `hitscan`, `melee` + отскок, разрушения, награды (вкл. Улей `5`/`120` через `pve`), `GameOver`. |
-| `crates/stratio-core/src/pve/{mod,rewards}.rs` | `PveRewardPayout` и общая формула дележа прямых PvE-наград `75% / 25%` (`>= 15%`). |
-| `crates/stratio-core/src/attractor/{mod,model,state,damage}.rs` | `AttractorState` + `Attractor` с HP/телеграфом, выбор кольца/точки, PvE-бой и награды. |
-| `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и спавн/логика Улья. |
-| `crates/stratio-core/src/ai/pvp_bot/{mod,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: `BotView`, фокус `Base`/`Squad`, резерв, стройка/`Sell`, 6 миссий, режимы Турелей, кайт/ТП. |
-| `crates/stratio-core/src/world/{mod,command,spawn,state}.rs` | `GameCommand`, `RoomAction`, спираль подсолнуха и тонкий контейнер `WorldState`/`PlayerBase`. |
-| `crates/stratio-game/{Cargo.toml,src/main.rs}` | Игровая нода Axum/Tokio: `GET /health`, `GET /ws` (`4` КБ), `DEV_BYPASS_AUTH`. |
-| `crates/stratio-game/src/{outbound,ws,loop_20hz}.rs` | Drop-oldest, `Join`, цикл `20` Гц (+ TPS и Фаза 1 `AiState`), лидерборд и `GameOver`. |
-| `crates/stratio-game/src/visibility/{mod,fog}.rs` | Серверный туман войны, `GlobalMarkers`, Топ-3/лидерборд (без Ульев), `intruder_ping`, Аттракторы. |
-| `crates/stratio-meta/{Cargo.toml,src/{main,db,auth,matchmaking}.rs}` | Мета-сервер Axum/Tokio: SQLite `WAL`, `GET /health`, CORS, `Argon2id` + cookie, `heartbeat` + `join_token`. |
-| `crates/stratio-wasm/{Cargo.toml,src/lib.rs}` | WASM-контроллер `ClientApp` (`step_frame`, `attractors_flat`, `serde-wasm-bindgen`). |
-| `crates/stratio-wasm/src/{views,hud_view,arena_view}.rs` | `FrameView`/DTO, `UiState`/карточка, периметр `open_hexes`, связи Узлов, перегрев дронов. |
-| `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode` (+`TeleportConfirm`), `ClientState`, 60 FPS сглаживание (курс, стволы, тряска). |
-| `crates/stratio-wasm/src/{net,camera}.rs` | `NetClient` (`NetSession`, `TeleportState`, `MatchData` + Аттракторы) и `Camera`. |
-| `crates/stratio-wasm/src/input/{mod,gesture,double_tap,hotkeys}.rs` | `GestureTracker` (клик/пан/кисть/пинч), тач-дабл-тап (`360` мс/`38` px) и `HeldMoveKeys`. |
-| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), фон `#121316`, миникарта, DOM-HUD, `GameOver`. |
-| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard}.ts}` | Старт WASM/PixiJS, WS к `stratio-game`, стили B.1 (`hud.css`), `HudBridge` и модули DOM-HUD (`120` мс). |
-| `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,types}.ts` | Арена (`100` px сетка, 3 кольца + `r_eq`), 6 зданий, 3 дрона, FX (+ Аттракторы), туман, миникарта. |
+| `crates/stratio-core/src/building/{mod,model,costs,placement}.rs` | `BuildingKind`/`SlotId`/`Building`/`BaseGrid`, единые формулы цен `1.45^N`, правило общего ребра. |
+| `crates/stratio-core/src/building/{actions,destruction}.rs` | `build`/`upgrade`/`sell`/`repair`, режимы Казармы/Турели, единый BFS-каскад и руины `3.0` с. |
+| `crates/stratio-core/src/world/{mod,entities,state,spawn}.rs` | Сущности (`SquadState`, `Attractor`, `BaseShield`), контейнер `WorldState`/`PlayerBase`, спавн подсолнуха. |
+| `crates/stratio-core/src/targeting/{mod,los}.rs` | Raycast LoS через препятствия, самооборона `<= 65` px и общие приоритеты целей. |
+| `crates/stratio-core/src/drone/{mod,navigation,orders,spawner,steering}.rs` | Приказы (`Point`/`Entity`/`Attractor`), спавн Казарм, обход/пробитие преград и 2-ролевое руление. |
+| `crates/stratio-core/src/movement/{mod,engine,push,teleport}.rs` | Полярный `BaseMove`, гравитация 3 колец, скольжение баз, выталкивание щитами, Гиперпрыжок. |
+| `crates/stratio-core/src/combat/{mod,shields,hitscan,melee,destroy}.rs` | Щиты базы, чистый `hitscan`, `melee` + отскок, разрушения и награды, `GameOver`. |
+| `crates/stratio-core/src/pve/{mod,attractor,crystal,hive_spawn,rewards}.rs` | Аттракторы с HP/телеграфом, золотые кристаллы, спавн Улья, общие награды `75% / 25%`. |
+| `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и логика Улья. |
+| `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
+| `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
+| `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
+| `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp` (1 вызов `step_frame`), `tsify-next` кодген TS-типов, `NetClient`, `Camera`. |
+| `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |
+| `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
+| `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |
+| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), `wasm-pkg/stratio_wasm.d.ts`, DOM-HUD. |
+| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard}.ts}` | Старт WASM/PixiJS, WS, стили B.1, `HudBridge` (`120` мс + мгновенный sync) и модули DOM-HUD. |
+| `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,primitives}.ts` | Арена, 6 зданий, 3 дрона, FX + Аттракторы, туман, read-only миникарта, общие примитивы. |
 
 ## Текущий статус
-- **Трек A + Фазы 1–3 + Трек C (C.1–C.3d):** полный PvP-геймплей, явные FSM, feature-first `WorldState` (`tick.rs`), DOM-HUD, TPS, Аттракторы (`75%/25%`), 3 Улья (фикс `Shooter` + спавн в `hive.rs`), директор (`15`) и чистые PvP-боты (`BotView`, 6 миссий, Турели, кайт/ТП).
-- **Этап B.1 + B.2.3:** модульный DOM-HUD (`hud.css`) поверх `HudBridge` и `stratio-meta` (`heartbeat` `15` с + `POST /api/join`).
+- **Архитектурный рефакторинг (Волны 0–6) завершён:** 0-cycle DAG в `stratio-core`, чистый `stratio-protocol` v4 с общим `token.rs`, `tsify-next` кодген TS-типов, исправлены все 8 групп багов, `node scripts/verify.mjs` и `stratio-sim` smoke-тест зелёные.
+- **Следующий этап:** пошаговый разбор отрефакторенных модулей (зоны ответственности, контракты, решения).
