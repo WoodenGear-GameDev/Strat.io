@@ -249,10 +249,63 @@
 .lobby-match-meta { color: var(--md-on-surface); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lobby-match-date { color: var(--md-on-surface-variant); white-space: nowrap; }
 
+.lobby-chips {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.lobby-chip {
+  min-height: 36px;
+  min-width: 44px;
+  padding: 6px 10px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: var(--md-radius-pill);
+  background: var(--md-surface-container);
+  color: var(--md-on-surface-variant);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.lobby-chip.is-active {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: transparent;
+}
+
+.lobby-rank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.lobby-rank-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--md-radius-squircle);
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+  font-size: 13px;
+}
+
+.lobby-rank-pos { font-weight: 700; color: var(--md-on-surface-variant); }
+.lobby-rank-name { color: var(--md-on-surface); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lobby-rank-games { font-size: 11px; color: var(--md-on-surface-variant); white-space: nowrap; }
+.lobby-rank-val { font-weight: 700; color: var(--md-primary); white-space: nowrap; }
+
 @media (pointer: coarse) {
   .lobby-input,
   .lobby-btn,
   .lobby-tab,
+  .lobby-chip,
   .close-btn {
     min-height: 44px;
     min-width: 44px;
