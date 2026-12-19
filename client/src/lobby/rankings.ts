@@ -80,11 +80,8 @@ export function mountRankings(
     return { id: opt.id, btn };
   });
 
-  const errorEl = el("div", "lobby-error hidden");
-  errorEl.setAttribute("role", "alert");
-
   const listEl = el("div", "lobby-rank-list");
-  card.append(header, metricRow, periodRow, errorEl, listEl);
+  card.append(header, metricRow, periodRow, listEl);
   container.append(card);
 
   const syncChips = (): void => {
@@ -94,7 +91,6 @@ export function mountRankings(
 
   const reload = async (): Promise<void> => {
     const seq = ++requestSeq;
-    errorEl.classList.add("hidden");
     listEl.replaceChildren(el("div", "lobby-matches-empty", "Загрузка..."));
 
     try {
@@ -103,11 +99,10 @@ export function mountRankings(
       renderEntries(listEl, data.entries, data.metric);
     } catch (err) {
       if (seq !== requestSeq) return;
-      listEl.replaceChildren();
-      errorEl.textContent = err instanceof MetaApiError
+      const msg = err instanceof MetaApiError
         ? err.message
         : err instanceof Error && err.message ? err.message : "Не удалось загрузить лидерборд";
-      errorEl.classList.remove("hidden");
+      listEl.replaceChildren(el("div", "lobby-error", msg));
     }
   };
 

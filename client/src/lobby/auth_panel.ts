@@ -60,7 +60,9 @@ export function mountAuthPanel(
 
   // --- 1. Главное окно лобби ---
   const lobbyCard = el("div", "lobby-card");
+  const brand = el("div", "lobby-brand");
   const titleEl = el("h1", "lobby-title", "STRATIO");
+  brand.append(createBrandEmblem(), titleEl);
   const lobbyErrorEl = el("div", "lobby-error hidden");
   lobbyErrorEl.setAttribute("role", "alert");
 
@@ -92,7 +94,7 @@ export function mountAuthPanel(
     : null;
   if (lbBtn) lobbyRow.append(lbBtn);
 
-  lobbyCard.append(titleEl, lobbyErrorEl, accountBar, playForm, lobbyRow);
+  lobbyCard.append(brand, lobbyErrorEl, accountBar, playForm, lobbyRow);
 
   // --- 2. Модалка Вход / Регистрация ---
   const authCard = el("div", "lobby-card hidden");
@@ -287,6 +289,43 @@ export function mountAuthPanel(
     refresh: loadSession,
     destroy: () => root.remove(),
   };
+}
+
+function createBrandEmblem(): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 48 48");
+  svg.setAttribute("width", "40");
+  svg.setAttribute("height", "40");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "lobby-emblem");
+
+  const ring = document.createElementNS(ns, "circle");
+  ring.setAttribute("cx", "24");
+  ring.setAttribute("cy", "24");
+  ring.setAttribute("r", "20");
+  ring.setAttribute("stroke", "currentColor");
+  ring.setAttribute("stroke-width", "2");
+  ring.setAttribute("stroke-dasharray", "6 4");
+  ring.setAttribute("opacity", "0.55");
+
+  const hex = document.createElementNS(ns, "polygon");
+  hex.setAttribute("points", "24,8 37.8,16 37.8,32 24,40 10.2,32 10.2,16");
+  hex.setAttribute("fill", "currentColor");
+  hex.setAttribute("fill-opacity", "0.16");
+  hex.setAttribute("stroke", "currentColor");
+  hex.setAttribute("stroke-width", "2.4");
+  hex.setAttribute("stroke-linejoin", "round");
+
+  const core = document.createElementNS(ns, "circle");
+  core.setAttribute("cx", "24");
+  core.setAttribute("cy", "24");
+  core.setAttribute("r", "5");
+  core.setAttribute("fill", "#ffd166");
+
+  svg.append(ring, hex, core);
+  return svg;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
