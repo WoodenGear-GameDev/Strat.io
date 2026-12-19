@@ -18,19 +18,29 @@ import {
 
 type AuthTab = "login" | "register";
 type ViewMode = "lobby" | "auth" | "profile";
+export type AuthShowMode = "lobby" | "auth-login" | "auth-register";
 
 const GUEST_NICK_KEY = "stratio_guest_nick";
 const MAX_VISIBLE_MATCHES = 5;
 
+/** Данные успешного входа в матч для передачи в `main.ts` / `ws.ts`. */
+export interface AuthJoinPayload {
+  join: JoinResponse;
+  nickname: string;
+  isGuest: boolean;
+}
+
 /** Колбэки наружу для запуска матча по `join_token`, реакции на сессию и открытия лидерборда. */
 export interface AuthPanelCallbacks {
-  onJoin: (join: JoinResponse) => void;
+  onJoin: (payload: AuthJoinPayload) => void;
   onAuthChange?: (profile: AccountProfile | null) => void;
   onOpenLeaderboard?: () => void;
 }
 
 /** Управление смонтированной панелью лобби. */
 export interface AuthPanelHandle {
+  show: (mode?: AuthShowMode) => void;
+  hide: () => void;
   refresh: () => Promise<void>;
   destroy: () => void;
 }
@@ -214,12 +224,21 @@ export function mountAuthPanel(
   playForm.addEventListener("submit", (e) => {
     e.preventDefault();
     if (profile) {
-      void run(async () => callbacks.onJoin(await joinGame()));
+      const current = profile;
+      void run(async () => callbacks.onJoin({
+        join: await joinGame(),
+        nickname: current.username,
+        isGuest: false,
+      }));
       return;
     }
     const nick = guestInput.value.trim();
     saveGuestNick(nick);
-    void run(async () => callbacks.onJoin(await joinGame(nick)));
+    void run(async () => callbacks.onJoin({
+      join: await joinGame(nick),
+      nickname: nick || "Guest",
+      isGuest: true,
+    }));
   });
 
   authForm.addEventListener("submit", (e) => {
@@ -249,7 +268,25 @@ export function mountAuthPanel(
   }));
 
   void loadSession();
-  return { refresh: loadSession, destroy: () => root.remove() };
+  return {
+    show: (mode: AuthShowMode = "lobby") => {
+      root.classList.remove("hidden");
+      errorText = "";
+      if (mode === "auth-login") {
+        view = "auth";
+        tab = "login";
+      } else if (mode === "auth-register") {
+        view = "auth";
+        tab = "register";
+      } else {
+        view = "lobby";
+      }
+      render();
+    },
+    hide: () => root.classList.add("hidden"),
+    refresh: loadSession,
+    destroy: () => root.remove(),
+  };
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string): HTMLElementTagNameMap[K] {
