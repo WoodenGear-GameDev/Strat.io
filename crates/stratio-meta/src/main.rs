@@ -6,6 +6,7 @@
 
 mod auth;
 mod db;
+mod leaderboard;
 mod matchmaking;
 
 use axum::Router;
@@ -50,6 +51,7 @@ async fn main() {
         .route("/health", get(health_handler))
         .with_state(pool.clone())
         .merge(auth::router(pool.clone()))
+        .merge(leaderboard::router(pool.clone()))
         .merge(matchmaking::router(pool))
         .layer(cors);
 

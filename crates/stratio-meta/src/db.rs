@@ -51,6 +51,23 @@ pub struct RecentMatch {
     pub ended_at: i64,
 }
 
+/// Строка рейтинга, возвращаемая из SQLite для `GET /api/leaderboards`.
+#[derive(sqlx::FromRow)]
+pub struct LeaderboardRow {
+    pub account_id: i64,
+    pub username: String,
+    pub value: i64,
+    pub games_played: i64,
+}
+
+/// Метрика сортировки глобального лидерборда.
+#[derive(Clone, Copy)]
+pub enum LeaderboardMetric {
+    BestScore,
+    TotalKills,
+    BestSurvival,
+}
+
 /// Ошибка создания аккаунта: разделяет конфликт уникальности имени и сбой БД.
 pub enum CreateAccountError {
     UsernameTaken,
@@ -305,4 +322,81 @@ pub async fn find_recent_matches(
     .bind(limit)
     .fetch_all(pool)
     .await
+}
+
+/// Выбирает Топ игроков за всё время напрямую по индексам таблицы `accounts`.
+pub async fn fetch_leaderboard_all(
+    pool: &SqlitePool,
+    metric: LeaderboardMetric,
+    limit: i64,
+) -> Result<Vec<LeaderboardRow>, sqlx::Error> {
+    let sql = match metric {
+        LeaderboardMetric::BestScore => {
+            "SELECT id AS account_id, username, best_score AS value, games_played
+             FROM accounts
+             ORDER BY best_score DESC, id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::TotalKills => {
+            "SELECT id AS account_id, username, total_kills AS value, games_played
+             FROM accounts
+             ORDER BY total_kills DESC, id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::BestSurvival => {
+            "SELECT id AS account_id, username, best_survival_sec AS value, games_played
+             FROM accounts
+             ORDER BY best_survival_sec DESC, id ASC
+             LIMIT ?"
+        }
+    };
+
+    sqlx::query_as::<_, LeaderboardRow>(sql)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+/// Выбирает Топ игроков за указанный период (`ended_at >= since_unix`), агрегируя таблицу `matches`.
+pub async fn fetch_leaderboard_since(
+    pool: &SqlitePool,
+    metric: LeaderboardMetric,
+    since_unix: i64,
+    limit: i64,
+) -> Result<Vec<LeaderboardRow>, sqlx::Error> {
+    let sql = match metric {
+        LeaderboardMetric::BestScore => {
+            "SELECT a.id AS account_id, a.username, MAX(m.score) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::TotalKills => {
+            "SELECT a.id AS account_id, a.username, SUM(m.kills) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::BestSurvival => {
+            "SELECT a.id AS account_id, a.username, MAX(m.survival_sec) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+    };
+
+    sqlx::query_as::<_, LeaderboardRow>(sql)
+        .bind(since_unix)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
 }
