@@ -2,16 +2,18 @@
 
 use std::collections::BTreeMap;
 
-use crate::building;
 use crate::combat::{HiveHqKill, HiveModuleKill};
 use crate::config::BalanceConfig;
 use crate::types::BuildingKind;
-use crate::world::PlayerBase;
+use crate::world::{PlayerBase, RewardBurstEvent};
 
 /// Делит и сразу начисляет PvE-награду (`75%` пропорционально урону `>= 15%` max HP, `25%` добившему).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn distribute_pve_reward(
     bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
+    x: f32,
+    y: f32,
     damage_by_player: &BTreeMap<u32, f32>,
     last_hitter_id: Option<u32>,
     max_hp: f32,
@@ -45,10 +47,14 @@ pub(super) fn distribute_pve_reward(
 
     for (player_id, share) in shares {
         if let Some(recipient) = bases.get_mut(&player_id) {
-            let cap = building::effective_energy_cap(&recipient.grid, recipient.is_hive(), balance);
-            recipient.economy.add_energy(total_energy * share, cap);
-            recipient.economy.add_essence(total_essence * share);
-            recipient.score += total_score * share;
+            recipient.grant_reward(
+                x,
+                y,
+                total_energy * share,
+                total_essence * share,
+                total_score * share,
+                bursts,
+            );
         }
     }
 }
@@ -56,6 +62,7 @@ pub(super) fn distribute_pve_reward(
 /// Начисляет PvE-награды за разрушенные в этом тике модули и Ядра Улья (вызывается из `tick.rs`).
 pub(crate) fn apply_hive_kill_rewards(
     bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
     module_kills: &[HiveModuleKill],
     hq_kills: &[HiveHqKill],
     balance: &BalanceConfig,
@@ -63,10 +70,12 @@ pub(crate) fn apply_hive_kill_rewards(
     let cfg = &balance.pve.hive;
     for kill in module_kills {
         if let Some(killer) = bases.get_mut(&kill.killer_id) {
-            if kill.kind == BuildingKind::Generator {
-                killer.economy.add_essence(cfg.generator_essence_reward);
-            }
-            killer.score += cfg.module_score_reward;
+            let essence = if kill.kind == BuildingKind::Generator {
+                cfg.generator_essence_reward
+            } else {
+                0.0
+            };
+            killer.grant_reward(kill.x, kill.y, 0.0, essence, cfg.module_score_reward, bursts);
             killer.buildings_destroyed += 1;
         }
     }
@@ -75,6 +84,9 @@ pub(crate) fn apply_hive_kill_rewards(
         let hq_max_hp = balance.buildings.level(BuildingKind::Hq, kill.hq_level).hp;
         distribute_pve_reward(
             bases,
+            bursts,
+            kill.x,
+            kill.y,
             &kill.damage_by_player,
             kill.killer_id,
             hq_max_hp,

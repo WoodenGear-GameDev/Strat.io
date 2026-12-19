@@ -11,7 +11,8 @@ use crate::economy::EconomyState;
 use crate::types::ParticipantKind;
 
 use super::entities::{
-    AttractorState, BaseMotion, CombatState, DronesState, PlayerCombat, SquadState,
+    AttractorState, BaseMotion, CombatState, CrystalState, DronesState, PlayerCombat,
+    RewardBurstEvent, RewardKind, SquadState,
 };
 use super::spawn::{self, SpawnPoint};
 
@@ -52,6 +53,42 @@ impl PlayerBase {
     pub fn is_hive(&self) -> bool {
         self.kind == ParticipantKind::Hive
     }
+
+    /// Единая точка начисления боевых и PvE-наград: Энергия идёт сверх потолка генераторов,
+    /// а при положительной Энергии/Эссенции пишется `RewardBurstEvent` для клиентских частиц в HUD.
+    pub(crate) fn grant_reward(
+        &mut self,
+        x: f32,
+        y: f32,
+        energy: f32,
+        essence: f32,
+        score: f32,
+        bursts: &mut Vec<RewardBurstEvent>,
+    ) {
+        if energy > 0.0 {
+            self.economy.add_bonus_energy(energy);
+            bursts.push(RewardBurstEvent {
+                player_id: self.id,
+                x,
+                y,
+                kind: RewardKind::Energy,
+                amount: energy,
+            });
+        }
+        if essence > 0.0 {
+            self.economy.add_essence(essence);
+            bursts.push(RewardBurstEvent {
+                player_id: self.id,
+                x,
+                y,
+                kind: RewardKind::Essence,
+                amount: essence,
+            });
+        }
+        if score > 0.0 {
+            self.score += score;
+        }
+    }
 }
 
 /// Системное действие жизненного цикла комнаты, недоступное обычным игрокам (`docs/architecture.md` §9).
@@ -71,6 +108,7 @@ pub struct WorldState {
     pub drones: DronesState,
     pub combat: CombatState,
     pub attractors: AttractorState,
+    pub crystals: CrystalState,
 }
 
 impl WorldState {
@@ -90,6 +128,7 @@ impl WorldState {
             drones: DronesState::new(),
             combat: CombatState::default(),
             attractors: AttractorState::new(balance, world_seed),
+            crystals: CrystalState::new(balance, world_seed),
         }
     }
 
@@ -136,6 +175,12 @@ impl WorldState {
             seed,
         );
         let color_id = ((player_id - 1) % (PLAYER_COLOR_COUNT as u32)) as u8;
+        // Убираем кристаллы прямо под новой базой (`zone_base_radius + 20`), оставляя ближайшие в радиусе Турели.
+        let clear_r = balance.world.zone_base_radius + 20.0;
+        let clear_r_sq = clear_r * clear_r;
+        self.crystals
+            .items
+            .retain(|c| (c.x - x).powi(2) + (c.y - y).powi(2) > clear_r_sq);
 
         self.bases.insert(
             player_id,

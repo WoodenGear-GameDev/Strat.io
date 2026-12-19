@@ -9,8 +9,8 @@ mod steering;
 
 pub use orders::total_supply_cap;
 pub(crate) use orders::{
-    clear_empty_squad_orders, order_squad_attractor, order_squad_entity, order_squad_point,
-    recall_squad_home, retarget_squads,
+    clear_empty_squad_orders, order_squad_attractor, order_squad_crystal, order_squad_entity,
+    order_squad_point, recall_squad_home, retarget_squads,
 };
 pub(crate) use spawner::step_barracks_for_base;
 pub use steering::dock_radius;

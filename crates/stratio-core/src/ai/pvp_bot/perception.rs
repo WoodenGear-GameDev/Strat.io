@@ -34,6 +34,14 @@ pub struct VisibleDrone {
     pub pos: Point,
 }
 
+/// Видимый прямо сейчас энергетический кристалл (прошедший фильтр тумана войны).
+#[derive(Clone, Copy)]
+pub struct VisibleCrystal {
+    pub id: u32,
+    pub pos: Point,
+    pub is_large: bool,
+}
+
 /// Глобально видимый Аттрактор (аналог `AttractorSnapshot`).
 #[derive(Clone, Copy)]
 pub struct VisibleAttractor {
@@ -88,6 +96,7 @@ pub struct BotView<'a> {
     pub enemy_drones: Vec<VisibleDrone>,
     pub visible_bases: Vec<VisibleBase>,
     pub attractors: Vec<VisibleAttractor>,
+    pub crystals: Vec<VisibleCrystal>,
     pub red_fog: Vec<Point>,
     /// Легальное исключение Топ-3: строго координаты `(x, y)` без `player_id`, щита и зданий.
     pub top_leaders: Vec<Point>,
@@ -129,6 +138,17 @@ pub fn build_view<'a>(
             is_active: a.is_active(),
         })
         .collect();
+    let crystals = world
+        .crystals
+        .items
+        .iter()
+        .filter(|c| c.hp > 0.0 && vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision_areas))
+        .map(|c| VisibleCrystal {
+            id: c.id,
+            pos: Point { x: c.x, y: c.y },
+            is_large: c.is_large,
+        })
+        .collect();
     let red_fog = world
         .combat
         .red_fog
@@ -153,6 +173,7 @@ pub fn build_view<'a>(
         enemy_drones,
         visible_bases,
         attractors,
+        crystals,
         red_fog,
         top_leaders,
         intruder_pings,

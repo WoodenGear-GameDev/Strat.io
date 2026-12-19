@@ -193,6 +193,47 @@ pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &Bal
             }
             SquadOrder::Active {
                 target:
+                    SquadTarget::Crystal {
+                        crystal_id,
+                        last_x,
+                        last_y,
+                    },
+                had_drones,
+            } => {
+                let visible = world
+                    .crystals
+                    .items
+                    .iter()
+                    .find(|c| c.id == crystal_id && c.hp > 0.0)
+                    .is_some_and(|c| {
+                        if base.is_hive() {
+                            return true;
+                        }
+                        let vision = collect_player_vision(
+                            player_id,
+                            base.x,
+                            base.y,
+                            &base.grid,
+                            &world.drones.items,
+                            balance,
+                        );
+                        is_circle_visible(c.x, c.y, c.radius + pad, &vision)
+                    });
+                if !visible {
+                    updates.push((
+                        player_id,
+                        SquadOrder::Active {
+                            target: SquadTarget::Point {
+                                x: last_x,
+                                y: last_y,
+                            },
+                            had_drones,
+                        },
+                    ));
+                }
+            }
+            SquadOrder::Active {
+                target:
                     SquadTarget::Entity {
                         target_player_id,
                         slot,

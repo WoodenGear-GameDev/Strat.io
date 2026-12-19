@@ -7,7 +7,7 @@ use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting;
 use crate::types::DroneKind;
-use crate::world::{Attractor, Drone, DroneState, PlayerBase, SquadTarget};
+use crate::world::{Attractor, Crystal, Drone, DroneState, PlayerBase, SquadTarget};
 
 use super::navigation;
 
@@ -32,6 +32,7 @@ pub(crate) fn step_drones(
     drones: &mut [Drone],
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
+    crystals: &[Crystal],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -80,7 +81,15 @@ pub(crate) fn step_drones(
 
         // Автовозврат в гарнизон, если приказ сброшен или цель и дрон оба внутри `R_dock`.
         let squad_target = if drone_copy.state.is_squad() {
-            resolve_active_squad_target(&drone_copy, base, welzl_r, bases, attractors, balance)
+            resolve_active_squad_target(
+                &drone_copy,
+                base,
+                welzl_r,
+                bases,
+                attractors,
+                crystals,
+                balance,
+            )
         } else {
             None
         };
@@ -143,6 +152,14 @@ pub(crate) fn step_drones(
                 let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 + ar } else { 0.0 };
                 navigation::steer_to_point(drone, goal, stop, step, bases, balance)
             }
+            Some(SquadTarget::Crystal { crystal_id, last_x, last_y }) => {
+                let (goal, cr) = crystals
+                    .iter()
+                    .find(|c| c.id == crystal_id && c.hp > 0.0)
+                    .map_or(((last_x, last_y), 0.0), |c| ((c.x, c.y), c.radius));
+                let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 + cr } else { 0.0 };
+                navigation::steer_to_point(drone, goal, stop, step, bases, balance)
+            }
             None => match garrison_target {
                 Some(goal) => {
                     let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 } else { 0.0 };
@@ -187,6 +204,7 @@ fn resolve_active_squad_target(
     welzl_r: f32,
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
+    crystals: &[Crystal],
     balance: &BalanceConfig,
 ) -> Option<SquadTarget> {
     let target = base.squad.order.target()?;
@@ -211,6 +229,14 @@ fn resolve_active_squad_target(
             .iter()
             .find(|a| a.id == attractor_id && a.hp > 0.0)
             .map_or((last_x, last_y), |a| (a.x, a.y)),
+        SquadTarget::Crystal {
+            crystal_id,
+            last_x,
+            last_y,
+        } => crystals
+            .iter()
+            .find(|c| c.id == crystal_id && c.hp > 0.0)
+            .map_or((last_x, last_y), |c| (c.x, c.y)),
     };
 
     let r_dock = dock_radius(welzl_r, balance);

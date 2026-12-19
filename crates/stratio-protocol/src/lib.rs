@@ -9,14 +9,14 @@ mod snapshot;
 mod token;
 
 pub use messages::{
-    ClientMsg, ErrorCode, LeaderboardEntry, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot,
-    NetTurretMode, NetWeaponType, PROTOCOL_VERSION, ServerMsg, decode_client, decode_server,
-    encode_client, encode_server,
+    ClientMsg, ErrorCode, LeaderboardEntry, NetBuildingKind, NetDroneKind, NetDroneRole,
+    NetRewardKind, NetSlot, NetTurretMode, NetWeaponType, PROTOCOL_VERSION, ServerMsg,
+    decode_client, decode_server, encode_client, encode_server,
 };
 pub use snapshot::{
-    AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
-    MeleeHit, RedFogMarker, RepairSnapshot, RuinSnapshot, ShieldSnapshot, TeleportSnapshot,
-    TopLeaderMarker, WorldSnapshot,
+    AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
+    IntruderPing, MeleeHit, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot,
+    ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use token::{

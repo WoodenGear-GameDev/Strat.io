@@ -53,6 +53,9 @@ pub enum GameCommand {
     SquadOrderAttractor {
         attractor_id: u32,
     },
+    SquadOrderCrystal {
+        crystal_id: u32,
+    },
     SquadRecallHome,
     SquadSetAutoReinforce {
         enabled: bool,
@@ -136,6 +139,18 @@ pub fn apply_command(
         )
         .then_some(())
         .ok_or(ActionError::InvalidSlot),
+        GameCommand::SquadOrderCrystal { crystal_id } => {
+            ensure_crystal_visible(world, player_id, crystal_id, balance)?;
+            drone::order_squad_crystal(
+                &mut world.drones,
+                &mut world.bases,
+                &world.crystals.items,
+                player_id,
+                crystal_id,
+            )
+            .then_some(())
+            .ok_or(ActionError::InvalidSlot)
+        }
         GameCommand::SquadRecallHome => {
             if !world.bases.contains_key(&player_id) {
                 return Err(ActionError::InvalidSlot);
@@ -338,6 +353,45 @@ fn ensure_target_slot_visible(
     );
     let (wx, wy) = arena::slot_world_pos(target.x, target.y, slot, balance.world.hex_size);
     if !vision::is_point_visible(wx, wy, &vision_areas, balance.world.server_fog_pad) {
+        return Err(ActionError::InvalidSlot);
+    }
+    Ok(())
+}
+
+/// Anti-MapHack проверка: кристалл в `SquadOrderCrystal` обязан попадать в обзор игрока.
+fn ensure_crystal_visible(
+    world: &WorldState,
+    player_id: u32,
+    crystal_id: u32,
+    balance: &BalanceConfig,
+) -> Result<(), ActionError> {
+    let attacker = world
+        .bases
+        .get(&player_id)
+        .ok_or(ActionError::InvalidSlot)?;
+    if attacker.is_hive() {
+        return Ok(());
+    }
+    let crystal = world
+        .crystals
+        .items
+        .iter()
+        .find(|c| c.id == crystal_id && c.hp > 0.0)
+        .ok_or(ActionError::InvalidSlot)?;
+    let vision_areas = vision::collect_player_vision(
+        attacker.id,
+        attacker.x,
+        attacker.y,
+        &attacker.grid,
+        &world.drones.items,
+        balance,
+    );
+    if !vision::is_circle_visible(
+        crystal.x,
+        crystal.y,
+        crystal.radius + balance.world.server_fog_pad,
+        &vision_areas,
+    ) {
         return Err(ActionError::InvalidSlot);
     }
     Ok(())

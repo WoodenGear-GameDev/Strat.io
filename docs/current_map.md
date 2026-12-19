@@ -20,7 +20,7 @@
 | `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
-| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 4`, `ClientMsg`/`ServerMsg`, `WorldSnapshot`, `join_token`/`HeartbeatPayload` (native). |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 5`, `ClientMsg`/`ServerMsg`, `WorldSnapshot` (`crystals`, `reward_bursts`), `join_token`. |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision}.rs` | Чистое ядро (0-cycle DAG): базовые ID/координаты, 3 кольца/гравитация, `EconomyState`, туман войны. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
 | `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
@@ -32,7 +32,7 @@
 | `crates/stratio-core/src/drone/{mod,navigation,orders,spawner,steering}.rs` | Приказы (`Point`/`Entity`/`Attractor`), спавн Казарм, обход/пробитие преград и 2-ролевое руление. |
 | `crates/stratio-core/src/movement/{mod,engine,push,teleport}.rs` | Полярный `BaseMove`, гравитация 3 колец, скольжение баз, выталкивание щитами, Гиперпрыжок. |
 | `crates/stratio-core/src/combat/{mod,shields,hitscan,melee,destroy}.rs` | Щиты базы, чистый `hitscan`, `melee` + отскок, разрушения и награды, `GameOver`. |
-| `crates/stratio-core/src/pve/{mod,attractor,attractor_combat,hive_spawn,rewards}.rs` | Аттракторы с HP/телеграфом, PvE-бой, спавн Улья, общая формула наград `75% / 25%`. |
+| `crates/stratio-core/src/pve/{mod,attractor,crystal,hive_spawn,rewards}.rs` | Аттракторы с HP/телеграфом, золотые кристаллы, спавн Улья, общие награды `75% / 25%`. |
 | `crates/stratio-core/src/ai/{mod,director,hive}.rs` | `AiState`, `collect_ai_commands`, директор (`15` участников, `3` Улья) и логика Улья. |
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
 | `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |

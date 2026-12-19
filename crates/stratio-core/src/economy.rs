@@ -71,12 +71,21 @@ impl EconomyState {
         true
     }
 
-    /// Начисляет `amount` Энергии, не превышая эффективный потолок `energy_cap`.
+    /// Начисляет `amount` Энергии от Генераторов/продажи до потолка `energy_cap`.
+    /// Если текущий запас уже выше потолка (оверкап от наград), накопленный запас не срезается.
     pub fn add_energy(&mut self, amount: f32, energy_cap: f32) {
-        if amount <= 0.0 {
+        let cap = energy_cap.max(0.0);
+        if amount <= 0.0 || self.energy >= cap {
             return;
         }
-        self.energy = (self.energy + amount).min(energy_cap.max(0.0));
+        self.energy = (self.energy + amount).min(cap);
+    }
+
+    /// Начисляет наградную Энергию сверх потолка `energy_cap` (кристаллы, PvE, убийства).
+    pub fn add_bonus_energy(&mut self, amount: f32) {
+        if amount > 0.0 {
+            self.energy += amount;
+        }
     }
 
     /// Начисляет `amount` Эссенции (без верхнего потолка).
@@ -90,10 +99,5 @@ impl EconomyState {
     pub fn refund(&mut self, cost: ResourceCost, energy_cap: f32) {
         self.add_energy(cost.energy, energy_cap);
         self.add_essence(cost.essence);
-    }
-
-    /// Обрезает Энергию сверху эффективным потолком `energy_cap` (после потери Генераторов/Улья).
-    pub fn clamp_energy(&mut self, energy_cap: f32) {
-        self.energy = self.energy.min(energy_cap.max(0.0));
     }
 }

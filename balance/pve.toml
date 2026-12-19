@@ -49,3 +49,19 @@ generator_essence_reward = 3.0
 hq_energy_reward = 240.0
 hq_score_reward = 300.0
 module_score_reward = 50.0
+
+[crystal]
+# Разрушаемые золотые кристаллы: равномерно по всей арене, мелкие (частые) и большие (редкие).
+max_active = 400
+spawn_interval_sec = 0.5
+min_dist_from_base = 340.0
+min_spacing = 55.0
+large_chance = 0.12
+small_radius = 12.0
+small_hp = 35.0
+small_energy = 25.0
+small_score = 5.0
+large_radius = 22.0
+large_hp = 160.0
+large_energy = 120.0
+large_score = 25.0

@@ -5,7 +5,9 @@ use std::f32::consts::TAU;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::world::{self, Attractor, AttractorState, PlayerBase};
+use crate::world::{self, Attractor, AttractorState, PlayerBase, RewardBurstEvent};
+
+use super::rewards;
 
 const SPAWN_CANDIDATES: usize = 16;
 const ATTRACTOR_SALT: u64 = 0x1319_8A2E_0370_7344;
@@ -56,6 +58,55 @@ pub(crate) fn step_attractors(
     attractors.next_id += 1;
     attractors.items.push(Attractor::new(id, ring, x, y, balance));
     attractors.spawn_timer_sec = balance.pve.attractor.spawn_interval_sec;
+}
+
+/// Применяет урон от единой боевой фазы к Аттрактору `attractor_id`, фиксируя вклад в награду.
+pub(crate) fn apply_attractor_damage(
+    attractors: &mut [Attractor],
+    attractor_id: u32,
+    attacker_id: u32,
+    raw_damage: f32,
+) {
+    let Some(attr) = attractors.iter_mut().find(|a| a.id == attractor_id) else {
+        return;
+    };
+    if !attr.is_active() || raw_damage <= 0.0 {
+        return;
+    }
+    let dealt = raw_damage.min(attr.hp);
+    attr.hp = (attr.hp - dealt).max(0.0);
+    *attr.damage_by_player.entry(attacker_id).or_insert(0.0) += dealt;
+    attr.last_hitter_id = Some(attacker_id);
+}
+
+/// Выдаёт прямые PvE-награды (`75% / 25%`) за разрушенные Аттракторы и удаляет их с арены.
+pub(crate) fn resolve_destroyed_attractors(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
+    attractors: &mut Vec<Attractor>,
+    balance: &BalanceConfig,
+) {
+    let cfg = &balance.pve.attractor;
+    for attr in attractors.iter() {
+        if attr.hp > 0.0 {
+            continue;
+        }
+        let ring_idx = (attr.ring.min(2)) as usize;
+        rewards::distribute_pve_reward(
+            bases,
+            bursts,
+            attr.x,
+            attr.y,
+            &attr.damage_by_player,
+            attr.last_hitter_id,
+            attr.max_hp,
+            cfg.energy_by_ring[ring_idx],
+            cfg.essence_by_ring[ring_idx],
+            cfg.score_by_ring[ring_idx],
+            balance,
+        );
+    }
+    attractors.retain(|a| a.hp > 0.0);
 }
 
 fn pick_spawn_ring(players_in_ring: [usize; 3], has_attractor: [bool; 3], seed: u64) -> u8 {

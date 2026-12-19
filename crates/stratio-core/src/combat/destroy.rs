@@ -10,7 +10,9 @@ use crate::config::BalanceConfig;
 use crate::drone;
 use crate::targeting;
 use crate::types::{BuildingKind, SlotId, TargetSlot};
-use crate::world::{CoreEvent, DronesState, GameOverEvent, PlayerBase, RedFogSpot};
+use crate::world::{
+    CoreEvent, DronesState, GameOverEvent, PlayerBase, RedFogSpot, RewardBurstEvent,
+};
 
 use super::hitscan::{HitAttribution, HitTarget};
 
@@ -18,12 +20,16 @@ use super::hitscan::{HitAttribution, HitTarget};
 pub(crate) struct HiveModuleKill {
     pub killer_id: u32,
     pub kind: BuildingKind,
+    pub x: f32,
+    pub y: f32,
 }
 
 /// Факт разрушения Ядра Улья (передаётся в `pve::apply_hive_kill_rewards`).
 pub(crate) struct HiveHqKill {
     pub killer_id: Option<u32>,
     pub hq_level: u8,
+    pub x: f32,
+    pub y: f32,
     pub damage_by_player: BTreeMap<u32, f32>,
 }
 
@@ -36,10 +42,12 @@ pub(crate) struct DestroyOutcome {
 
 /// Обрабатывает все смертельные попадания тика, удаляет мёртвых дронов, рушит модули,
 /// начисляет PvP-награды, ретаргетит все разрушенные (вкл. каскадные!) слоты и обновляет красный туман.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_destructions(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut DronesState,
     red_fog: &mut Vec<RedFogSpot>,
+    bursts: &mut Vec<RewardBurstEvent>,
     hits: &[HitAttribution],
     dt_sec: f32,
     balance: &BalanceConfig,
@@ -54,13 +62,21 @@ pub(crate) fn resolve_destructions(
     }
 
     let (drone_killers, building_killers) = collect_hit_killers(bases, hits);
-    resolve_dead_drones(bases, drones, &drone_killers, balance, core_events.as_deref_mut());
+    resolve_dead_drones(
+        bases,
+        drones,
+        &drone_killers,
+        bursts,
+        balance,
+        core_events.as_deref_mut(),
+    );
 
     let (dead_hq_players, destroyed_modules) = collect_dead_buildings(bases, &building_killers);
     let hive_module_kills = resolve_destroyed_modules(
         bases,
         &destroyed_modules,
         &dead_hq_players,
+        bursts,
         balance,
         core_events.as_deref_mut(),
     );
@@ -68,6 +84,7 @@ pub(crate) fn resolve_destructions(
         bases,
         drones,
         &dead_hq_players,
+        bursts,
         balance,
         core_events.as_deref_mut(),
     );
@@ -123,6 +140,7 @@ fn resolve_dead_drones(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut DronesState,
     drone_killers: &BTreeMap<usize, u32>,
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) {
@@ -144,10 +162,14 @@ fn resolve_dead_drones(
         };
         let spec = balance.drones.spec(d.kind);
         let ring_mult = ring_bonus_mult(d.x, d.y, balance);
-        let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
-        killer.economy.add_energy(spec.cost * balance.combat.unit_kill_energy_refund_ratio, cap);
-        killer.economy.add_essence(spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult);
-        killer.score += (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round();
+        killer.grant_reward(
+            d.x,
+            d.y,
+            spec.cost * balance.combat.unit_kill_energy_refund_ratio,
+            spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult,
+            (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round(),
+            bursts,
+        );
     }
     drones.items.retain(|d| d.hp > 0.0);
 }
@@ -178,6 +200,7 @@ fn resolve_destroyed_modules(
     bases: &mut BTreeMap<u32, PlayerBase>,
     destroyed_modules: &[(TargetSlot, Option<u32>)],
     dead_hq_players: &[(u32, Option<u32>)],
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> Vec<HiveModuleKill> {
@@ -218,8 +241,11 @@ fn resolve_destroyed_modules(
                 bases,
                 kid,
                 victim_is_hive,
+                victim_x,
+                victim_y,
                 &all_lost,
                 ring_mult,
+                bursts,
                 balance,
                 &mut hive_module_kills,
             );
@@ -233,33 +259,48 @@ fn resolve_destroyed_modules(
     hive_module_kills
 }
 
+#[allow(clippy::too_many_arguments)]
 fn award_lost_modules(
     bases: &mut BTreeMap<u32, PlayerBase>,
     killer_id: u32,
     victim_is_hive: bool,
+    victim_x: f32,
+    victim_y: f32,
     all_lost: &[(SlotId, crate::building::Building, bool)],
     ring_mult: f32,
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     hive_module_kills: &mut Vec<HiveModuleKill>,
 ) {
+    let hex_size = balance.world.hex_size;
     if victim_is_hive {
-        for &(_, info, _) in all_lost {
-            hive_module_kills.push(HiveModuleKill { killer_id, kind: info.kind });
+        for &(slot, info, _) in all_lost {
+            let (x, y) = arena::slot_world_pos(victim_x, victim_y, slot, hex_size);
+            hive_module_kills.push(HiveModuleKill {
+                killer_id,
+                kind: info.kind,
+                x,
+                y,
+            });
         }
         return;
     }
     let Some(killer) = bases.get_mut(&killer_id) else {
         return;
     };
-    for &(_, info, via_cascade) in all_lost {
+    for &(slot, info, via_cascade) in all_lost {
+        let (x, y) = arena::slot_world_pos(victim_x, victim_y, slot, hex_size);
         let mult = if via_cascade { balance.combat.cascade_kill_reward_mult } else { 1.0 };
         award_module_kill(
             killer,
+            x,
+            y,
             info.kind,
             info.energy_invested,
             info.essence_invested,
             mult,
             ring_mult,
+            bursts,
             balance,
         );
     }
@@ -269,6 +310,7 @@ fn resolve_dead_hqs(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut DronesState,
     dead_hq_players: &[(u32, Option<u32>)],
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> (Vec<GameOverEvent>, Vec<HiveHqKill>) {
@@ -299,11 +341,13 @@ fn resolve_dead_hqs(
             hive_hq_kills.push(HiveHqKill {
                 killer_id,
                 hq_level: victim.grid.hq_level(),
+                x: victim.x,
+                y: victim.y,
                 damage_by_player: victim.combat.hq_damage_by_player,
             });
             String::new()
         } else {
-            award_pvp_hq_kill(bases, &victim, killer_id, balance)
+            award_pvp_hq_kill(bases, &victim, killer_id, bursts, balance)
         };
 
         retarget_attackers(bases, victim_id, None, None, None);
@@ -326,6 +370,7 @@ fn award_pvp_hq_kill(
     bases: &mut BTreeMap<u32, PlayerBase>,
     victim: &PlayerBase,
     killer_id: Option<u32>,
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
 ) -> String {
     let Some(killer) = killer_id.and_then(|kid| bases.get_mut(&kid)) else {
@@ -333,16 +378,20 @@ fn award_pvp_hq_kill(
     };
     let hq_idx = (victim.grid.hq_level().clamp(1, 3) - 1) as usize;
     let ring_mult = ring_bonus_mult(victim.x, victim.y, balance);
-    let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
     let energy_reward = balance.combat.hq_kill_energy_min.max(
         victim.economy.energy() * balance.combat.building_kill_energy_refund_ratio,
     );
-    killer.economy.add_energy(energy_reward, cap);
     let essence_reward = (balance.combat.hq_kill_essence_base_by_level[hq_idx]
         + victim.economy.essence() * balance.combat.hq_kill_essence_vault_share)
         * ring_mult;
-    killer.economy.add_essence(essence_reward);
-    killer.score += balance.combat.hq_kill_score_by_level[hq_idx] * ring_mult;
+    killer.grant_reward(
+        victim.x,
+        victim.y,
+        energy_reward,
+        essence_reward,
+        balance.combat.hq_kill_score_by_level[hq_idx] * ring_mult,
+        bursts,
+    );
     killer.kills += 1;
     killer.buildings_destroyed += 1;
     killer.nickname.clone()
@@ -377,30 +426,33 @@ pub(crate) fn retarget_attackers(
 #[allow(clippy::too_many_arguments)]
 fn award_module_kill(
     killer: &mut PlayerBase,
+    x: f32,
+    y: f32,
     kind: BuildingKind,
     energy_invested: f32,
     essence_invested: f32,
     cascade_mult: f32,
     ring_mult: f32,
+    bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
 ) {
     let c = &balance.combat;
-    let cap = building::effective_energy_cap(&killer.grid, killer.is_hive(), balance);
     let energy_back = energy_invested * c.building_kill_energy_refund_ratio * cascade_mult;
-    killer.economy.add_energy(energy_back, cap);
-
     let essence_from_energy = energy_invested * c.module_kill_essence_energy_ratio;
     let essence_from_special = essence_invested * c.special_module_kill_essence_ratio;
-    killer
-        .economy
-        .add_essence((essence_from_energy + essence_from_special) * cascade_mult * ring_mult);
-
     let base_score = if kind == BuildingKind::Node {
         c.node_kill_score
     } else {
         energy_invested * c.module_kill_score_mult
     };
-    killer.score += base_score * cascade_mult * ring_mult;
+    killer.grant_reward(
+        x,
+        y,
+        energy_back,
+        (essence_from_energy + essence_from_special) * cascade_mult * ring_mult,
+        base_score * cascade_mult * ring_mult,
+        bursts,
+    );
     killer.buildings_destroyed += 1;
 }
 

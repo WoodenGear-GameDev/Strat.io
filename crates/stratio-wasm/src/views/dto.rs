@@ -83,6 +83,25 @@ pub struct AttractorView {
 }
 
 #[derive(Tsify, Serialize)]
+pub struct CrystalView {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hp_ratio: f32,
+    pub is_large: bool,
+}
+
+#[derive(Tsify, Serialize)]
+pub struct RewardBurstView {
+    pub x: f32,
+    pub y: f32,
+    /// `0` = Энергия (золото), `1` = Эссенция (красный).
+    pub kind: u8,
+    pub amount: f32,
+}
+
+#[derive(Tsify, Serialize)]
 pub struct ShieldView {
     pub x: f32,
     pub y: f32,
@@ -130,6 +149,7 @@ pub struct FrameView {
     pub buildings: Vec<BuildingView>,
     pub drones: Vec<DroneView>,
     pub attractors: Vec<AttractorView>,
+    pub crystals: Vec<CrystalView>,
     pub shields: Vec<ShieldView>,
     pub teleport: Option<TeleportView>,
     pub vision_circles: Vec<f32>,
@@ -137,6 +157,7 @@ pub struct FrameView {
     pub base_arc: Vec<f32>,
     pub hitscan_shots: Vec<HitscanShotView>,
     pub melee_hits: Vec<MeleeHitView>,
+    pub reward_bursts: Vec<RewardBurstView>,
 }
 
 #[derive(Tsify, Serialize)]

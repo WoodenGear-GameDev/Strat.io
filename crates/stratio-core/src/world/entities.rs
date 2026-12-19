@@ -56,6 +56,11 @@ pub enum SquadTarget {
         last_x: f32,
         last_y: f32,
     },
+    Crystal {
+        crystal_id: u32,
+        last_x: f32,
+        last_y: f32,
+    },
 }
 
 /// Приказ отряда владельца (`had_drones` защищает свежевыданный приказ от немедленного сброса).
@@ -85,7 +90,8 @@ impl SquadOrder {
         match self.target()? {
             SquadTarget::Point { x, y } => Some((x, y)),
             SquadTarget::Entity { last_x, last_y, .. }
-            | SquadTarget::Attractor { last_x, last_y, .. } => Some((last_x, last_y)),
+            | SquadTarget::Attractor { last_x, last_y, .. }
+            | SquadTarget::Crystal { last_x, last_y, .. } => Some((last_x, last_y)),
         }
     }
 
@@ -112,6 +118,17 @@ impl SquadOrder {
                 target: SquadTarget::Attractor { attractor_id, .. },
                 ..
             } if attractor_id == id
+        )
+    }
+
+    /// Проверяет, нацелен ли отряд на конкретный кристалл `id`.
+    pub(crate) fn is_targeting_crystal(self, id: u32) -> bool {
+        matches!(
+            self,
+            Self::Active {
+                target: SquadTarget::Crystal { crystal_id, .. },
+                ..
+            } if crystal_id == id
         )
     }
 }
@@ -308,12 +325,30 @@ impl PlayerCombat {
     }
 }
 
+/// Вид ресурса для клиентского эффекта частиц, летящих в HUD.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RewardKind {
+    Energy,
+    Essence,
+}
+
+/// Одноразовое событие получения награды для полёта частиц из `(x, y)` в HUD игрока.
+#[derive(Clone, Copy)]
+pub struct RewardBurstEvent {
+    pub player_id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub kind: RewardKind,
+    pub amount: f32,
+}
+
 /// Боевые буферы уровня всей комнаты (`WorldState.combat`).
 #[derive(Default)]
 pub struct CombatState {
     pub red_fog: Vec<RedFogSpot>,
     pub last_hitscan_shots: Vec<HitscanShotEvent>,
     pub last_melee_hits: Vec<MeleeHitEvent>,
+    pub last_reward_bursts: Vec<RewardBurstEvent>,
     pub last_game_overs: Vec<GameOverEvent>,
 }
 
@@ -321,6 +356,7 @@ impl CombatState {
     pub(crate) fn begin_tick(&mut self) {
         self.last_hitscan_shots.clear();
         self.last_melee_hits.clear();
+        self.last_reward_bursts.clear();
         self.last_game_overs.clear();
     }
 
@@ -391,6 +427,95 @@ impl AttractorState {
             next_id: 1,
             spawn_timer_sec: balance.pve.attractor.initial_delay_sec,
             world_seed,
+        }
+    }
+}
+
+// ─── Энергетические кристаллы ─────────────────────────────────────────────────
+
+/// Разрушаемый золотой кристалл (мелкий или редкий большой), дающий Энергию добившему.
+#[derive(Clone, Copy)]
+pub struct Crystal {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub is_large: bool,
+    pub last_hitter_id: Option<u32>,
+}
+
+impl Crystal {
+    pub fn new(id: u32, x: f32, y: f32, is_large: bool, balance: &BalanceConfig) -> Self {
+        let cfg = &balance.pve.crystal;
+        let (radius, max_hp) = if is_large {
+            (cfg.large_radius, cfg.large_hp)
+        } else {
+            (cfg.small_radius, cfg.small_hp)
+        };
+        Self {
+            id,
+            x,
+            y,
+            radius,
+            hp: max_hp,
+            max_hp,
+            is_large,
+            last_hitter_id: None,
+        }
+    }
+}
+
+/// Хранилище и таймер респавна кристаллов комнаты (`WorldState.crystals`).
+pub struct CrystalState {
+    pub items: Vec<Crystal>,
+    pub(crate) next_id: u32,
+    pub(crate) spawn_timer_sec: f32,
+    pub(crate) world_seed: u64,
+}
+
+impl CrystalState {
+    /// Создаёт и сразу предзаполняет поле кристаллов равномерно по всей площади арены.
+    pub fn new(balance: &BalanceConfig, world_seed: u64) -> Self {
+        let cfg = &balance.pve.crystal;
+        let mut state = Self {
+            items: Vec::with_capacity(cfg.max_active),
+            next_id: 1,
+            spawn_timer_sec: cfg.spawn_interval_sec,
+            world_seed,
+        };
+        state.prefill(balance);
+        state
+    }
+
+    fn prefill(&mut self, balance: &BalanceConfig) {
+        let cfg = &balance.pve.crystal;
+        let max_r = (balance.world.map_radius - cfg.large_radius - 20.0).max(100.0);
+        let min_spacing_sq = cfg.min_spacing * cfg.min_spacing;
+        let mut seed = super::state::mix_seed(self.world_seed ^ 0x4528_21E6_38D0_1377);
+        let max_attempts = cfg.max_active * 8;
+
+        for _ in 0..max_attempts {
+            if self.items.len() >= cfg.max_active {
+                break;
+            }
+            // Равномерное распределение по площади круга: `r = sqrt(u) * max_r`.
+            let r = super::state::next_unit_f32(&mut seed).sqrt() * max_r;
+            let angle = super::state::next_unit_f32(&mut seed) * std::f32::consts::TAU;
+            let x = r * angle.cos();
+            let y = r * angle.sin();
+            if self
+                .items
+                .iter()
+                .any(|c| (c.x - x).powi(2) + (c.y - y).powi(2) < min_spacing_sq)
+            {
+                continue;
+            }
+            let is_large = super::state::next_unit_f32(&mut seed) < cfg.large_chance;
+            let id = self.next_id;
+            self.next_id += 1;
+            self.items.push(Crystal::new(id, x, y, is_large, balance));
         }
     }
 }

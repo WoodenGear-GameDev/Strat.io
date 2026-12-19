@@ -4,7 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::messages::{
-    NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot, NetTurretMode, NetWeaponType,
+    NetBuildingKind, NetDroneKind, NetDroneRole, NetRewardKind, NetSlot, NetTurretMode,
+    NetWeaponType,
 };
 
 /// Одноразовый `hitscan`-выстрел для трассера на клиенте.
@@ -63,6 +64,27 @@ pub struct AttractorSnapshot {
     pub telegraph_remaining_sec: f32,
 }
 
+/// Одноразовое событие полёта частиц ресурса из `(x, y)` в HUD игрока.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RewardBurst {
+    pub x: f32,
+    pub y: f32,
+    pub kind: NetRewardKind,
+    pub amount: f32,
+}
+
+/// Разрушаемый золотой энергетический кристалл (передаётся через туман войны).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct CrystalSnapshot {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub is_large: bool,
+}
+
 /// Снимок мира для одного игрока на конкретном тике сервера (`20` Гц).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WorldSnapshot {
@@ -78,8 +100,10 @@ pub struct WorldSnapshot {
     pub bases: Vec<BaseSnapshot>,
     pub drones: Vec<DroneSnapshot>,
     pub attractors: Vec<AttractorSnapshot>,
+    pub crystals: Vec<CrystalSnapshot>,
     pub hitscan_shots: Vec<HitscanShot>,
     pub melee_hits: Vec<MeleeHit>,
+    pub reward_bursts: Vec<RewardBurst>,
     pub top_leaders: Vec<TopLeaderMarker>,
     pub intruder_pings: Vec<IntruderPing>,
     pub red_fog: Vec<RedFogMarker>,

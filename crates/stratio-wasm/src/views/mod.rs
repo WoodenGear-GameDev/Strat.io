@@ -18,8 +18,9 @@ use crate::tools::{EditTool, InteractionMode};
 
 pub use dto::{ArenaConfigView, FrameView, MinimapView};
 use dto::{
-    AttractorView, CameraView, DroneView, HitscanShotView, HoverSnapView, MeleeHitView,
-    MinimapAttractorView, MinimapPoint, ShieldView, TeleportView, TopLeaderView,
+    AttractorView, CameraView, CrystalView, DroneView, HitscanShotView, HoverSnapView,
+    MeleeHitView, MinimapAttractorView, MinimapPoint, RewardBurstView, ShieldView, TeleportView,
+    TopLeaderView,
 };
 
 pub fn arena_config(s: &ClientState) -> ArenaConfigView {
@@ -81,6 +82,16 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         })
         .collect();
 
+    let reward_bursts = std::mem::take(&mut s.net.data.reward_bursts)
+        .into_iter()
+        .map(|b| RewardBurstView {
+            x: b.x,
+            y: b.y,
+            kind: b.kind as u8,
+            amount: b.amount,
+        })
+        .collect();
+
     FrameView {
         anim_time: s.smoother.anim_time,
         grid_mode,
@@ -90,6 +101,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         buildings: buildings::build_buildings(s),
         drones,
         attractors: build_attractors(s),
+        crystals: build_crystals(s),
         shields: build_shields(s),
         teleport: build_teleport(s),
         vision_circles: build_vision_circles(s),
@@ -97,6 +109,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         base_arc: build_arc(s.base_route_target, s.my_render_origin()),
         hitscan_shots,
         melee_hits,
+        reward_bursts,
     }
 }
 
@@ -190,6 +203,22 @@ fn build_attractors(s: &ClientState) -> Vec<AttractorView> {
                 },
                 ring: a.ring,
             }
+        })
+        .collect()
+}
+
+fn build_crystals(s: &ClientState) -> Vec<CrystalView> {
+    s.net
+        .data
+        .crystals
+        .iter()
+        .map(|c| CrystalView {
+            id: c.id,
+            x: c.x,
+            y: c.y,
+            radius: c.radius,
+            hp_ratio: hp_ratio(c.hp, c.max_hp),
+            is_large: c.is_large,
         })
         .collect()
 }

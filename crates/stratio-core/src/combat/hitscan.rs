@@ -5,9 +5,19 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::targeting::{self, CombatTarget};
+use crate::targeting::{self, CombatTarget, StaticTarget, StaticTargetRef};
 use crate::types::{DroneKind, SlotId, TargetSlot, TurretMode};
 use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
+
+/// Попадание `hitscan`-оружия по статичной цели (передаётся в `tick.rs` для списания HP по домену).
+#[derive(Clone, Copy)]
+pub(crate) struct StaticDamageHit {
+    pub attacker_id: u32,
+    pub target: StaticTargetRef,
+    pub x: f32,
+    pub y: f32,
+    pub damage: f32,
+}
 
 /// Что именно было поражено в `HitAttribution`.
 #[derive(Clone, Copy)]
@@ -46,15 +56,18 @@ struct HitscanShotSpec {
 }
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
+/// Бой работает с плоским срезом `static_targets` и возвращает `static_hits` без прямой мутации целей.
 pub(crate) fn step_hitscan(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
+    static_targets: &mut [StaticTarget],
     dt_sec: f32,
     balance: &BalanceConfig,
     mut events: Option<&mut Vec<CoreEvent>>,
-) -> (Vec<HitscanShotEvent>, Vec<HitAttribution>) {
+) -> (Vec<HitscanShotEvent>, Vec<HitAttribution>, Vec<StaticDamageHit>) {
     let mut shots = Vec::new();
     let mut hits = Vec::new();
+    let mut static_hits = Vec::new();
 
     // 1. За один проход тикаем перезарядку Турелей и собираем готовые к выстрелу.
     let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
@@ -91,6 +104,7 @@ pub(crate) fn step_hitscan(
             stats.range,
             bases,
             drones,
+            static_targets,
             balance,
         ) else {
             continue;
@@ -124,10 +138,10 @@ pub(crate) fn step_hitscan(
                 splash_radius: stats.splash_radius,
                 splash_dmg_ratio: stats.splash_dmg_ratio,
             },
-            bases,
             drones,
-            balance,
+            static_targets,
             &mut hits,
+            &mut static_hits,
             events.as_deref_mut(),
         );
         shots.push(HitscanShotEvent {
@@ -155,7 +169,8 @@ pub(crate) fn step_hitscan(
         let owner_color = bases.get(&drone.owner_id).map_or(0, |b| b.color_id);
         let mode = targeting::drone_combat_mode(&drone, bases, balance);
 
-        let Some(target) = targeting::pick_shooter_target(&drone, mode, bases, drones, balance)
+        let Some(target) =
+            targeting::pick_shooter_target(&drone, mode, bases, drones, static_targets, balance)
         else {
             continue;
         };
@@ -171,10 +186,10 @@ pub(crate) fn step_hitscan(
                 splash_radius: 0.0,
                 splash_dmg_ratio: 0.0,
             },
-            bases,
             drones,
-            balance,
+            static_targets,
             &mut hits,
+            &mut static_hits,
             events.as_deref_mut(),
         );
         shots.push(HitscanShotEvent {
@@ -187,7 +202,7 @@ pub(crate) fn step_hitscan(
         });
     }
 
-    (shots, hits)
+    (shots, hits, static_hits)
 }
 
 /// Записывает событие `CoreEvent::DamageDealt` при положительном нанесённом уроне.
@@ -245,9 +260,8 @@ pub(super) fn apply_drone_damage(
 }
 
 /// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)`.
-/// Общий примитив для `combat/hitscan.rs` и `pve/attractor_combat.rs` (убирает баг отсутствия сплеша по Аттрактору).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_turret_splash(
+fn apply_turret_splash(
     attacker_id: u32,
     source: DamageSource,
     cx: f32,
@@ -283,7 +297,7 @@ pub(crate) fn apply_turret_splash(
 }
 
 /// Переводит режим Турели в соответствующий источник урона `DamageSource`.
-pub(crate) fn turret_damage_source(mode: TurretMode) -> DamageSource {
+fn turret_damage_source(mode: TurretMode) -> DamageSource {
     match mode {
         TurretMode::Autocannon => DamageSource::TurretAutocannon,
         TurretMode::Plasma => DamageSource::TurretPlasma,
@@ -293,10 +307,10 @@ pub(crate) fn turret_damage_source(mode: TurretMode) -> DamageSource {
 
 fn apply_hitscan_damage(
     shot: HitscanShotSpec,
-    bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
-    balance: &BalanceConfig,
+    static_targets: &mut [StaticTarget],
     hits: &mut Vec<HitAttribution>,
+    static_hits: &mut Vec<StaticDamageHit>,
     mut events: Option<&mut Vec<CoreEvent>>,
 ) -> (f32, f32) {
     let mut skip_drone_idx = None;
@@ -314,32 +328,27 @@ fn apply_hitscan_damage(
                 events.as_deref_mut(),
             )
         }
-        CombatTarget::Building(ts) => {
-            if let Some(base) = bases.get_mut(&ts.owner_id) {
-                let pos = arena::slot_world_pos(base.x, base.y, ts.slot, balance.world.hex_size);
-                let (dealt, is_hq) = base
-                    .grid
-                    .apply_damage(ts.slot, shot.base_damage * shot.building_dmg_mult);
-                emit_damage_dealt(
-                    events.as_deref_mut(),
-                    shot.attacker_id,
-                    Some(ts.owner_id),
-                    shot.source,
-                    dealt,
-                    is_hq,
-                );
-                base.combat.last_attacked_sec = 0.0;
-                hits.push(HitAttribution {
-                    attacker_id: shot.attacker_id,
-                    x: pos.0,
-                    y: pos.1,
-                    target: HitTarget::DamagedBuilding(ts),
-                    damage: dealt,
-                });
-                pos
-            } else {
-                (0.0, 0.0)
-            }
+        CombatTarget::StaticIndex(idx) => {
+            let target = &mut static_targets[idx];
+            let raw_damage = shot.base_damage * shot.building_dmg_mult;
+            let dealt = raw_damage.min(target.hp.max(0.0));
+            target.hp = (target.hp - dealt).max(0.0);
+            emit_damage_dealt(
+                events.as_deref_mut(),
+                shot.attacker_id,
+                target.owner_id,
+                shot.source,
+                dealt,
+                target.is_hq,
+            );
+            static_hits.push(StaticDamageHit {
+                attacker_id: shot.attacker_id,
+                target: target.target_ref,
+                x: target.x,
+                y: target.y,
+                damage: dealt,
+            });
+            (target.x, target.y)
         }
     };
 

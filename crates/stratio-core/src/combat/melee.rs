@@ -5,11 +5,11 @@ use std::f32::consts::TAU;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::targeting;
-use crate::types::{BuildingKind, DroneKind, TargetSlot};
+use crate::targeting::{self, ArmorClass, StaticTarget};
+use crate::types::DroneKind;
 use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
 
-use super::hitscan::{HitAttribution, HitTarget, apply_drone_damage, emit_damage_dealt};
+use super::hitscan::{HitAttribution, StaticDamageHit, apply_drone_damage, emit_damage_dealt};
 
 /// Параметры контактного удара одного дрона по другому.
 struct MeleePairHit {
@@ -19,28 +19,19 @@ struct MeleePairHit {
     ny: f32,
 }
 
-/// Информация о столкновении дрона с конкретным вражеским зданием.
-struct BuildingCollision {
-    slot: crate::types::SlotId,
-    kind: BuildingKind,
-    bx: f32,
-    by: f32,
-    nx: f32,
-    ny: f32,
-    dist: f32,
-    min_dist: f32,
-}
-
-/// Выполняет фазу контактного боя Рейдеров и Титанов (удар по дронам и зданиям + отскок).
+/// Выполняет фазу контактного боя Рейдеров и Титанов (удар по дронам и статичным целям + отскок).
+/// Не зависит от доменных типов статичных целей — возвращает `StaticDamageHit` для Фазы 5.
 pub(crate) fn step_melee(
-    bases: &mut BTreeMap<u32, PlayerBase>,
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
+    static_targets: &mut [StaticTarget],
     dt_sec: f32,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
-) -> (Vec<MeleeHitEvent>, Vec<HitAttribution>) {
+) -> (Vec<MeleeHitEvent>, Vec<HitAttribution>, Vec<StaticDamageHit>) {
     let mut events = Vec::new();
     let mut hits = Vec::new();
+    let mut static_hits = Vec::new();
 
     for d in drones.iter_mut() {
         if d.kind != DroneKind::Shooter {
@@ -49,9 +40,17 @@ pub(crate) fn step_melee(
     }
 
     step_drone_vs_drone_melee(bases, drones, balance, &mut events, &mut hits, core_events.as_deref_mut());
-    step_drone_vs_building_melee(bases, drones, balance, &mut events, &mut hits, core_events);
+    step_drone_vs_static_melee(
+        bases,
+        drones,
+        static_targets,
+        balance,
+        &mut events,
+        &mut static_hits,
+        core_events,
+    );
 
-    (events, hits)
+    (events, hits, static_hits)
 }
 
 fn step_drone_vs_drone_melee(
@@ -112,12 +111,13 @@ fn step_drone_vs_drone_melee(
     }
 }
 
-fn step_drone_vs_building_melee(
-    bases: &mut BTreeMap<u32, PlayerBase>,
+fn step_drone_vs_static_melee(
+    bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
+    static_targets: &mut [StaticTarget],
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
-    hits: &mut Vec<HitAttribution>,
+    static_hits: &mut Vec<StaticDamageHit>,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) {
     for d in drones.iter_mut() {
@@ -128,93 +128,59 @@ fn step_drone_vs_building_melee(
         let attacker_is_hive = bases.get(&d.owner_id).is_some_and(|b| b.is_hive());
         let mode = targeting::drone_combat_mode(d, bases, balance);
 
-        for (&other_id, other_base) in bases.iter_mut() {
-            // Дроны Улья пробивают щиты игроков (`docs/architecture.md` §7).
-            if other_id == d.owner_id || (other_base.combat.has_shield() && !attacker_is_hive) {
+        for target in static_targets.iter_mut() {
+            // Пропускаем мёртвые, свои здания и защищённые щитом (Улей пробивает щиты игроков).
+            if target.hp <= 0.0
+                || target.owner_id == Some(d.owner_id)
+                || (target.shielded && !attacker_is_hive)
+            {
                 continue;
             }
-            let Some(col) = find_building_collision(d, spec.radius, other_base, balance) else {
+            let dx = d.x - target.x;
+            let dy = d.y - target.y;
+            let dist = dx.hypot(dy);
+            let min_dist = spec.radius + target.radius;
+            if dist > min_dist + 2.0 {
                 continue;
-            };
-            if col.dist < col.min_dist {
-                d.x = col.bx + col.nx * col.min_dist;
-                d.y = col.by + col.ny * col.min_dist;
+            }
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+            if dist < min_dist {
+                d.x = target.x + nx * min_dist;
+                d.y = target.y + ny * min_dist;
             }
             let is_attack = d.kind != DroneKind::Shooter
                 && d.attack_cooldown_sec <= 0.0
-                && mode.allows_building_hit(other_id);
+                && mode.allows_static_hit(target.target_ref);
             if is_attack {
-                let dmg_mult = raider_building_mult(d.kind, col.kind, balance);
-                let (dealt, is_hq) = other_base.grid.apply_damage(col.slot, spec.damage * dmg_mult);
+                let dmg_mult = raider_armor_mult(d.kind, target.armor, balance);
+                let raw_damage = spec.damage * dmg_mult;
+                let dealt = raw_damage.min(target.hp.max(0.0));
+                target.hp = (target.hp - dealt).max(0.0);
                 emit_damage_dealt(
                     core_events.as_deref_mut(),
                     d.owner_id,
-                    Some(other_id),
+                    target.owner_id,
                     melee_damage_source(d.kind),
                     dealt,
-                    is_hq,
+                    target.is_hq,
                 );
-                other_base.combat.last_attacked_sec = 0.0;
-                hits.push(HitAttribution {
+                static_hits.push(StaticDamageHit {
                     attacker_id: d.owner_id,
-                    x: col.bx,
-                    y: col.by,
-                    target: HitTarget::DamagedBuilding(TargetSlot {
-                        owner_id: other_id,
-                        slot: col.slot,
-                    }),
+                    target: target.target_ref,
+                    x: target.x,
+                    y: target.y,
                     damage: dealt,
                 });
             }
-            apply_melee_static_recoil(d, spec, col.nx, col.ny, col.bx, col.by, is_attack, events);
+            apply_melee_static_recoil(d, spec, nx, ny, target.x, target.y, is_attack, events);
             break;
         }
     }
 }
 
-fn find_building_collision(
-    d: &Drone,
-    drone_radius: f32,
-    other_base: &PlayerBase,
-    balance: &BalanceConfig,
-) -> Option<BuildingCollision> {
-    let welzl = other_base.grid.welzl();
-    if (other_base.x + welzl.x - d.x).hypot(other_base.y + welzl.y - d.y)
-        > welzl.radius + drone_radius + 36.0
-    {
-        return None;
-    }
-    let hex_size = balance.world.hex_size;
-    for (&slot, b) in other_base.grid.buildings() {
-        if b.hp <= 0.0 {
-            continue;
-        }
-        let b_radius = balance.buildings.spec(b.kind).radius;
-        let (bx, by) = arena::slot_world_pos(other_base.x, other_base.y, slot, hex_size);
-        let dx = d.x - bx;
-        let dy = d.y - by;
-        let dist = dx.hypot(dy);
-        let min_dist = drone_radius + b_radius;
-        if dist <= min_dist + 2.0 {
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            return Some(BuildingCollision {
-                slot,
-                kind: b.kind,
-                bx,
-                by,
-                nx,
-                ny,
-                dist,
-                min_dist,
-            });
-        }
-    }
-    None
-}
-
 /// Применяет КД, импульс отскока и событие `MeleeHitEvent` при контакте дрона со статичной целью.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_melee_static_recoil(
+fn apply_melee_static_recoil(
     d: &mut Drone,
     spec: &crate::config::DroneSpec,
     nx: f32,
@@ -296,20 +262,18 @@ fn titan_recoil_mult(self_kind: DroneKind, other_kind: DroneKind, balance: &Bala
     }
 }
 
-fn raider_building_mult(drone_kind: DroneKind, b_kind: BuildingKind, balance: &BalanceConfig) -> f32 {
+fn raider_armor_mult(drone_kind: DroneKind, armor: ArmorClass, balance: &BalanceConfig) -> f32 {
     if drone_kind != DroneKind::Raider {
         return 1.0;
     }
-    match b_kind {
-        BuildingKind::Hq | BuildingKind::Turret | BuildingKind::Node => {
-            balance.combat.raider_fortified_dmg_mult
-        }
-        BuildingKind::Generator => balance.combat.raider_generator_dmg_mult,
-        BuildingKind::Barracks | BuildingKind::Engine => 1.0,
+    match armor {
+        ArmorClass::Fortified => balance.combat.raider_fortified_dmg_mult,
+        ArmorClass::Generator => balance.combat.raider_generator_dmg_mult,
+        ArmorClass::Light => 1.0,
     }
 }
 
-pub(crate) fn melee_damage_source(kind: DroneKind) -> DamageSource {
+fn melee_damage_source(kind: DroneKind) -> DamageSource {
     match kind {
         DroneKind::Titan => DamageSource::Titan,
         DroneKind::Raider => DamageSource::Raider,

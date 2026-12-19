@@ -25,6 +25,7 @@ pub enum SquadMission {
     ContestBeacon { attractor_id: u32 },
     SiegeBase { target_id: u32 },
     RaidHive { target_id: u32 },
+    HarvestCrystal { crystal_id: u32 },
     Scout,
     Rally,
 }
@@ -255,7 +256,27 @@ fn evaluate_best_mission(
         }
     }
 
-    // C. `Scout` — если армия есть, но более выгодной боевой цели не видно.
+    // C. `HarvestCrystal` — сбор ближайшего видимого золотого кристалла (особенно выгодного крупного).
+    if !view.my_drones.is_empty() && !view.crystals.is_empty() {
+        let min_border = arena::min_ring_border(hq_lv, balance);
+        let origin = squad_centroid(&view.my_drones, base);
+        for c in &view.crystals {
+            if min_border > 0.0 && c.pos.x.hypot(c.pos.y) < min_border {
+                continue;
+            }
+            let dist = (c.pos.x - origin.x).hypot(c.pos.y - origin.y);
+            let value = if c.is_large { 2.5 } else { 1.9 };
+            let score = value / (1.0 + dist / 600.0);
+            if score > best.score {
+                best = MissionChoice {
+                    mission: SquadMission::HarvestCrystal { crystal_id: c.id },
+                    score,
+                };
+            }
+        }
+    }
+
+    // D. `Scout` — если армия есть, но более выгодной цели не видно.
     let can_scout = wave_ready || (arch.role.turret_share >= 0.70 && !view.my_drones.is_empty());
     if can_scout && best.score < 1.6 {
         best = MissionChoice {
@@ -314,6 +335,17 @@ fn execute_mission(
             // Цель в тумане: летим в последнюю известную точку из `seen_bases` без подглядывания модулей.
             let seen = mem.seen_bases.get(&target_id)?;
             issue_point_order(base, mem, seen.pos, tac, force_resend)
+        }
+        SquadMission::HarvestCrystal { crystal_id } => {
+            let _crystal = view.crystals.iter().find(|c| c.id == crystal_id)?;
+            if !force_resend
+                && base.squad.order.is_targeting_crystal(crystal_id)
+                && mem.last_order_age_sec < tac.order_antispam_sec
+            {
+                return None;
+            }
+            mem.last_order_age_sec = 0.0;
+            Some(GameCommand::SquadOrderCrystal { crystal_id })
         }
         SquadMission::Scout => {
             let pt = pick_scout_point(view, mem, arch, balance);
@@ -556,6 +588,9 @@ fn is_mission_valid(
         SquadMission::RaidHive { target_id } => {
             view.me.grid.hq_level() == 1 && seen_bases.contains_key(&target_id)
         }
+        SquadMission::HarvestCrystal { crystal_id } => {
+            view.crystals.iter().any(|c| c.id == crystal_id)
+        }
         SquadMission::Scout | SquadMission::Rally => true,
     }
 }
@@ -566,6 +601,7 @@ fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 
         SquadMission::DefendHome => tac.mission_hold_defend_sec,
         SquadMission::ContestBeacon { .. } => tac.mission_hold_beacon_sec,
         SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. } => tac.mission_hold_siege_sec,
+        SquadMission::HarvestCrystal { .. } => tac.mission_hold_scout_sec.min(2.0),
         SquadMission::Scout => tac.mission_hold_scout_sec,
         SquadMission::Rally => tac.mission_hold_rally_sec,
     }

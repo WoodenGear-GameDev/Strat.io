@@ -13,7 +13,7 @@ import type {
 import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
-import { drawAttractors, FxState } from "./fx";
+import { drawAttractors, drawCrystals, FxState } from "./fx";
 import { drawDashedCircle, scalePoly } from "./primitives";
 
 const GRID_STEP_PX = 100;
@@ -40,6 +40,7 @@ class GameStage implements StageHandle {
   private readonly routeLayer = new Graphics();
   private readonly dronesLayer = new Graphics();
   private readonly fxLayer = new Graphics();
+  private readonly hudFxLayer = new Graphics();
   private readonly hoverLayer = new Graphics();
   private readonly labelsLayer = new Container();
   private readonly baseLabels = new Map<number, Text>();
@@ -71,7 +72,7 @@ class GameStage implements StageHandle {
       this.labelsLayer,
     );
     this.topWorld.addChild(this.routeLayer, this.hoverLayer);
-    app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld);
+    app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
   }
 
@@ -173,6 +174,15 @@ class GameStage implements StageHandle {
 
     this.fxState.pushHitscanShots(frame.hitscan_shots);
     this.fxState.pushMeleeHits(frame.melee_hits, frame.drones);
+    if (frame.reward_bursts.length > 0) {
+      this.fxState.pushRewardBursts(
+        frame.reward_bursts,
+        offset_x,
+        offset_y,
+        zoom,
+        this.app.canvas.getBoundingClientRect(),
+      );
+    }
     const meleeOffsets = this.fxState.step(dtSec);
 
     this.drawHover(frame.hover);
@@ -180,8 +190,10 @@ class GameStage implements StageHandle {
     drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
 
     this.fxLayer.clear();
+    drawCrystals(this.fxLayer, frame.crystals, frame.anim_time);
     drawAttractors(this.fxLayer, frame.attractors);
     this.fxState.draw(this.fxLayer, frame.shields, frame.teleport, frame.vision_circles);
+    this.fxState.drawHudParticles(this.hudFxLayer);
 
     this.fogOverlay.draw(
       this.app.screen.width,

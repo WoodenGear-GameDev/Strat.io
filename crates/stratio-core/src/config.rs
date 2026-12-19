@@ -266,6 +266,27 @@ pub struct PveConfig {
     pub attractor: AttractorConfig,
     /// Параметры баз Улья из секции `[hive]`.
     pub hive: HiveConfig,
+    /// Параметры энергетических кристаллов из секции `[crystal]`.
+    pub crystal: CrystalConfig,
+}
+
+/// Параметры разрушаемых энергетических кристаллов (`balance/pve.toml`, секция `[crystal]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrystalConfig {
+    pub max_active: usize,
+    pub spawn_interval_sec: f32,
+    pub min_dist_from_base: f32,
+    pub min_spacing: f32,
+    pub large_chance: f32,
+    pub small_radius: f32,
+    pub small_hp: f32,
+    pub small_energy: f32,
+    pub small_score: f32,
+    pub large_radius: f32,
+    pub large_hp: f32,
+    pub large_energy: f32,
+    pub large_score: f32,
 }
 
 /// Параметры разрушаемых Аттракторов с HP (`balance/pve.toml`, секция `[attractor]`).

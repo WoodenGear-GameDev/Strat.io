@@ -208,6 +208,15 @@ pub fn find_attractor_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
     None
 }
 
+pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
+    for crystal in &s.net.data.crystals {
+        if crystal.hp > 0.0 && (crystal.x - wx).hypot(crystal.y - wy) <= crystal.radius + 8.0 {
+            return Some(crystal.id);
+        }
+    }
+    None
+}
+
 /// Отправляет приказ отряду на сервер; цель и переключение камеры придут из `Snapshot` без гонок.
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
@@ -218,6 +227,8 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
         });
     } else if let Some(attractor_id) = find_attractor_at(s, wx, wy) {
         s.net.send(&ClientMsg::SquadOrderAttractor { attractor_id });
+    } else if let Some(crystal_id) = find_crystal_at(s, wx, wy) {
+        s.net.send(&ClientMsg::SquadOrderCrystal { crystal_id });
     } else {
         s.net.send(&ClientMsg::SquadOrderPoint { x: wx, y: wy });
     }

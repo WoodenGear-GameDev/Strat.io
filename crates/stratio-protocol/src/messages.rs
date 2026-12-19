@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -50,6 +50,14 @@ pub enum NetTurretMode {
     Autocannon = 0,
     Plasma = 1,
     Siege = 2,
+}
+
+/// Тип ресурса для одноразового эффекта частиц, летящих в HUD (`RewardBurst`).
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetRewardKind {
+    Energy = 0,
+    Essence = 1,
 }
 
 /// Тип оружия для трассера `hitscan`-выстрела на клиенте.
@@ -167,6 +175,8 @@ pub enum ClientMsg {
     },
     /// Приказ отряду дронов атаковать конкретный PvE-Аттрактор.
     SquadOrderAttractor { attractor_id: u32 },
+    /// Приказ отряду дронов разрушить видимый энергетический кристалл.
+    SquadOrderCrystal { crystal_id: u32 },
     /// Переключение тумблера «Автоподкрепление».
     SquadSetAutoReinforce { enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).

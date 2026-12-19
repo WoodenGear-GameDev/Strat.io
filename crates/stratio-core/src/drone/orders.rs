@@ -6,7 +6,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::types::{BuildingKind, SlotId};
-use crate::world::{Attractor, DroneState, DronesState, PlayerBase, SquadOrder, SquadTarget};
+use crate::world::{Attractor, Crystal, DroneState, DronesState, PlayerBase, SquadOrder, SquadTarget};
 
 use super::steering;
 
@@ -94,6 +94,33 @@ pub(crate) fn order_squad_attractor(
             attractor_id,
             last_x: attr.x,
             last_y: attr.y,
+        },
+    );
+    true
+}
+
+/// Задаёт целью отряда конкретный энергетический кристалл `crystal_id`.
+pub(crate) fn order_squad_crystal(
+    drones: &mut DronesState,
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    crystals: &[Crystal],
+    player_id: u32,
+    crystal_id: u32,
+) -> bool {
+    if !bases.contains_key(&player_id) {
+        return false;
+    }
+    let Some(crystal) = crystals.iter().find(|c| c.id == crystal_id && c.hp > 0.0) else {
+        return false;
+    };
+    assign_squad_target(
+        drones,
+        bases,
+        player_id,
+        SquadTarget::Crystal {
+            crystal_id,
+            last_x: crystal.x,
+            last_y: crystal.y,
         },
     );
     true

@@ -2,12 +2,13 @@
 //! Координирует подсистемы `pve`, `building`, `movement`, `drone`, `combat` и `vision` над `WorldState`.
 
 use crate::building::{self, BaseGrid};
-use crate::combat::{self, HitAttribution};
+use crate::combat::{self, HitAttribution, HitTarget, StaticDamageHit};
 use crate::config::BalanceConfig;
 use crate::drone;
 use crate::economy::EconomyState;
 use crate::movement;
 use crate::pve;
+use crate::targeting::{self, StaticTargetRef};
 use crate::vision;
 use crate::world::{CoreEvent, WorldState};
 
@@ -42,7 +43,6 @@ pub fn step_base_local(
     let income = building::income_per_sec(grid, balance);
     let cap = building::effective_energy_cap(grid, is_hive, balance);
     economy.add_energy(income * dt_sec, cap);
-    economy.clamp_energy(cap);
     building::step_repairs(grid, dt_sec);
     building::step_ruins(grid, dt_sec);
 }
@@ -53,6 +53,7 @@ pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfi
     world.combat.begin_tick();
 
     pve::step_attractors(&mut world.attractors, world.tick, &world.bases, dt_sec, balance);
+    pve::step_crystals(&mut world.crystals, world.tick, &world.bases, dt_sec, balance);
     for base in world.bases.values_mut() {
         base.survival_sec += dt_sec;
         base.combat.shield.tick(dt_sec);
@@ -71,13 +72,14 @@ pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConf
         &mut world.drones.items,
         &world.bases,
         &world.attractors.items,
+        &world.crystals.items,
         dt_sec,
         balance,
     );
     combat::push_drones_out_of_shields(&world.bases, &mut world.drones.items, balance);
 }
 
-/// Фаза 4: бой (`hitscan` + контактный `melee` + PvE-бой против активных Аттракторов).
+/// Фаза 4: единый бой (`hitscan` + контактный `melee` по дронам и всем статичным целям).
 /// Возвращает список попаданий `HitAttribution` для передачи в `phase_destructions`.
 pub fn phase_combat(
     world: &mut WorldState,
@@ -85,34 +87,76 @@ pub fn phase_combat(
     balance: &BalanceConfig,
     mut events: Option<&mut Vec<CoreEvent>>,
 ) -> Vec<HitAttribution> {
-    let (mut shots, mut hits) = combat::step_hitscan(
+    let mut static_targets = targeting::collect_static_targets(
+        &world.bases,
+        &world.attractors.items,
+        &world.crystals.items,
+        balance,
+    );
+    let (shots, mut hits, mut static_hits) = combat::step_hitscan(
         &mut world.bases,
         &mut world.drones.items,
+        &mut static_targets,
         dt_sec,
         balance,
         events.as_deref_mut(),
     );
-    let (mut melee_events, melee_hits) = combat::step_melee(
-        &mut world.bases,
+    let (melee_events, melee_hits, melee_static_hits) = combat::step_melee(
+        &world.bases,
         &mut world.drones.items,
+        &mut static_targets,
         dt_sec,
-        balance,
-        events.as_deref_mut(),
-    );
-    hits.extend(melee_hits);
-    pve::step_attractor_combat(
-        &mut world.bases,
-        &mut world.drones.items,
-        &mut world.attractors.items,
-        &mut shots,
-        &mut melee_events,
-        &mut hits,
         balance,
         events,
     );
+    hits.extend(melee_hits);
+    static_hits.extend(melee_static_hits);
+    apply_static_hits(world, &static_hits, &mut hits);
+
     world.combat.last_hitscan_shots = shots;
     world.combat.last_melee_hits = melee_events;
     hits
+}
+
+/// Применяет урон от `hitscan` по `StaticTargetRef` к конкретной доменной коллекции (`bases` или `attractors`).
+fn apply_static_hits(
+    world: &mut WorldState,
+    static_hits: &[StaticDamageHit],
+    hits: &mut Vec<HitAttribution>,
+) {
+    for hit in static_hits {
+        match hit.target {
+            StaticTargetRef::Building(ts) => {
+                if let Some(base) = world.bases.get_mut(&ts.owner_id) {
+                    let (dealt, _) = base.grid.apply_damage(ts.slot, hit.damage);
+                    base.combat.last_attacked_sec = 0.0;
+                    hits.push(HitAttribution {
+                        attacker_id: hit.attacker_id,
+                        x: hit.x,
+                        y: hit.y,
+                        target: HitTarget::DamagedBuilding(ts),
+                        damage: dealt,
+                    });
+                }
+            }
+            StaticTargetRef::Attractor(id) => {
+                pve::apply_attractor_damage(
+                    &mut world.attractors.items,
+                    id,
+                    hit.attacker_id,
+                    hit.damage,
+                );
+            }
+            StaticTargetRef::Crystal(id) => {
+                pve::apply_crystal_damage(
+                    &mut world.crystals.items,
+                    id,
+                    hit.attacker_id,
+                    hit.damage,
+                );
+            }
+        }
+    }
 }
 
 /// Фаза 5: разрушения, BFS-каскад, награды (включая Улей), смерть Ядра (`GameOver`),
@@ -128,6 +172,7 @@ pub fn phase_destructions(
         &mut world.bases,
         &mut world.drones,
         &mut world.combat.red_fog,
+        &mut world.combat.last_reward_bursts,
         hits,
         dt_sec,
         balance,
@@ -135,8 +180,21 @@ pub fn phase_destructions(
     );
     pve::apply_hive_kill_rewards(
         &mut world.bases,
+        &mut world.combat.last_reward_bursts,
         &outcome.hive_module_kills,
         &outcome.hive_hq_kills,
+        balance,
+    );
+    pve::resolve_destroyed_attractors(
+        &mut world.bases,
+        &mut world.combat.last_reward_bursts,
+        &mut world.attractors.items,
+        balance,
+    );
+    pve::resolve_destroyed_crystals(
+        &mut world.bases,
+        &mut world.combat.last_reward_bursts,
+        &mut world.crystals.items,
         balance,
     );
     world.combat.last_game_overs = outcome.game_overs;

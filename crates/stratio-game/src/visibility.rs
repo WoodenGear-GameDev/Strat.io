@@ -8,12 +8,12 @@ use stratio_core::arena;
 use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
 use stratio_core::vision;
-use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
+use stratio_core::world::{BaseMotion, PlayerBase, RewardKind, WorldState};
 use stratio_protocol::{
-    AttractorSnapshot, BaseSnapshot, BuildingSnapshot, DroneSnapshot, HitscanShot, IntruderPing,
-    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetSlot,
-    NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot, RuinSnapshot, ShieldSnapshot,
-    TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
+    AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
+    IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole,
+    NetRewardKind, NetSlot, NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot,
+    RewardBurst, RuinSnapshot, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
 };
 
 /// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
@@ -164,7 +164,41 @@ pub fn build_player_snapshot(
         });
     }
 
-    // 3. Боевые события (`HitscanShot`, `MeleeHit`) — только если видимы в обзоре.
+    // 3. Кристаллы: только внутри кругов обзора (туман войны).
+    let visible_crystals: Vec<CrystalSnapshot> = world
+        .crystals
+        .items
+        .iter()
+        .filter(|c| c.hp > 0.0 && vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision))
+        .map(|c| CrystalSnapshot {
+            id: c.id,
+            x: c.x,
+            y: c.y,
+            radius: c.radius,
+            hp: c.hp,
+            max_hp: c.max_hp,
+            is_large: c.is_large,
+        })
+        .collect();
+
+    // 4. Одноразовые события полёта частиц наград (только для самого игрока).
+    let reward_bursts: Vec<RewardBurst> = world
+        .combat
+        .last_reward_bursts
+        .iter()
+        .filter(|b| b.player_id == player_id)
+        .map(|b| RewardBurst {
+            x: b.x,
+            y: b.y,
+            kind: match b.kind {
+                RewardKind::Energy => NetRewardKind::Energy,
+                RewardKind::Essence => NetRewardKind::Essence,
+            },
+            amount: b.amount,
+        })
+        .collect();
+
+    // 5. Боевые события (`HitscanShot`, `MeleeHit`) — только если видимы в обзоре.
     let hitscan_shots: Vec<HitscanShot> = world
         .combat
         .last_hitscan_shots
@@ -206,8 +240,10 @@ pub fn build_player_snapshot(
         bases: visible_bases,
         drones: visible_drones,
         attractors: global.attractors.clone(),
+        crystals: visible_crystals,
         hitscan_shots,
         melee_hits,
+        reward_bursts,
         top_leaders: global.top_leaders.clone(),
         intruder_pings: global.intruder_pings.clone(),
         red_fog: global.red_fog.clone(),
