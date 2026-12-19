@@ -1,0 +1,168 @@
+/*
+ * Базовые стили лобби Stratio (гостевой вход, авторизация, адаптив под телефон).
+ * Использует переменные Material 3 (`--md-*`) из `client/src/styles/hud.css`.
+ */
+
+.lobby-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    max(16px, env(safe-area-inset-top))
+    max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom))
+    max(16px, env(safe-area-inset-left));
+  background: radial-gradient(circle at 50% 25%, rgba(40, 71, 119, 0.22), rgba(13, 14, 17, 0.92));
+  backdrop-filter: blur(8px);
+  overflow-y: auto;
+  color: var(--md-on-surface);
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.lobby-overlay *,
+.lobby-overlay *::before,
+.lobby-overlay *::after {
+  box-sizing: border-box;
+}
+
+.lobby-card {
+  width: min(420px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 22px;
+  border-radius: var(--md-radius-sheet);
+  background: var(--md-surface-container-low);
+  border: 1px solid var(--md-outline-variant);
+  box-shadow: var(--md-shadow-lg);
+}
+
+.lobby-title {
+  margin: 0;
+  text-align: center;
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--md-primary);
+}
+
+.lobby-error {
+  padding: 10px 14px;
+  border-radius: var(--md-radius-squircle);
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  border: 1px solid rgba(242, 184, 181, 0.28);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.lobby-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lobby-input {
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 14px;
+  border-radius: var(--md-radius-squircle);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-container-lowest);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 14px;
+  outline: none;
+}
+
+.lobby-input::placeholder { color: var(--md-on-surface-variant); }
+.lobby-input:focus { border-color: var(--md-primary); }
+.lobby-input:disabled { opacity: 0.6; }
+
+.lobby-btn {
+  min-height: 42px;
+  min-width: 44px;
+  padding: 10px 16px;
+  border: none;
+  border-radius: var(--md-radius-pill);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.lobby-btn:disabled { opacity: 0.55; cursor: default; }
+.lobby-btn-primary { background: var(--md-primary); color: var(--md-on-primary); }
+.lobby-btn-secondary { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.lobby-btn-ghost {
+  background: var(--md-surface-container-high);
+  color: var(--md-on-surface);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.lobby-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--md-on-surface-variant);
+  font-size: 12px;
+}
+
+.lobby-divider::before,
+.lobby-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--md-outline-variant);
+}
+
+.lobby-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--md-radius-pill);
+  background: var(--md-surface-container);
+  border: 1px solid var(--md-outline-variant);
+}
+
+.lobby-tab {
+  min-height: 36px;
+  min-width: 44px;
+  border: none;
+  border-radius: var(--md-radius-pill);
+  background: transparent;
+  color: var(--md-on-surface-variant);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.lobby-tab.is-active {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
+
+.lobby-profile-name {
+  font-size: 16px;
+  font-weight: 700;
+  text-align: center;
+  color: var(--md-on-surface);
+}
+
+@media (pointer: coarse) {
+  .lobby-input,
+  .lobby-btn,
+  .lobby-tab {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
