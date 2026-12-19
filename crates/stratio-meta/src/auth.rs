@@ -29,6 +29,8 @@ const USERNAME_MIN_LEN: usize = 2;
 const USERNAME_MAX_LEN: usize = 24;
 /// Минимальная длина пароля (в символах).
 const PASSWORD_MIN_LEN: usize = 6;
+/// Сколько последних матчей отдаём в профиле `GET /api/auth/me`.
+const RECENT_MATCHES_LIMIT: i64 = 10;
 
 /// Входное тело для `POST /api/auth/register` и `POST /api/auth/login`.
 #[derive(Deserialize)]
@@ -42,6 +44,14 @@ struct AuthPayload {
 struct AuthSuccessBody {
     id: i64,
     username: String,
+}
+
+/// Ответ `GET /api/auth/me`: плоский профиль игрока и его последние матчи.
+#[derive(Serialize)]
+struct MeResponse {
+    #[serde(flatten)]
+    profile: db::AccountProfile,
+    recent_matches: Vec<db::RecentMatch>,
 }
 
 /// Единый формат JSON-ошибки для auth-маршрутов.
@@ -172,20 +182,40 @@ async fn logout_handler(State(pool): State<SqlitePool>, headers: HeaderMap) -> R
     (StatusCode::OK, [(header::SET_COOKIE, expired_cookie)]).into_response()
 }
 
-/// `GET /api/auth/me` — по cookie `stratio_session` возвращает профиль или `401 Unauthorized`.
+/// `GET /api/auth/me` — по cookie `stratio_session` возвращает профиль + последние матчи или `401`.
 async fn me_handler(State(pool): State<SqlitePool>, headers: HeaderMap) -> Response {
     let Some(session_id) = extract_session_cookie(&headers) else {
         return error_response(StatusCode::UNAUTHORIZED, "сессия отсутствует");
     };
 
-    match db::find_account_by_session(&pool, &session_id).await {
-        Ok(Some(profile)) => (StatusCode::OK, Json(profile)).into_response(),
-        Ok(None) => error_response(StatusCode::UNAUTHORIZED, "сессия недействительна или истекла"),
+    let profile = match db::find_account_by_session(&pool, &session_id).await {
+        Ok(Some(profile)) => profile,
+        Ok(None) => {
+            return error_response(StatusCode::UNAUTHORIZED, "сессия недействительна или истекла");
+        }
         Err(err) => {
             tracing::error!(error = %err, "ошибка SQLite при чтении профиля по сессии");
-            error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка")
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка");
         }
-    }
+    };
+
+    let recent_matches = match db::find_recent_matches(&pool, profile.id, RECENT_MATCHES_LIMIT).await
+    {
+        Ok(matches) => matches,
+        Err(err) => {
+            tracing::error!(error = %err, "ошибка SQLite при чтении последних матчей");
+            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка");
+        }
+    };
+
+    (
+        StatusCode::OK,
+        Json(MeResponse {
+            profile,
+            recent_matches,
+        }),
+    )
+        .into_response()
 }
 
 /// Хэширует пароль в пуле блокирующих потоков (`spawn_blocking`), чтобы не тормозить Tokio.

@@ -33,9 +33,39 @@ pub struct AccountProfile {
     pub id: i64,
     pub username: String,
     pub games_played: i64,
+    pub total_score: i64,
     pub best_score: i64,
     pub total_kills: i64,
     pub best_survival_sec: i64,
+    pub last_seen_at: Option<i64>,
+}
+
+/// Итог одного завершённого матча для списка последних игр в `GET /api/auth/me`.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct RecentMatch {
+    pub id: i64,
+    pub score: i64,
+    pub survival_sec: i64,
+    pub kills: i64,
+    pub buildings_destroyed: i64,
+    pub ended_at: i64,
+}
+
+/// Строка рейтинга, возвращаемая из SQLite для `GET /api/leaderboards`.
+#[derive(sqlx::FromRow)]
+pub struct LeaderboardRow {
+    pub account_id: i64,
+    pub username: String,
+    pub value: i64,
+    pub games_played: i64,
+}
+
+/// Метрика сортировки глобального лидерборда.
+#[derive(Clone, Copy)]
+pub enum LeaderboardMetric {
+    BestScore,
+    TotalKills,
+    BestSurvival,
 }
 
 /// Ошибка создания аккаунта: разделяет конфликт уникальности имени и сбой БД.
@@ -65,7 +95,7 @@ pub async fn connect() -> Result<SqlitePool, sqlx::Error> {
         .await
 }
 
-/// Создаёт таблицы `accounts`, `sessions` и индекс по сроку жизни сессии, если их ещё нет.
+/// Создаёт таблицы `accounts`, `sessions`, `matches` и индексы для них, если их ещё нет.
 /// Принимает общую ссылку `&SqlitePool` (пул внутри уже потокобезопасен) и не требует `mut`.
 pub async fn init_tables(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     // Таблица аккаунтов: COLLATE NOCASE делает логин уникальным без учёта регистра.
@@ -75,11 +105,26 @@ pub async fn init_tables(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             username TEXT UNIQUE NOT NULL COLLATE NOCASE,
             password_hash TEXT NOT NULL,
             created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            last_seen_at INTEGER,
             games_played INTEGER NOT NULL DEFAULT 0,
+            total_score INTEGER NOT NULL DEFAULT 0,
             best_score INTEGER NOT NULL DEFAULT 0,
             total_kills INTEGER NOT NULL DEFAULT 0,
             best_survival_sec INTEGER NOT NULL DEFAULT 0
         )",
+    )
+    .execute(pool)
+    .await?;
+
+    // Индексы для быстрой выборки Топ-50 по каждой метрике за всё время (`period=all`).
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_accounts_best_score ON accounts(best_score DESC)")
+        .execute(pool)
+        .await?;
+    sqlx::query("CREATE INDEX IF NOT EXISTS idx_accounts_total_kills ON accounts(total_kills DESC)")
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_accounts_best_survival ON accounts(best_survival_sec DESC)",
     )
     .execute(pool)
     .await?;
@@ -99,6 +144,28 @@ pub async fn init_tables(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::query("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)")
         .execute(pool)
         .await?;
+
+    // Таблица завершённых матчей авторизованных игроков (для истории и рейтингов за день/неделю).
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS matches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            score INTEGER NOT NULL,
+            survival_sec INTEGER NOT NULL,
+            kills INTEGER NOT NULL,
+            buildings_destroyed INTEGER NOT NULL,
+            ended_at INTEGER NOT NULL DEFAULT (unixepoch())
+        )",
+    )
+    .execute(pool)
+    .await?;
+
+    // Индекс ускоряет агрегацию матчей за окно времени `ended_at >= ?`.
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_matches_ended_score ON matches(ended_at, score DESC)",
+    )
+    .execute(pool)
+    .await?;
 
     Ok(())
 }
@@ -163,7 +230,8 @@ pub async fn find_account_by_session(
     session_id: &str,
 ) -> Result<Option<AccountProfile>, sqlx::Error> {
     sqlx::query_as::<_, AccountProfile>(
-        "SELECT a.id, a.username, a.games_played, a.best_score, a.total_kills, a.best_survival_sec
+        "SELECT a.id, a.username, a.games_played, a.total_score, a.best_score, a.total_kills,
+                a.best_survival_sec, a.last_seen_at
          FROM sessions s
          JOIN accounts a ON a.id = s.account_id
          WHERE s.id = ? AND s.expires_at > unixepoch()",
@@ -181,4 +249,154 @@ pub async fn delete_session(pool: &SqlitePool, session_id: &str) -> Result<(), s
         .await?;
 
     Ok(())
+}
+
+/// В одной транзакции обновляет агрегаты аккаунта и сохраняет запись в `matches`.
+/// Возвращает `Ok(false)`, если аккаунт с указанным `account_id` не найден.
+pub async fn record_match_result(
+    pool: &SqlitePool,
+    account_id: i64,
+    score: i64,
+    survival_sec: i64,
+    kills: i64,
+    buildings_destroyed: i64,
+    ended_at: i64,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+
+    // Сначала обновляем аккаунт: если строк не затронуто, аккаунта нет и вставлять в `matches` нельзя.
+    let updated = sqlx::query(
+        "UPDATE accounts
+         SET games_played = games_played + 1,
+             total_score = total_score + ?,
+             total_kills = total_kills + ?,
+             best_score = MAX(best_score, ?),
+             best_survival_sec = MAX(best_survival_sec, ?),
+             last_seen_at = ?
+         WHERE id = ?",
+    )
+    .bind(score)
+    .bind(kills)
+    .bind(score)
+    .bind(survival_sec)
+    .bind(ended_at)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+
+    if updated.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    sqlx::query(
+        "INSERT INTO matches (account_id, score, survival_sec, kills, buildings_destroyed, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(account_id)
+    .bind(score)
+    .bind(survival_sec)
+    .bind(kills)
+    .bind(buildings_destroyed)
+    .bind(ended_at)
+    .execute(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Возвращает последние завершённые матчи аккаунта в порядке от новых к старым.
+pub async fn find_recent_matches(
+    pool: &SqlitePool,
+    account_id: i64,
+    limit: i64,
+) -> Result<Vec<RecentMatch>, sqlx::Error> {
+    sqlx::query_as::<_, RecentMatch>(
+        "SELECT id, score, survival_sec, kills, buildings_destroyed, ended_at
+         FROM matches
+         WHERE account_id = ?
+         ORDER BY ended_at DESC, id DESC
+         LIMIT ?",
+    )
+    .bind(account_id)
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+}
+
+/// Выбирает Топ игроков за всё время напрямую по индексам таблицы `accounts`.
+pub async fn fetch_leaderboard_all(
+    pool: &SqlitePool,
+    metric: LeaderboardMetric,
+    limit: i64,
+) -> Result<Vec<LeaderboardRow>, sqlx::Error> {
+    let sql = match metric {
+        LeaderboardMetric::BestScore => {
+            "SELECT id AS account_id, username, best_score AS value, games_played
+             FROM accounts
+             ORDER BY best_score DESC, id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::TotalKills => {
+            "SELECT id AS account_id, username, total_kills AS value, games_played
+             FROM accounts
+             ORDER BY total_kills DESC, id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::BestSurvival => {
+            "SELECT id AS account_id, username, best_survival_sec AS value, games_played
+             FROM accounts
+             ORDER BY best_survival_sec DESC, id ASC
+             LIMIT ?"
+        }
+    };
+
+    sqlx::query_as::<_, LeaderboardRow>(sql)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+
+/// Выбирает Топ игроков за указанный период (`ended_at >= since_unix`), агрегируя таблицу `matches`.
+pub async fn fetch_leaderboard_since(
+    pool: &SqlitePool,
+    metric: LeaderboardMetric,
+    since_unix: i64,
+    limit: i64,
+) -> Result<Vec<LeaderboardRow>, sqlx::Error> {
+    let sql = match metric {
+        LeaderboardMetric::BestScore => {
+            "SELECT a.id AS account_id, a.username, MAX(m.score) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::TotalKills => {
+            "SELECT a.id AS account_id, a.username, SUM(m.kills) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+        LeaderboardMetric::BestSurvival => {
+            "SELECT a.id AS account_id, a.username, MAX(m.survival_sec) AS value, COUNT(*) AS games_played
+             FROM matches m
+             JOIN accounts a ON a.id = m.account_id
+             WHERE m.ended_at >= ?
+             GROUP BY m.account_id
+             ORDER BY value DESC, a.id ASC
+             LIMIT ?"
+        }
+    };
+
+    sqlx::query_as::<_, LeaderboardRow>(sql)
+        .bind(since_unix)
+        .bind(limit)
+        .fetch_all(pool)
+        .await
 }

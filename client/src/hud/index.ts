@@ -35,12 +35,19 @@ export function mountHudPanel(actions: HudActions): HudBridge {
   const btnConfirmTp = document.getElementById("btn-confirm-tp") as HTMLButtonElement;
   const btnCancelTp = document.getElementById("btn-cancel-tp") as HTMLButtonElement;
   const gameOverOverlay = document.getElementById("gameover-overlay") as HTMLDivElement;
-  const gameOverStats = document.getElementById("gameover-stats") as HTMLDivElement;
+  const goScoreEl = document.getElementById("go-stat-score") as HTMLDivElement;
+  const goTimeEl = document.getElementById("go-stat-time") as HTMLDivElement;
+  const goKillsEl = document.getElementById("go-stat-kills") as HTMLDivElement;
+  const goGuestCta = document.getElementById("gameover-guest-cta") as HTMLDivElement;
+  const btnGoLobby = document.getElementById("btn-go-lobby") as HTMLButtonElement;
+  const btnGoRegister = document.getElementById("btn-gameover-register") as HTMLButtonElement;
   const btnRespawn = document.getElementById("btn-respawn") as HTMLButtonElement;
 
   btnConfirmTp.addEventListener("click", actions.onConfirmTeleport);
   btnCancelTp.addEventListener("click", actions.onCancelTeleport);
   btnRespawn.addEventListener("click", actions.onRespawn);
+  btnGoLobby.addEventListener("click", () => actions.onGoLobby?.());
+  btnGoRegister.addEventListener("click", () => actions.onRegisterFromGameOver?.());
 
   const syncStats = mountStatsHud(actions);
   const syncLeaderboard = mountLeaderboard();
@@ -71,10 +78,25 @@ export function mountHudPanel(actions: HudActions): HudBridge {
 
       gameOverOverlay.hidden = !s.game_over_text;
       if (s.game_over_text) {
-        setText(gameOverStats, s.game_over_text);
+        const parsed = parseGameOverStats(s.game_over_text);
+        setText(goScoreEl, parsed.score);
+        setText(goTimeEl, parsed.time);
+        setText(goKillsEl, parsed.kills);
+        goGuestCta.hidden = !(actions.isGuest?.() ?? false);
       }
     },
   };
+}
+
+function parseGameOverStats(raw: string): { score: string; time: string; kills: string } {
+  const scoreMatch = raw.match(/Очки:\s*(\d+)/);
+  const killsMatch = raw.match(/Убийств:\s*(\d+)/);
+  const timeMatch = raw.match(/Время:\s*(\d+)/);
+  const score = scoreMatch ? Number(scoreMatch[1]).toLocaleString("ru-RU") : "0";
+  const kills = killsMatch ? killsMatch[1] : "0";
+  const sec = timeMatch ? Math.max(0, Number(timeMatch[1])) : 0;
+  const time = `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
+  return { score, time, kills };
 }
 
 /** Обновляет `textContent` только при фактическом изменении строки (`prev !== next`). */
