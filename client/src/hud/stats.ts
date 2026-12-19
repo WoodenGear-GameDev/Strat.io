@@ -8,10 +8,8 @@ import { formatCost, setText } from "./index";
 
 /** Подключает верхнюю полосу ресурсов, кнопку апа Ядра и панель `DBG`. */
 export function mountStatsHud(actions: HudActions): (state: UiState) => void {
-  const energyRowEl = document.getElementById("energy-row") as HTMLDivElement;
   const energyEl = document.getElementById("hud-energy") as HTMLElement;
   const incomeEl = document.getElementById("hud-income") as HTMLSpanElement;
-  const overcapEl = document.getElementById("hud-overcap") as HTMLSpanElement;
   const essenceEl = document.getElementById("hud-essence") as HTMLElement;
   const scoreEl = document.getElementById("hud-score") as HTMLElement;
   const supplyEl = document.getElementById("hud-supply") as HTMLElement;
@@ -36,9 +34,6 @@ export function mountStatsHud(actions: HudActions): (state: UiState) => void {
   btnUpgradeHq.addEventListener("click", actions.onUpgradeHq);
 
   return (s: UiState): void => {
-    const isOvercap = s.energy_cap > 0 && s.energy >= s.energy_cap;
-    energyRowEl.classList.toggle("is-overcap", isOvercap);
-    overcapEl.classList.toggle("hidden", !isOvercap);
     setText(energyEl, `${Math.floor(s.energy)} / ${Math.floor(s.energy_cap)}`);
     setText(incomeEl, `+${s.energy_rate.toFixed(1)}/с`);
     setText(essenceEl, String(Math.floor(s.essence)));
