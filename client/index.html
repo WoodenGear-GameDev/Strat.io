@@ -8,7 +8,7 @@
   <body>
     <div id="damage-vignette"></div>
 
-    <div id="conn-banner">
+    <div id="conn-banner" hidden>
       <span id="conn-text">Подключение к stratio-game...</span>
       <button id="btn-reconnect" class="pill-toggle" type="button">Повторить</button>
     </div>
@@ -227,8 +227,28 @@
     <div id="gameover-overlay" hidden>
       <div class="gameover-card">
         <h2>Поражение</h2>
-        <div id="gameover-stats" class="gameover-stats"></div>
-        <button id="btn-respawn" class="action-btn upgrade-btn" type="button">Играть снова</button>
+        <div class="gameover-stats-grid">
+          <div class="gameover-stat-tile">
+            <div class="gameover-stat-label">Очки</div>
+            <div id="go-stat-score" class="gameover-stat-value">0</div>
+          </div>
+          <div class="gameover-stat-tile">
+            <div class="gameover-stat-label">Время</div>
+            <div id="go-stat-time" class="gameover-stat-value">0:00</div>
+          </div>
+          <div class="gameover-stat-tile">
+            <div class="gameover-stat-label">Убийства</div>
+            <div id="go-stat-kills" class="gameover-stat-value">0</div>
+          </div>
+        </div>
+        <div class="gameover-actions">
+          <button id="btn-go-lobby" class="action-btn" type="button">В лобби</button>
+          <button id="btn-respawn" class="action-btn upgrade-btn" type="button">Играть снова</button>
+        </div>
+        <div id="gameover-guest-cta" class="gameover-guest-cta" hidden>
+          <span>Гостевой прогресс не сохраняется</span>
+          <button id="btn-gameover-register" class="gameover-link-btn" type="button">Войти, чтобы попасть в рейтинг →</button>
+        </div>
       </div>
     </div>
 

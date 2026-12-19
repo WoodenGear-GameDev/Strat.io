@@ -23,6 +23,9 @@ export interface HudActions {
   onSetBarracksDrone(kind: number): void;
   onSetTurretMode(mode: number): void;
   onRespawn(): void;
+  onGoLobby?: () => void;
+  onRegisterFromGameOver?: () => void;
+  isGuest?: () => boolean;
 }
 
 /** Тонкий мост обновления DOM-панели по готовому DTO `UiState` из Rust. */
@@ -35,6 +38,7 @@ export function createWasmHudActions(
   engine: ClientApp,
   flushOutgoing: () => void,
   syncNow: () => void,
+  extra?: Partial<Pick<HudActions, "onGoLobby" | "onRegisterFromGameOver" | "isGuest">>,
 ): HudActions {
   const afterMutation = (changed: boolean): void => {
     if (!changed) {
@@ -101,5 +105,6 @@ export function createWasmHudActions(
       afterMutation(engine.set_selected_turret_mode(mode));
     },
     onRespawn: () => window.location.reload(),
+    ...extra,
   };
 }

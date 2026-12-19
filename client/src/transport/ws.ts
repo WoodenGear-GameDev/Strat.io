@@ -7,13 +7,29 @@ import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 const DEV_WS_URL = "ws://127.0.0.1:8081/ws";
 const PING_INTERVAL_MS = 2000;
 
+/** Опциональная конфигурация подключения (передаётся из лобби на шаге B.3.2c). */
+export interface GameSocketConfig {
+  wsUrl?: string;
+  nickname?: string;
+  joinToken?: string;
+}
+
+/** Управление открытым WebSocket-соединением. */
+export interface GameSocketHandle {
+  flushOutgoing: () => void;
+  close: () => void;
+}
+
 export function connectGameSocket(
   engine: ClientApp,
   onStatus: (text: string | null) => void,
-): () => void {
+  config?: GameSocketConfig,
+): GameSocketHandle {
   const params = new URLSearchParams(window.location.search);
-  const wsUrl = params.get("ws") || defaultWsUrl();
-  const nickname = params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
+  const wsUrl = config?.wsUrl || params.get("ws") || defaultWsUrl();
+  const nickname = config?.nickname || params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
+  // Токен принимается в контракте уже сейчас и будет отправлен в `Join` на этапе Стыка 2.
+  void config?.joinToken;
 
   onStatus(`Подключение к ${wsUrl}...`);
   const ws = new WebSocket(wsUrl);
@@ -60,16 +76,29 @@ export function connectGameSocket(
     }
   });
 
+  let closedManually = false;
+
   ws.addEventListener("close", () => {
     if (pingTimer !== undefined) {
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    onStatus(`Нет связи с сервером (${wsUrl})`);
-    document.title = "Stratio (нет связи с stratio-game)";
+    if (!closedManually) {
+      onStatus(`Нет связи с сервером (${wsUrl})`);
+      document.title = "Stratio (нет связи с stratio-game)";
+    }
   });
 
-  return flushOutgoing;
+  return {
+    flushOutgoing,
+    close: () => {
+      closedManually = true;
+      if (pingTimer !== undefined) {
+        window.clearInterval(pingTimer);
+      }
+      ws.close();
+    },
+  };
 }
 
 /**
