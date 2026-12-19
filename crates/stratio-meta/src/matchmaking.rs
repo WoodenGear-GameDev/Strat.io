@@ -62,6 +62,16 @@ struct HeartbeatPayload {
     players_online: u32,
 }
 
+/// Входное тело для `POST /internal/match-result` от игровой ноды `stratio-game`.
+#[derive(Deserialize)]
+struct MatchResultPayload {
+    account_id: i64,
+    score: i64,
+    survival_sec: i64,
+    kills: i64,
+    buildings_destroyed: i64,
+}
+
 /// Входное тело для `POST /api/join` (для гостя можно передать `nickname`).
 #[derive(Deserialize, Default)]
 struct JoinPayload {
@@ -116,6 +126,7 @@ pub fn router(pool: SqlitePool) -> Router {
 
     Router::new()
         .route("/internal/heartbeat", post(heartbeat_handler))
+        .route("/internal/match-result", post(match_result_handler))
         .route("/api/join", post(join_handler))
         .with_state(state)
 }
@@ -126,12 +137,8 @@ async fn heartbeat_handler(
     headers: HeaderMap,
     Json(payload): Json<HeartbeatPayload>,
 ) -> Response {
-    let provided_secret = headers
-        .get(INTERNAL_SECRET_HEADER)
-        .and_then(|value| value.to_str().ok());
-
-    if provided_secret != Some(state.internal_secret.as_str()) {
-        return error_response(StatusCode::UNAUTHORIZED, "неверный внутренний секрет");
+    if let Err(err_resp) = verify_internal_secret(&headers, &state.internal_secret) {
+        return err_resp;
     }
 
     let mut node = state.node.write().await;
@@ -139,6 +146,46 @@ async fn heartbeat_handler(
     node.last_heartbeat_at = Some(Instant::now());
 
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// `POST /internal/match-result` — сохраняет итоги матча авторизованного игрока в транзакции SQLite.
+async fn match_result_handler(
+    State(state): State<Arc<MatchmakingState>>,
+    headers: HeaderMap,
+    Json(payload): Json<MatchResultPayload>,
+) -> Response {
+    if let Err(err_resp) = verify_internal_secret(&headers, &state.internal_secret) {
+        return err_resp;
+    }
+
+    if payload.account_id <= 0
+        || payload.score < 0
+        || payload.survival_sec < 0
+        || payload.kills < 0
+        || payload.buildings_destroyed < 0
+    {
+        return error_response(StatusCode::BAD_REQUEST, "некорректные показатели матча");
+    }
+
+    let ended_at = current_unix_secs() as i64;
+    match db::record_match_result(
+        &state.pool,
+        payload.account_id,
+        payload.score,
+        payload.survival_sec,
+        payload.kills,
+        payload.buildings_destroyed,
+        ended_at,
+    )
+    .await
+    {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => error_response(StatusCode::NOT_FOUND, "аккаунт не найден"),
+        Err(err) => {
+            tracing::error!(error = %err, "ошибка SQLite при сохранении итогов матча");
+            error_response(StatusCode::INTERNAL_SERVER_ERROR, "внутренняя ошибка")
+        }
+    }
 }
 
 /// `POST /api/join` — определяет игрока (аккаунт или гость), проверяет ноду и выдаёт `join_token`.
@@ -261,6 +308,22 @@ fn current_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Проверяет заголовок `x-internal-secret` для межсерверных маршрутов `/internal/*`.
+fn verify_internal_secret(headers: &HeaderMap, expected: &str) -> Result<(), Response> {
+    let provided = headers
+        .get(INTERNAL_SECRET_HEADER)
+        .and_then(|value| value.to_str().ok());
+
+    if provided != Some(expected) {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "неверный внутренний секрет",
+        ));
+    }
+
+    Ok(())
 }
 
 /// Собирает компактный JSON-ответ с HTTP-статусом ошибки.
