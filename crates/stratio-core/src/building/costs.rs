@@ -19,16 +19,6 @@ pub fn energy_cap(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
     total
 }
 
-/// Эффективный потолок Энергии с учётом жёсткого ограничения Улья (`hive.energy_cap`).
-pub fn effective_energy_cap(grid: &BaseGrid, is_hive: bool, balance: &BalanceConfig) -> f32 {
-    let cap = energy_cap(grid, balance);
-    if is_hive {
-        cap.min(balance.pve.hive.energy_cap)
-    } else {
-        cap
-    }
-}
-
 /// Суммарная пассивная генерация Энергии (в секунду) по всем живым модулям базы.
 pub fn income_per_sec(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
     let mut total = 0.0;

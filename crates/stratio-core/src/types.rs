@@ -20,7 +20,6 @@ pub enum ActionError {
 pub enum ParticipantKind {
     Human,
     Bot,
-    Hive,
 }
 
 /// Вид модуля базы (6 типов из docs/architecture.md §6).

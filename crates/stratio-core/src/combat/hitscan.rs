@@ -27,14 +27,13 @@ pub(crate) enum HitTarget {
     DamagedBuilding(TargetSlot),
 }
 
-/// Запись об уроне для Фазы 5 (убийца, тревога гарнизона, красный туман, вклад по Ядру Улья).
+/// Запись об уроне для Фазы 5 (убийца, тревога гарнизона, красный туман).
 #[derive(Clone, Copy)]
 pub struct HitAttribution {
     pub(crate) attacker_id: u32,
     pub(crate) x: f32,
     pub(crate) y: f32,
     pub(crate) target: HitTarget,
-    pub(crate) damage: f32,
 }
 
 struct ReadyTurret {
@@ -253,7 +252,6 @@ pub(super) fn apply_drone_damage(
             } else {
                 HitTarget::DamagedDrone
             },
-            damage: 0.0,
         });
     }
     pos

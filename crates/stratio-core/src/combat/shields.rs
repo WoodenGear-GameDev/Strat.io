@@ -1,6 +1,5 @@
 //! Физическое выталкивание вражеских дронов из активных щитов баз (`zone_radius + 18`).
 //! Опирается на docs/architecture.md §7:
-//! - дроны системного Улья игнорируют щиты (анти-абуз Генераторов в Кольце 1);
 //! - вектор отдачи отражается корректно (`(-dot).max(0.0)`) с последующим клампом к арене.
 
 use std::collections::BTreeMap;
@@ -9,7 +8,7 @@ use crate::arena;
 use crate::config::BalanceConfig;
 use crate::world::{Drone, PlayerBase};
 
-/// Выталкивает всех вражеских дронов (кроме дронов Улья) из активных щитов баз.
+/// Выталкивает всех вражеских дронов из активных щитов баз.
 pub(crate) fn push_drones_out_of_shields(
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
@@ -28,10 +27,6 @@ pub(crate) fn push_drones_out_of_shields(
 
         for d in drones.iter_mut() {
             if d.hp <= 0.0 || d.owner_id == base.id {
-                continue;
-            }
-            // По docs/architecture.md §7 дроны Улья пробивают спавн-щит и щит апа Ядра.
-            if bases.get(&d.owner_id).is_some_and(|owner| owner.is_hive()) {
                 continue;
             }
 

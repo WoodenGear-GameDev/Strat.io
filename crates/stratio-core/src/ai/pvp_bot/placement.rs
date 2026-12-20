@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use crate::building::{self, BaseGrid};
 use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
-use crate::pve;
 use crate::types::{BuildingKind, SlotId};
 
 use super::perception::{BotView, Point};
@@ -50,7 +49,29 @@ pub fn pick_packed_generator_slot(grid: &BaseGrid, hex_size: f32) -> Option<Slot
 
 /// Ставит Турель на внешний периметр базы с разносом от уже стоящих Турелей.
 pub fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
-    pve::pick_spaced_outer_slot(grid, BuildingKind::Turret, hex_size)
+    let existing = collect_kind_positions(grid, BuildingKind::Turret, hex_size);
+    let mut best: Option<SlotCandidate> = None;
+
+    for &coord in grid.open_hexes() {
+        let slot = SlotId::Full(coord);
+        if !building::can_place(grid, slot, BuildingKind::Turret) {
+            continue;
+        }
+        let (x, y) = grid::axial_to_pixel(coord, hex_size);
+        let min_other = if existing.is_empty() {
+            0.0
+        } else {
+            existing
+                .iter()
+                .map(|p| (x - p.x).hypot(y - p.y))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let score = x.hypot(y) + min_other;
+        if best.as_ref().is_none_or(|prev| score > prev.score) {
+            best = Some(SlotCandidate { slot, score });
+        }
+    }
+    best.map(|cand| cand.slot)
 }
 
 /// Ставит Узел на внешний гекс с разносом от уже стоящих Узлов,

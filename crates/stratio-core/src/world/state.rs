@@ -50,10 +50,6 @@ impl PlayerBase {
         self.kind == ParticipantKind::Bot
     }
 
-    pub fn is_hive(&self) -> bool {
-        self.kind == ParticipantKind::Hive
-    }
-
     /// Единая точка начисления боевых и PvE-наград: Энергия идёт сверх потолка генераторов,
     /// а при положительной Энергии/Эссенции пишется `RewardBurstEvent` для клиентских частиц в HUD.
     pub(crate) fn grant_reward(
@@ -95,7 +91,6 @@ impl PlayerBase {
 pub enum RoomAction {
     SpawnBot { nickname: String },
     DespawnBot { player_id: u32 },
-    SpawnHive { slot_index: u8 },
 }
 
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
@@ -132,32 +127,20 @@ impl WorldState {
         }
     }
 
-    pub(crate) fn next_player_id(&self) -> u32 {
-        self.next_player_id
-    }
-
-    pub(crate) fn world_seed(&self) -> u64 {
-        self.world_seed
-    }
-
     /// Добавляет нового живого игрока в комнату со спавн-щитом `40` с и возвращает `player_id`.
     pub fn add_player(&mut self, nickname: String, balance: &BalanceConfig) -> Option<u32> {
         self.spawn_base(nickname, ParticipantKind::Human, balance)
     }
 
-    /// Общий спавн базы (человека, PvP-бота или Улья) по спирали подсолнуха в Кольце 1.
-    /// Лимит `max_players` считается только по игрокам и PvP-ботам (3 системных Улья слоты не отъедают).
+    /// Общий спавн базы (человека или PvP-бота) по спирали подсолнуха в Кольце 1.
     pub(crate) fn spawn_base(
         &mut self,
         nickname: String,
         kind: ParticipantKind,
         balance: &BalanceConfig,
     ) -> Option<u32> {
-        if kind != ParticipantKind::Hive {
-            let active_players = self.bases.values().filter(|b| !b.is_hive()).count();
-            if active_players >= balance.world.max_players {
-                return None;
-            }
+        if self.bases.len() >= balance.world.max_players {
+            return None;
         }
 
         let mut existing_centers: Vec<(f32, f32)> =

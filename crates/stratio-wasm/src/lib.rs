@@ -138,7 +138,6 @@ impl ClientApp {
             stratio_core::tick::step_base_local(
                 &mut self.s.base,
                 &mut self.s.economy,
-                false,
                 dt,
                 &self.s.balance,
             );

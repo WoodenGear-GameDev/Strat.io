@@ -46,7 +46,6 @@ pub struct AggregatedReport {
     pub time_to_lv2: QuantileStats,
     pub time_to_lv3: QuantileStats,
     pub lv1_lifetime: QuantileStats,
-    pub hive_kill_time: QuantileStats,
     pub hq_kills_per_min: [f32; 3],
     pub drone_kills_per_min: [f32; 3],
     pub avg_drones_by_ring: [f32; 3],
@@ -66,7 +65,6 @@ pub struct AggregatedReport {
     pub attractors_destroyed: u32,
     pub attractor_ttk: QuantileStats,
     pub attractor_avg_participants: f32,
-    pub hive_kills: u32,
 }
 
 /// Объединяет результаты всех сидов в единый `AggregatedReport` с расчётом `p50`/`p90` и нормировок.
@@ -154,7 +152,6 @@ pub fn aggregate(
     let mut lv2_s: Vec<f32> = results.iter().flat_map(|r| r.time_to_lv2_sec.iter().copied()).collect();
     let mut lv3_s: Vec<f32> = results.iter().flat_map(|r| r.time_to_lv3_sec.iter().copied()).collect();
     let mut lv1_l: Vec<f32> = results.iter().flat_map(|r| r.lv1_lifetimes_sec.iter().copied()).collect();
-    let mut hive_t: Vec<f32> = results.iter().flat_map(|r| r.hive_kill_times_sec.iter().copied()).collect();
     let mut attr_ttk_s: Vec<f32> = results.iter().flat_map(|r| r.attractor_ttk_sec.iter().copied()).collect();
 
     let hq_kills_per_min = [0, 1, 2].map(|k| {
@@ -190,7 +187,6 @@ pub fn aggregate(
         time_to_lv2: compute_quantiles(&mut lv2_s),
         time_to_lv3: compute_quantiles(&mut lv3_s),
         lv1_lifetime: compute_quantiles(&mut lv1_l),
-        hive_kill_time: compute_quantiles(&mut hive_t),
         hq_kills_per_min,
         drone_kills_per_min,
         avg_drones_by_ring,
@@ -208,7 +204,6 @@ pub fn aggregate(
         attractors_destroyed: attr_d,
         attractor_ttk: compute_quantiles(&mut attr_ttk_s),
         attractor_avg_participants: if attr_d > 0 { attr_p as f32 / attr_d as f32 } else { 0.0 },
-        hive_kills: results.iter().map(|r| r.hive_kills).sum(),
     }
 }
 
@@ -239,10 +234,9 @@ pub fn print_report(r: &AggregatedReport) {
 
     println!("\n[2] ТЕМП И ВЫЖИВАЕМОСТЬ (p50 / p90, сек):");
     println!(
-        "    Lv1->Lv2: {} | Lv2->Lv3: {} | Hive kill: {} | Lv1 life: {}",
+        "    Lv1->Lv2: {} | Lv2->Lv3: {} | Lv1 life: {}",
         fmt_q(&r.time_to_lv2),
         fmt_q(&r.time_to_lv3),
-        fmt_q(&r.hive_kill_time),
         fmt_q(&r.lv1_lifetime)
     );
 
@@ -270,8 +264,8 @@ pub fn print_report(r: &AggregatedReport) {
         r.repairs_per_min, r.teleports_per_min, r.squad_orders_per_min
     );
     println!(
-        "    Attractors: {} (TTK {}, avg part {:.2}) | Hive kills: {}",
-        r.attractors_destroyed, fmt_q(&r.attractor_ttk), r.attractor_avg_participants, r.hive_kills
+        "    Attractors: {} (TTK {}, avg part {:.2})",
+        r.attractors_destroyed, fmt_q(&r.attractor_ttk), r.attractor_avg_participants
     );
 
     println!("\n[5] МАТРИЦА УБИЙСТВ HQ (строка = убийца, столбец = жертва):");
@@ -310,13 +304,12 @@ pub fn print_diff(curr: &AggregatedReport, base: &AggregatedReport) {
         }
     }
     println!(
-        "Темп p50: dLv2={:+.1}s | dLv3={:+.1}s | dStarved/m={:+.2} | dCasc={:+.1}% | dAttr={:+} | dHive={:+}",
+        "Темп p50: dLv2={:+.1}s | dLv3={:+.1}s | dStarved/m={:+.2} | dCasc={:+.1}% | dAttr={:+}",
         curr.time_to_lv2.p50 - base.time_to_lv2.p50,
         curr.time_to_lv3.p50 - base.time_to_lv3.p50,
         curr.turret_starved_per_min - base.turret_starved_per_min,
         curr.cascade_pct - base.cascade_pct,
-        (curr.attractors_destroyed as i64) - (base.attractors_destroyed as i64),
-        (curr.hive_kills as i64) - (base.hive_kills as i64)
+        (curr.attractors_destroyed as i64) - (base.attractors_destroyed as i64)
     );
 }
 

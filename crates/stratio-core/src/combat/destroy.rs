@@ -1,6 +1,5 @@
 //! Фаза 5 тика: разрушения, руины, BFS-каскад, PvP-награды, авто-перевод фокуса к Ядру,
 //! смерть Ядра (`GameOver`) и пятна красного тумана (`docs/architecture.md` §6–§8).
-//! Не зависит от `pve/` — факты уничтожения модулей/Ядер Улья возвращаются в `DestroyOutcome`.
 
 use std::collections::BTreeMap;
 
@@ -16,30 +15,6 @@ use crate::world::{
 
 use super::hitscan::{HitAttribution, HitTarget};
 
-/// Факт разрушения модуля Улья (передаётся в `pve::apply_hive_kill_rewards`).
-pub(crate) struct HiveModuleKill {
-    pub killer_id: u32,
-    pub kind: BuildingKind,
-    pub x: f32,
-    pub y: f32,
-}
-
-/// Факт разрушения Ядра Улья (передаётся в `pve::apply_hive_kill_rewards`).
-pub(crate) struct HiveHqKill {
-    pub killer_id: Option<u32>,
-    pub hq_level: u8,
-    pub x: f32,
-    pub y: f32,
-    pub damage_by_player: BTreeMap<u32, f32>,
-}
-
-/// Итог Фазы 5: события `GameOver` и факты PvE-убийств Улья для расчёта наград в `pve/`.
-pub(crate) struct DestroyOutcome {
-    pub game_overs: Vec<GameOverEvent>,
-    pub hive_module_kills: Vec<HiveModuleKill>,
-    pub hive_hq_kills: Vec<HiveHqKill>,
-}
-
 /// Обрабатывает все смертельные попадания тика, удаляет мёртвых дронов, рушит модули,
 /// начисляет PvP-награды, ретаргетит все разрушенные (вкл. каскадные!) слоты и обновляет красный туман.
 #[allow(clippy::too_many_arguments)]
@@ -52,7 +27,7 @@ pub(crate) fn resolve_destructions(
     dt_sec: f32,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
-) -> DestroyOutcome {
+) -> Vec<GameOverEvent> {
     red_fog.retain_mut(|spot| {
         spot.ttl_sec -= dt_sec;
         spot.ttl_sec > 0.0
@@ -61,7 +36,7 @@ pub(crate) fn resolve_destructions(
         record_red_fog(red_fog, hit.x, hit.y, balance);
     }
 
-    let (drone_killers, building_killers) = collect_hit_killers(bases, hits);
+    let (drone_killers, building_killers) = collect_hit_killers(hits);
     resolve_dead_drones(
         bases,
         drones,
@@ -72,7 +47,7 @@ pub(crate) fn resolve_destructions(
     );
 
     let (dead_hq_players, destroyed_modules) = collect_dead_buildings(bases, &building_killers);
-    let hive_module_kills = resolve_destroyed_modules(
+    resolve_destroyed_modules(
         bases,
         &destroyed_modules,
         &dead_hq_players,
@@ -80,24 +55,17 @@ pub(crate) fn resolve_destructions(
         balance,
         core_events.as_deref_mut(),
     );
-    let (game_overs, hive_hq_kills) = resolve_dead_hqs(
+    resolve_dead_hqs(
         bases,
         drones,
         &dead_hq_players,
         bursts,
         balance,
         core_events.as_deref_mut(),
-    );
-
-    DestroyOutcome {
-        game_overs,
-        hive_module_kills,
-        hive_hq_kills,
-    }
+    )
 }
 
 fn collect_hit_killers(
-    bases: &mut BTreeMap<u32, PlayerBase>,
     hits: &[HitAttribution],
 ) -> (BTreeMap<usize, u32>, BTreeMap<(u32, SlotId), u32>) {
     let mut drone_killers = BTreeMap::new();
@@ -109,31 +77,11 @@ fn collect_hit_killers(
             }
             HitTarget::DamagedBuilding(ts) => {
                 building_killers.insert((ts.owner_id, ts.slot), hit.attacker_id);
-                record_hive_hq_damage(bases, ts, hit.attacker_id, hit.damage);
             }
             HitTarget::DamagedDrone => {}
         }
     }
     (drone_killers, building_killers)
-}
-
-fn record_hive_hq_damage(
-    bases: &mut BTreeMap<u32, PlayerBase>,
-    ts: TargetSlot,
-    attacker_id: u32,
-    damage: f32,
-) {
-    if damage <= 0.0 {
-        return;
-    }
-    let Some(victim) = bases.get_mut(&ts.owner_id) else {
-        return;
-    };
-    if victim.is_hive()
-        && victim.grid.buildings().get(&ts.slot).is_some_and(|b| b.kind == BuildingKind::Hq)
-    {
-        *victim.combat.hq_damage_by_player.entry(attacker_id).or_insert(0.0) += damage;
-    }
 }
 
 fn resolve_dead_drones(
@@ -203,8 +151,7 @@ fn resolve_destroyed_modules(
     bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
-) -> Vec<HiveModuleKill> {
-    let mut hive_module_kills = Vec::new();
+) {
     for &(ts, killer_id) in destroyed_modules {
         if dead_hq_players.iter().any(|(id, _)| *id == ts.owner_id) {
             continue;
@@ -215,7 +162,6 @@ fn resolve_destroyed_modules(
         let Some(removed_info) = victim.grid.buildings().get(&ts.slot).copied() else {
             continue;
         };
-        let victim_is_hive = victim.is_hive();
         let (victim_x, victim_y) = (victim.x, victim.y);
         let (bx, by) = arena::slot_world_pos(victim_x, victim_y, ts.slot, balance.world.hex_size);
         let cascade_lost = building::destroy_building(&mut victim.grid, ts.slot, balance);
@@ -240,14 +186,12 @@ fn resolve_destroyed_modules(
             award_lost_modules(
                 bases,
                 kid,
-                victim_is_hive,
                 victim_x,
                 victim_y,
                 &all_lost,
                 ring_mult,
                 bursts,
                 balance,
-                &mut hive_module_kills,
             );
         }
 
@@ -256,35 +200,20 @@ fn resolve_destroyed_modules(
             retarget_attackers(bases, ts.owner_id, Some(lost_slot), next_focus, Some(lost_pos));
         }
     }
-    hive_module_kills
 }
 
 #[allow(clippy::too_many_arguments)]
 fn award_lost_modules(
     bases: &mut BTreeMap<u32, PlayerBase>,
     killer_id: u32,
-    victim_is_hive: bool,
     victim_x: f32,
     victim_y: f32,
     all_lost: &[(SlotId, crate::building::Building, bool)],
     ring_mult: f32,
     bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
-    hive_module_kills: &mut Vec<HiveModuleKill>,
 ) {
     let hex_size = balance.world.hex_size;
-    if victim_is_hive {
-        for &(slot, info, _) in all_lost {
-            let (x, y) = arena::slot_world_pos(victim_x, victim_y, slot, hex_size);
-            hive_module_kills.push(HiveModuleKill {
-                killer_id,
-                kind: info.kind,
-                x,
-                y,
-            });
-        }
-        return;
-    }
     let Some(killer) = bases.get_mut(&killer_id) else {
         return;
     };
@@ -313,9 +242,8 @@ fn resolve_dead_hqs(
     bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
-) -> (Vec<GameOverEvent>, Vec<HiveHqKill>) {
+) -> Vec<GameOverEvent> {
     let mut game_overs = Vec::new();
-    let mut hive_hq_kills = Vec::new();
 
     for &(victim_id, killer_id) in dead_hq_players {
         let Some(victim) = bases.remove(&victim_id) else {
@@ -331,39 +259,24 @@ fn resolve_dead_hqs(
                 victim_ring: arena::ring_index_at(victim.x, victim.y, balance),
                 killer_ring,
                 victim_hq_level: victim.grid.hq_level(),
-                victim_is_hive: victim.is_hive(),
             });
         }
         drones.remove_player_drones(victim_id);
 
-        let victim_is_hive = victim.is_hive();
-        let killer_name = if victim_is_hive {
-            hive_hq_kills.push(HiveHqKill {
-                killer_id,
-                hq_level: victim.grid.hq_level(),
-                x: victim.x,
-                y: victim.y,
-                damage_by_player: victim.combat.hq_damage_by_player,
-            });
-            String::new()
-        } else {
-            award_pvp_hq_kill(bases, &victim, killer_id, bursts, balance)
-        };
+        let killer_name = award_pvp_hq_kill(bases, &victim, killer_id, bursts, balance);
 
         retarget_attackers(bases, victim_id, None, None, None);
 
-        if !victim_is_hive {
-            game_overs.push(GameOverEvent {
-                player_id: victim_id,
-                score: victim.score.round() as u32,
-                survival_sec: victim.survival_sec.floor() as u32,
-                kills: victim.kills,
-                buildings_destroyed: victim.buildings_destroyed,
-                reason: format!("Ядро уничтожено ({killer_name})"),
-            });
-        }
+        game_overs.push(GameOverEvent {
+            player_id: victim_id,
+            score: victim.score.round() as u32,
+            survival_sec: victim.survival_sec.floor() as u32,
+            kills: victim.kills,
+            buildings_destroyed: victim.buildings_destroyed,
+            reason: format!("Ядро уничтожено ({killer_name})"),
+        });
     }
-    (game_overs, hive_hq_kills)
+    game_overs
 }
 
 fn award_pvp_hq_kill(

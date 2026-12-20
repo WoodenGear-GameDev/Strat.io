@@ -28,7 +28,6 @@ pub enum SquadMission {
     DefendHome,
     ContestBeacon { attractor_id: u32 },
     SiegeBase { target_id: u32 },
-    RaidHive { target_id: u32 },
     HarvestCrystal { crystal_id: u32 },
     Scout,
     Rally,
@@ -84,7 +83,7 @@ pub fn pick_action(
         let squad_supply = drones_supply(&squad_drones, balance);
         let siege_depleted = matches!(
             mem.mission,
-            SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
+            SquadMission::SiegeBase { .. }
         ) && squad_supply < tac.siege_min_squad_drones;
         if enemy_local > my_power * retreat_ratio || siege_depleted {
             return recall_to_rally(base, mem, balance);
@@ -136,7 +135,7 @@ pub fn pick_action(
     execute_mission(view, mem, arch, balance, need_merge).map(|cmd| (cmd, do_urgent_defend))
 }
 
-/// Оценивает `ContestBeacon`, `SiegeBase`, `RaidHive` (строго на Lv1), `Scout` и `Rally`.
+/// Оценивает `ContestBeacon`, `SiegeBase`, `HarvestCrystal`, `Scout` и `Rally`.
 fn evaluate_best_mission(
     view: &BotView<'_>,
     mem: &BotMemory,
@@ -212,7 +211,7 @@ fn evaluate_best_mission(
         }
     }
 
-    // B. `SiegeBase` и `RaidHive` (рейд Улья **строго на Ядре Lv1**).
+    // B. `SiegeBase` (осада видимой базы противника без щита).
     if wave_ready && my_power > 0.0 {
         let w_range = tac.siege_win_ratio_range;
         let win_threshold = w_range[1] - (w_range[1] - w_range[0]) * ch.aggression;
@@ -221,22 +220,10 @@ fn evaluate_best_mission(
             if seen.has_shield {
                 continue;
             }
-            if seen.is_hive && hq_lv != 1 {
-                continue;
-            }
             let dist = (seen.pos.x - base.x).hypot(seen.pos.y - base.y);
-            let defense = if seen.is_hive {
-                seen.defense_power.max(tac.hive_min_defense_power)
-            } else {
-                seen.defense_power.max(3.0)
-            };
-            let threshold = if seen.is_hive && seen.hp_ratio < tac.hive_damaged_hp {
-                win_threshold * tac.hive_damaged_threshold_mult
-            } else {
-                win_threshold
-            };
+            let defense = seen.defense_power.max(3.0);
             let win_ratio = my_power / defense;
-            if win_ratio < threshold {
+            if win_ratio < win_threshold {
                 continue;
             }
             let finish_bonus = (1.0 - seen.hp_ratio) * 2.5 * (0.5 + ch.opportunism);
@@ -246,13 +233,11 @@ fn evaluate_best_mission(
                 0.0
             };
             let score = (2.2 * win_ratio + finish_bonus + bare_bonus) / (1.0 + dist / 1400.0);
-            let mission = if seen.is_hive {
-                SquadMission::RaidHive { target_id }
-            } else {
-                SquadMission::SiegeBase { target_id }
-            };
             if score > best.score {
-                best = MissionChoice { mission, score };
+                best = MissionChoice {
+                    mission: SquadMission::SiegeBase { target_id },
+                    score,
+                };
             }
         }
     }
@@ -317,11 +302,10 @@ fn execute_mission(
             mem.last_order_age_sec = 0.0;
             Some(GameCommand::SquadOrderAttractor { attractor_id })
         }
-        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
-            let is_hive = matches!(mem.mission, SquadMission::RaidHive { .. });
+        SquadMission::SiegeBase { target_id } => {
             // Выбираем модуль **строго** из видимых прямо сейчас `visible_modules`!
             if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id)
-                && let Some(slot) = pick_visible_target_module(vb, view, arch, is_hive, balance)
+                && let Some(slot) = pick_visible_target_module(vb, view, arch, balance)
             {
                 let already = base.squad.order.is_targeting_entity(target_id, Some(slot));
                 if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
@@ -409,7 +393,6 @@ fn pick_visible_target_module(
     vb: &VisibleBase,
     view: &BotView<'_>,
     arch: &BotArchetypeConfig,
-    is_hive: bool,
     balance: &BalanceConfig,
 ) -> Option<SlotId> {
     let finish_hp = balance.ai.tactics.hq_finish_focus_hp;
@@ -431,26 +414,7 @@ fn pick_visible_target_module(
     vb.visible_modules
         .iter()
         .min_by_key(|m| {
-            if is_hive {
-                if raiders_majority {
-                    // Рейдеры бьют Генераторы с бонусом 1.70x (против 0.45x по Турелям/Ядру) и добывают Эссенцию.
-                    match m.kind {
-                        BuildingKind::Generator => 0,
-                        BuildingKind::Barracks => 1,
-                        BuildingKind::Turret => 2,
-                        BuildingKind::Hq => 3,
-                        _ => 4,
-                    }
-                } else {
-                    match m.kind {
-                        BuildingKind::Turret => 0,
-                        BuildingKind::Hq => 1,
-                        BuildingKind::Generator => 2,
-                        BuildingKind::Barracks => 3,
-                        _ => 4,
-                    }
-                }
-            } else if arch.role.prefer_node_snipe {
+            if arch.role.prefer_node_snipe {
                 if raiders_majority {
                     match m.kind {
                         BuildingKind::Generator => 0,
@@ -539,7 +503,7 @@ fn should_auto_reinforce(
         return false;
     }
     let target_pos = match mem.mission {
-        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => view
+        SquadMission::SiegeBase { target_id } => view
             .visible_bases
             .iter()
             .find(|b| b.id == target_id)
@@ -590,9 +554,6 @@ fn is_mission_valid(
         SquadMission::SiegeBase { target_id } => {
             seen_bases.get(&target_id).is_some_and(|s| !s.has_shield)
         }
-        SquadMission::RaidHive { target_id } => {
-            view.me.grid.hq_level() == 1 && seen_bases.contains_key(&target_id)
-        }
         SquadMission::HarvestCrystal { crystal_id } => {
             view.crystals.iter().any(|c| c.id == crystal_id)
         }
@@ -605,7 +566,7 @@ fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 
     match mission {
         SquadMission::DefendHome => tac.mission_hold_defend_sec,
         SquadMission::ContestBeacon { .. } => tac.mission_hold_beacon_sec,
-        SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. } => tac.mission_hold_siege_sec,
+        SquadMission::SiegeBase { .. } => tac.mission_hold_siege_sec,
         SquadMission::HarvestCrystal { .. } => tac.mission_hold_scout_sec.min(2.0),
         SquadMission::Scout => tac.mission_hold_scout_sec,
         SquadMission::Rally => tac.mission_hold_rally_sec,
@@ -619,7 +580,7 @@ fn current_target_hp_ratio(view: &BotView<'_>, mem: &BotMemory) -> Option<f32> {
             .iter()
             .find(|a| a.id == attractor_id)
             .map(|a| a.hp_ratio),
-        SquadMission::SiegeBase { target_id } | SquadMission::RaidHive { target_id } => {
+        SquadMission::SiegeBase { target_id } => {
             mem.seen_bases.get(&target_id).map(|s| s.hp_ratio)
         }
         _ => None,

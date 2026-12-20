@@ -251,7 +251,7 @@ pub struct TurretModeLevelConfig {
     pub building_dmg_mult: f32,
 }
 
-/// Параметры PvE из `balance/pve.toml`: общая формула дележа наград + секции `[attractor]` и `[hive]`.
+/// Параметры PvE из `balance/pve.toml`: общая формула дележа наград + секции `[attractor]` и `[crystal]`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PveConfig {
@@ -263,8 +263,6 @@ pub struct PveConfig {
     pub min_damage_share_threshold: f32,
     /// Параметры разрушаемых Аттракторов из секции `[attractor]`.
     pub attractor: AttractorConfig,
-    /// Параметры баз Улья из секции `[hive]`.
-    pub hive: HiveConfig,
     /// Параметры энергетических кристаллов из секции `[crystal]`.
     pub crystal: CrystalConfig,
 }
@@ -305,37 +303,6 @@ pub struct AttractorConfig {
     pub energy_by_ring: [f32; 3],
     /// Награда в очках матча по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
     pub score_by_ring: [f32; 3],
-}
-
-/// Параметры баз Улья в Кольце 1 (`balance/pve.toml`, секция `[hive]`).
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HiveConfig {
-    pub count: usize,
-    pub hq_level: u8,
-    pub target_turrets: usize,
-    pub target_barracks: usize,
-    pub target_generators: usize,
-    pub energy_cap: f32,
-    pub tactic_interval_sec: f32,
-    pub regrow_interval_sec: f32,
-    pub regrow_jitter_sec: f32,
-    pub repair_hp_threshold: f32,
-    pub turret_priority_bias_px: f32,
-    pub aggro_base_pad_px: f32,
-    /// Пауза регенерации и ремонта Улья после получения урона (в секундах).
-    pub combat_pause_sec: f32,
-    pub respawn_sec: f32,
-    pub aggro_range: f32,
-    /// Минимальный размер карательной волны дронов Улья.
-    pub wave_size: usize,
-    /// Порог Генераторов у базы Lv1 в Кольце 1, при превышении которого Улей высылает карательную волну.
-    pub greedy_lv1_gen_limit: usize,
-    pub hq_essence_reward: f32,
-    pub generator_essence_reward: f32,
-    pub hq_energy_reward: f32,
-    pub hq_score_reward: f32,
-    pub module_score_reward: f32,
 }
 
 /// Параметры ИИ из `balance/ai.toml`: директор комнаты, человеческие тайминги, макро, тактика и архетипы PvP-ботов.
@@ -422,7 +389,6 @@ pub struct BotTacticsConfig {
     pub memory_ttl_sec: f32,
     pub drone_power: [f32; 3],
     pub turret_power: [f32; 3],
-    pub hive_min_defense_power: f32,
     pub siege_win_ratio_range: [f32; 2],
     pub retreat_scan_radius: f32,
     pub retreat_power_ratio_range: [f32; 2],
@@ -475,8 +441,6 @@ pub struct BotTacticsConfig {
     pub wave_ready_ratio_range: [f32; 2],
     pub beacon_lv1_min_damaged_hp: f32,
     pub beacon_cross_ring_max_dist: f32,
-    pub hive_damaged_hp: f32,
-    pub hive_damaged_threshold_mult: f32,
     pub defend_home_window_sec: f32,
     pub mission_hold_rally_sec: f32,
 }

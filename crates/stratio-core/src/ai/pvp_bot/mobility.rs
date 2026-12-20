@@ -53,8 +53,7 @@ pub fn pick_teleport(
     let panic_threshold = hp_range[0] + (hp_range[1] - hp_range[0]) * arch.character.preservation;
     let scan_r = my_zr + tac.escape_stronger_scan_extra_px;
     let stronger_close = view.visible_bases.iter().any(|vb| {
-        !vb.is_hive
-            && !vb.has_shield
+        !vb.has_shield
             && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r
             && vb.visible_turret_power > my_t_power * tac.attack_tp_power_mult_range[1]
     });
@@ -103,7 +102,7 @@ pub fn pick_teleport(
         };
         let post_reserve = dynamic_attack_tp_reserve(budget, balance);
         for vb in &view.visible_bases {
-            if vb.is_hive || vb.has_shield {
+            if vb.has_shield {
                 continue;
             }
             if my_turrets <= vb.visible_turret_count
@@ -196,8 +195,7 @@ pub fn pick_move(
             continue;
         }
         let rival_near = view.visible_bases.iter().any(|vb| {
-            !vb.is_hive
-                && (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
+            (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
                 && vb.visible_turret_power >= my_t_power
         });
         if rival_near {
@@ -215,11 +213,11 @@ pub fn pick_move(
         }
     }
 
-    // 3. Сближение с более слабой видимой базой без щита (не Улей).
+    // 3. Сближение с более слабой видимой базой без щита.
     let mut best_enemy: Option<&VisibleBase> = None;
     let mut best_dist = f32::INFINITY;
     for vb in &view.visible_bases {
-        if vb.is_hive || vb.has_shield {
+        if vb.has_shield {
             continue;
         }
         if my_turrets <= vb.visible_turret_count

@@ -62,7 +62,6 @@ pub struct VisibleBase {
     /// Уровень Ядра доступен только когда виден слот Ядра (`center_visible == true`).
     pub hq_level: Option<u8>,
     pub zone_radius: f32,
-    pub is_hive: bool,
     pub has_shield: bool,
     pub visible_modules: Vec<VisibleModule>,
     pub visible_turret_count: usize,
@@ -83,7 +82,6 @@ pub struct SeenBase {
     pub turret_count: usize,
     pub defense_power: f32,
     pub has_shield: bool,
-    pub is_hive: bool,
     pub age_sec: f32,
 }
 
@@ -302,7 +300,6 @@ fn collect_visible_bases(
             center_visible,
             hq_level: perceived_hq_level,
             zone_radius: perceived_zr,
-            is_hive: other.is_hive(),
             has_shield: other.combat.has_shield(),
             visible_modules,
             visible_turret_count,
@@ -357,7 +354,6 @@ fn update_seen_bases(
                     turret_count: vb.visible_turret_count,
                     defense_power: vb.visible_defense_power,
                     has_shield: vb.has_shield,
-                    is_hive: vb.is_hive,
                     age_sec: 0.0,
                 },
             );
@@ -368,11 +364,9 @@ fn update_seen_bases(
             existing.turret_count = existing.turret_count.max(vb.visible_turret_count);
             existing.defense_power = existing.defense_power.max(vb.visible_defense_power);
         } else {
-            let floor_def = if vb.is_hive {
-                balance.ai.tactics.hive_min_defense_power
-            } else {
-                vb.visible_defense_power.max(balance.ai.tactics.turret_power[0])
-            };
+            let floor_def = vb
+                .visible_defense_power
+                .max(balance.ai.tactics.turret_power[0]);
             seen_bases.insert(
                 vb.id,
                 SeenBase {
@@ -382,7 +376,6 @@ fn update_seen_bases(
                     turret_count: vb.visible_turret_count.max(1),
                     defense_power: floor_def,
                     has_shield: vb.has_shield,
-                    is_hive: vb.is_hive,
                     age_sec: 0.0,
                 },
             );

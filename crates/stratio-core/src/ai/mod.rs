@@ -1,9 +1,8 @@
-//! Модуль ИИ: директор заполнения комнаты, системные Ульи и PvP-боты.
+//! Модуль ИИ: директор заполнения комнаты и PvP-боты.
 //! Опирается на docs/architecture.md §9: `AiState` хранится отдельно от `WorldState`,
 //! читает мир строго в режиме read-only и возвращает только `(GameCommand, RoomAction)`.
 
 mod director;
-mod hive;
 mod pvp_bot;
 
 use crate::command::GameCommand;
@@ -13,7 +12,6 @@ use crate::world::{RoomAction, WorldState};
 /// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game` и `stratio-sim`).
 pub struct AiState {
     director: director::DirectorState,
-    hive: hive::HiveState,
     pvp: pvp_bot::PvpBotState,
 }
 
@@ -22,7 +20,6 @@ impl AiState {
     pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         Self {
             director: director::DirectorState::new(balance),
-            hive: hive::HiveState::with_seed(match_seed),
             pvp: pvp_bot::PvpBotState::with_seed(match_seed),
         }
     }
@@ -43,7 +40,6 @@ pub fn collect_ai_commands(
     let mut commands = Vec::new();
     let mut actions = Vec::new();
     director::step(world, &mut ai.director, dt_sec, balance, &mut actions);
-    hive::step(world, &mut ai.hive, dt_sec, balance, &mut commands);
     pvp_bot::step(world, &mut ai.pvp, dt_sec, balance, &mut commands);
     (commands, actions)
 }

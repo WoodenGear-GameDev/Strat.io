@@ -44,7 +44,6 @@ pub struct SeedMetrics {
     pub time_to_lv2_sec: Vec<f32>,
     pub time_to_lv3_sec: Vec<f32>,
     pub lv1_lifetimes_sec: Vec<f32>,
-    pub hive_kill_times_sec: Vec<f32>,
     pub hq_kills_by_ring: [u32; 3],
     pub drone_kills_by_ring: [u32; 3],
     pub alive_drones_ticks_by_ring: [u64; 3],
@@ -65,7 +64,6 @@ pub struct SeedMetrics {
     pub attractors_destroyed: u32,
     pub attractor_ttk_sec: Vec<f32>,
     pub attractor_participants_sum: u32,
-    pub hive_kills: u32,
 }
 
 /// Внутреннее состояние слежения за одним живым PvP-ботом.
@@ -125,7 +123,6 @@ impl MetricsTracker {
                 time_to_lv2_sec: Vec::new(),
                 time_to_lv3_sec: Vec::new(),
                 lv1_lifetimes_sec: Vec::new(),
-                hive_kill_times_sec: Vec::new(),
                 hq_kills_by_ring: [0; 3],
                 drone_kills_by_ring: [0; 3],
                 alive_drones_ticks_by_ring: [0; 3],
@@ -144,7 +141,6 @@ impl MetricsTracker {
                 attractors_destroyed: 0,
                 attractor_ttk_sec: Vec::new(),
                 attractor_participants_sum: 0,
-                hive_kills: 0,
             },
             bots: BTreeMap::new(),
             attractors: BTreeMap::new(),
@@ -168,7 +164,7 @@ impl MetricsTracker {
     }
 
     /// Разбирает доменные события Уровня А, собранные внутри `step_tick_with_events`.
-    pub fn record_events(&mut self, events: &[CoreEvent], ai: &AiState, match_sec: f32) {
+    pub fn record_events(&mut self, events: &[CoreEvent], ai: &AiState) {
         for ev in events {
             match *ev {
                 CoreEvent::DamageDealt {
@@ -234,13 +230,7 @@ impl MetricsTracker {
                     victim_ring,
                     killer_ring,
                     victim_hq_level,
-                    victim_is_hive,
                 } => {
-                    if victim_is_hive {
-                        self.metrics.hive_kills += 1;
-                        self.metrics.hive_kill_times_sec.push(match_sec);
-                        continue;
-                    }
                     let vr = (victim_ring as usize).min(2);
                     self.metrics.hq_kills_by_ring[vr] += 1;
 

@@ -83,7 +83,7 @@ pub fn compute_energy_budget(
     balance: &BalanceConfig,
 ) -> EnergyBudget {
     let cfg = &balance.ai.base_build;
-    let in_combat = base.combat.last_attacked_sec < balance.pve.hive.combat_pause_sec;
+    let in_combat = base.combat.last_attacked_sec < balance.ai.tactics.defend_home_window_sec * 2.0;
     let cap = building::energy_cap(&base.grid, balance).max(1.0);
     let energy = base.economy.energy();
     let energy_ratio = energy / cap;

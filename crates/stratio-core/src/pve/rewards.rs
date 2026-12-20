@@ -1,10 +1,8 @@
-//! Общие правила прямых PvE-наград без орбов (`75% / 25%` при пороге `>= 15%`) и награды Улья.
+//! Общие правила прямых PvE-наград без орбов (`75% / 25%` при пороге `>= 15%`).
 
 use std::collections::BTreeMap;
 
-use crate::combat::{HiveHqKill, HiveModuleKill};
 use crate::config::BalanceConfig;
-use crate::types::BuildingKind;
 use crate::world::{PlayerBase, RewardBurstEvent};
 
 /// Делит и сразу начисляет PvE-награду (`75%` пропорционально урону `>= 15%` max HP, `25%` добившему).
@@ -55,51 +53,6 @@ pub(super) fn distribute_pve_reward(
                 total_score * share,
                 bursts,
             );
-        }
-    }
-}
-
-/// Начисляет PvE-награды за разрушенные в этом тике модули и Ядра Улья (вызывается из `tick.rs`).
-pub(crate) fn apply_hive_kill_rewards(
-    bases: &mut BTreeMap<u32, PlayerBase>,
-    bursts: &mut Vec<RewardBurstEvent>,
-    module_kills: &[HiveModuleKill],
-    hq_kills: &[HiveHqKill],
-    balance: &BalanceConfig,
-) {
-    let cfg = &balance.pve.hive;
-    for kill in module_kills {
-        if let Some(killer) = bases.get_mut(&kill.killer_id) {
-            let essence = if kill.kind == BuildingKind::Generator {
-                cfg.generator_essence_reward
-            } else {
-                0.0
-            };
-            killer.grant_reward(kill.x, kill.y, 0.0, essence, cfg.module_score_reward, bursts);
-            killer.buildings_destroyed += 1;
-        }
-    }
-
-    for kill in hq_kills {
-        let hq_max_hp = balance.buildings.level(BuildingKind::Hq, kill.hq_level).hp;
-        distribute_pve_reward(
-            bases,
-            bursts,
-            kill.x,
-            kill.y,
-            &kill.damage_by_player,
-            kill.killer_id,
-            hq_max_hp,
-            cfg.hq_energy_reward,
-            cfg.hq_essence_reward,
-            cfg.hq_score_reward,
-            balance,
-        );
-        if let Some(kid) = kill.killer_id
-            && let Some(killer) = bases.get_mut(&kid)
-        {
-            killer.kills += 1;
-            killer.buildings_destroyed += 1;
         }
     }
 }

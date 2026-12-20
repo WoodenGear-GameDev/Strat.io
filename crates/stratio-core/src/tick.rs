@@ -36,12 +36,11 @@ pub fn step_tick_with_events(
 pub fn step_base_local(
     grid: &mut BaseGrid,
     economy: &mut EconomyState,
-    is_hive: bool,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
     let income = building::income_per_sec(grid, balance);
-    let cap = building::effective_energy_cap(grid, is_hive, balance);
+    let cap = building::energy_cap(grid, balance);
     economy.add_energy(income * dt_sec, cap);
     building::step_repairs(grid, dt_sec);
     building::step_ruins(grid, dt_sec);
@@ -59,8 +58,7 @@ pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfi
         base.combat.shield.tick(dt_sec);
         base.combat.last_attacked_sec = (base.combat.last_attacked_sec + dt_sec).min(999.0);
 
-        let is_hive = base.is_hive();
-        step_base_local(&mut base.grid, &mut base.economy, is_hive, dt_sec, balance);
+        step_base_local(&mut base.grid, &mut base.economy, dt_sec, balance);
         drone::step_barracks_for_base(&mut world.drones, base, dt_sec, balance);
     }
 }
@@ -129,14 +127,13 @@ fn apply_static_hits(
         match hit.target {
             StaticTargetRef::Building(ts) => {
                 if let Some(base) = world.bases.get_mut(&ts.owner_id) {
-                    let (dealt, _) = base.grid.apply_damage(ts.slot, hit.damage);
+                    let _ = base.grid.apply_damage(ts.slot, hit.damage);
                     base.combat.last_attacked_sec = 0.0;
                     hits.push(HitAttribution {
                         attacker_id: hit.attacker_id,
                         x: hit.x,
                         y: hit.y,
                         target: HitTarget::DamagedBuilding(ts),
-                        damage: dealt,
                     });
                 }
             }
@@ -160,7 +157,7 @@ fn apply_static_hits(
     }
 }
 
-/// Фаза 5: разрушения, BFS-каскад, награды (включая Улей), смерть Ядра (`GameOver`),
+/// Фаза 5: разрушения, BFS-каскад, награды, смерть Ядра (`GameOver`),
 /// автосброс пустого отряда и деградация скрытых туманом `SquadTarget::Entity` -> `Point`.
 pub fn phase_destructions(
     world: &mut WorldState,
@@ -169,7 +166,7 @@ pub fn phase_destructions(
     balance: &BalanceConfig,
     events: Option<&mut Vec<CoreEvent>>,
 ) {
-    let outcome = combat::resolve_destructions(
+    let game_overs = combat::resolve_destructions(
         &mut world.bases,
         &mut world.drones,
         &mut world.combat.red_fog,
@@ -178,13 +175,6 @@ pub fn phase_destructions(
         dt_sec,
         balance,
         events,
-    );
-    pve::apply_hive_kill_rewards(
-        &mut world.bases,
-        &mut world.combat.last_reward_bursts,
-        &outcome.hive_module_kills,
-        &outcome.hive_hq_kills,
-        balance,
     );
     pve::resolve_destroyed_attractors(
         &mut world.bases,
@@ -198,7 +188,7 @@ pub fn phase_destructions(
         &mut world.crystals.items,
         balance,
     );
-    world.combat.last_game_overs = outcome.game_overs;
+    world.combat.last_game_overs = game_overs;
 
     drone::clear_empty_squad_orders(&world.drones, &mut world.bases);
     vision::degrade_hidden_squad_targets(world, balance);

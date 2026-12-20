@@ -125,17 +125,16 @@ fn step_drone_vs_static_melee(
             continue;
         }
         let spec = balance.drones.spec(d.kind);
-        let attacker_is_hive = bases.get(&d.owner_id).is_some_and(|b| b.is_hive());
         let mode = targeting::drone_combat_mode(d, bases, balance);
 
         // Выбираем ближайшую по поверхности контактирующую цель (`min(dist - min_dist)`),
         // чтобы дрон не бил заднее здание или соседний ромб-Генератор «сквозь» переднее.
         let mut best_hit: Option<(usize, f32, f32, f32, f32, f32)> = None;
         for (idx, target) in static_targets.iter().enumerate() {
-            // Пропускаем мёртвые, свои здания и защищённые щитом (Улей пробивает щиты игроков).
+            // Пропускаем мёртвые, свои здания и защищённые щитом.
             if target.hp <= 0.0
                 || target.owner_id == Some(d.owner_id)
-                || (target.shielded && !attacker_is_hive)
+                || target.shielded
             {
                 continue;
             }

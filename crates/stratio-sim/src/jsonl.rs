@@ -49,7 +49,6 @@ enum LogRecord<'a> {
         sec: f32,
         victim_id: u32,
         victim_arch: &'a str,
-        victim_is_hive: bool,
         victim_ring: u8,
         victim_hq_level: u8,
         killer_id: Option<u32>,
@@ -156,7 +155,7 @@ impl JsonlLogger {
         let Some(base) = world.bases.get(&player_id) else {
             return;
         };
-        let arch = archetype_name(player_id, base.is_hive(), ai, balance);
+        let arch = archetype_name(player_id, ai, balance);
         let ring = arena::ring_index_at(base.x, base.y, balance);
         self.write_line(&LogRecord::Action {
             tick,
@@ -191,18 +190,16 @@ impl JsonlLogger {
                     victim_ring,
                     killer_ring,
                     victim_hq_level,
-                    victim_is_hive,
                 } => {
-                    let victim_arch = archetype_name(victim_id, victim_is_hive, ai, balance);
+                    let victim_arch = archetype_name(victim_id, ai, balance);
                     let killer_arch = killer_id
-                        .map(|kid| archetype_name(kid, false, ai, balance))
+                        .map(|kid| archetype_name(kid, ai, balance))
                         .unwrap_or("none");
                     self.write_line(&LogRecord::Death {
                         tick,
                         sec,
                         victim_id,
                         victim_arch,
-                        victim_is_hive,
                         victim_ring,
                         victim_hq_level,
                         killer_id,
@@ -230,7 +227,7 @@ impl JsonlLogger {
             if !base.is_bot() {
                 continue;
             }
-            let arch = archetype_name(id, false, ai, balance);
+            let arch = archetype_name(id, ai, balance);
             let ring = arena::ring_index_at(base.x, base.y, balance);
             if let Some(&prev_ring) = self.last_rings.get(&id)
                 && prev_ring != ring
@@ -300,17 +297,11 @@ impl JsonlLogger {
 
         let mut participants = Vec::with_capacity(world.bases.len());
         for (&id, base) in &world.bases {
-            let role = if base.is_hive() {
-                "hive"
-            } else if base.is_bot() {
-                "bot"
-            } else {
-                "human"
-            };
+            let role = if base.is_bot() { "bot" } else { "human" };
             participants.push(ParticipantSnap {
                 id,
                 role,
-                archetype: archetype_name(id, base.is_hive(), ai, balance).to_string(),
+                archetype: archetype_name(id, ai, balance).to_string(),
                 hq_level: base.grid.hq_level(),
                 ring: arena::ring_index_at(base.x, base.y, balance),
                 radius: base.x.hypot(base.y),
@@ -388,13 +379,9 @@ fn command_label(cmd: &GameCommand) -> Option<&'static str> {
 
 fn archetype_name<'a>(
     player_id: u32,
-    is_hive: bool,
     ai: &AiState,
     balance: &'a BalanceConfig,
 ) -> &'a str {
-    if is_hive {
-        return "hive";
-    }
     ai.bot_archetype_index(player_id)
         .and_then(|idx| balance.ai.archetypes.get(idx))
         .map_or("unknown", |a| a.id.as_str())

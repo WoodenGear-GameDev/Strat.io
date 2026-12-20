@@ -1,8 +1,7 @@
-//! Безлимитная утилити-стройка и апгрейд модулей PvP-бота (`duty cycle`, лимит Улья на Lv1,
+//! Безлимитная утилити-стройка и апгрейд модулей PvP-бота (`duty cycle`,
 //! ранний анлок Стрелков/Титанов, Узлы строго с Lv3, ROI Движков с воротами и осознанная `Sell`).
 //! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`).
 
-use crate::arena;
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
@@ -91,7 +90,7 @@ pub fn pick_action(
     let saving_for_lv2_barracks = if hq_lv == 1
         && !in_combat
         && !has_lv2_barracks
-        && gen_count >= balance.pve.hive.greedy_lv1_gen_limit
+        && gen_count >= 3
         && barracks_count >= 1
     {
         let lv2_cost = building::upgrade_cost(BuildingKind::Barracks, 2, balance).energy;
@@ -112,18 +111,15 @@ pub fn pick_action(
         }
     };
 
-    // 1. Генераторы: на Lv1 в Кольце 1 строго `<= greedy_lv1_gen_limit` (`3`).
-    let in_ring1 = arena::ring_index_at(base.x, base.y, balance) == 0;
-    let lv1_gen_capped = hq_lv == 1 && in_ring1 && gen_count >= balance.pve.hive.greedy_lv1_gen_limit;
-    if !lv1_gen_capped
-        && !saving_for_lv2_barracks
+    // 1. Генераторы: на старте Lv1 быстро добираем базовую экономику.
+    if !saving_for_lv2_barracks
         && (in_combat || energy_ratio < cfg.gen_stop_energy_ratio)
     {
         let gen_cost = building::build_cost(&base.grid, BuildingKind::Generator, balance);
         if gen_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_packed_generator_slot(&base.grid, balance.world.hex_size)
         {
-            let score = if hq_lv == 1 && gen_count < balance.pve.hive.greedy_lv1_gen_limit {
+            let score = if hq_lv == 1 && gen_count < 3 {
                 4.0
             } else if income < target_income {
                 (1.5 + ch.greed) * ((target_income - income) / target_income.max(1.0) + 0.4)
@@ -276,7 +272,7 @@ pub fn pick_action(
         if b.kind == BuildingKind::Barracks
             && b.level == 1
             && !has_lv2_barracks
-            && gen_count >= balance.pve.hive.greedy_lv1_gen_limit
+            && gen_count >= 3
         {
             score += 2.6;
         } else if b.kind == BuildingKind::Barracks && b.level == 2 && hq_lv >= 3 && !has_lv3_barracks

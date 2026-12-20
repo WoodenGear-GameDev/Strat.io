@@ -218,7 +218,6 @@ pub enum CoreEvent {
         victim_ring: u8,
         killer_ring: Option<u8>,
         victim_hq_level: u8,
-        victim_is_hive: bool,
     },
     DroneKilled {
         victim_owner_id: u32,
@@ -314,7 +313,6 @@ pub struct PlayerCombat {
     pub shield: BaseShield,
     pub manual_focus: Option<TargetSlot>,
     pub last_attacked_sec: f32,
-    pub hq_damage_by_player: BTreeMap<u32, f32>,
 }
 
 impl PlayerCombat {
@@ -325,7 +323,6 @@ impl PlayerCombat {
             },
             manual_focus: None,
             last_attacked_sec: 999.0,
-            hq_damage_by_player: BTreeMap::new(),
         }
     }
 

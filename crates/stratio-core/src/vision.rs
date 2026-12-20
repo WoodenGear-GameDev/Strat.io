@@ -137,9 +137,6 @@ pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &Bal
                     .iter()
                     .find(|c| c.id == crystal_id && c.hp > 0.0)
                     .is_some_and(|c| {
-                        if base.is_hive() {
-                            return true;
-                        }
                         let vision = collect_player_vision(
                             player_id,
                             base.x,
@@ -172,8 +169,7 @@ pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &Bal
                         last_y,
                     },
                 had_drones,
-            } if !base.is_hive() => {
-                // Ульи видят всю карту (`docs/network_and_meta.md` §3) — их рейд-приказы не сбрасываются туманом.
+            } => {
                 let new_target = if let Some(target_base) = world.bases.get(&target_player_id)
                     && target_base.grid.has_building(slot)
                 {

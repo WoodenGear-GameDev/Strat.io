@@ -1,6 +1,6 @@
 //! Единый слой игровых команд `GameCommand` и системных действий комнаты `RoomAction`.
-//! Опирается на docs/architecture.md §8–§9: живые игроки (`stratio-game`), PvP-боты и системный
-//! Улей (`ai/`) проходят через одну и ту же функцию `apply_command`, включая серверную проверку
+//! Опирается на docs/architecture.md §8–§9: живые игроки (`stratio-game`) и PvP-боты (`ai/`)
+//! проходят через одну и ту же функцию `apply_command`, включая серверную проверку
 //! видимости цели (`Anti-MapHack`) и каскадный ретаргет при продаже.
 
 use crate::arena;
@@ -9,7 +9,6 @@ use crate::combat;
 use crate::config::BalanceConfig;
 use crate::drone;
 use crate::movement;
-use crate::pve;
 use crate::targeting;
 use crate::types::{
     ActionError, BuildingKind, DroneKind, ParticipantKind, SlotId, TargetSlot, TurretMode,
@@ -207,9 +206,6 @@ pub fn apply_room_action(world: &mut WorldState, action: RoomAction, balance: &B
                 remove_player(world, player_id);
             }
         }
-        RoomAction::SpawnHive { slot_index } => {
-            pve::spawn_hive(world, slot_index, balance);
-        }
     }
 }
 
@@ -333,9 +329,6 @@ fn ensure_target_slot_visible(
         .bases
         .get(&player_id)
         .ok_or(ActionError::InvalidSlot)?;
-    if attacker.is_hive() {
-        return Ok(());
-    }
     let target = world
         .bases
         .get(&target_player_id)
@@ -370,9 +363,6 @@ fn ensure_crystal_visible(
         .bases
         .get(&player_id)
         .ok_or(ActionError::InvalidSlot)?;
-    if attacker.is_hive() {
-        return Ok(());
-    }
     let crystal = world
         .crystals
         .items

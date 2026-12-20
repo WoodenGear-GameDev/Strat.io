@@ -102,7 +102,6 @@ pub(crate) fn step_base_movements(
     }
     for (id, dx, dy) in push::compute_base_push_deltas(&all_disks, dt_sec, balance) {
         if let Some(base) = bases.get_mut(&id)
-            && !base.is_hive()
             && !matches!(base.motion, BaseMotion::Teleporting { .. })
         {
             base.x += dx;
@@ -114,7 +113,7 @@ pub(crate) fn step_base_movements(
     for ((&id, base), (old_x, old_y)) in bases.iter_mut().zip(old_positions) {
         let hq_level = base.grid.hq_level();
         let welzl_r = base.grid.welzl().radius;
-        if !base.is_hive() && !matches!(base.motion, BaseMotion::Teleporting { .. }) {
+        if !matches!(base.motion, BaseMotion::Teleporting { .. }) {
             step_mass_gravity(&mut base.x, &mut base.y, hq_level, welzl_r, dt_sec, balance);
         }
         let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(1.0);

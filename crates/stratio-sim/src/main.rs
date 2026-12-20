@@ -333,7 +333,7 @@ fn run_single_seed(
         events.clear();
         tick::step_tick_with_events(&mut world, TICK_DT_SEC, balance, Some(&mut events));
 
-        tracker.record_events(&events, &ai_state, match_sec);
+        tracker.record_events(&events, &ai_state);
         tracker.record_tick(&world, &ai_state, TICK_DT_SEC, balance);
         if let Some(log) = logger.as_deref_mut() {
             log.record_events(tick_num, match_sec, &events, &ai_state, balance);

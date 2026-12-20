@@ -226,7 +226,7 @@ pub fn build_player_snapshot(
 
 /// Собирает таблицу лидеров текущего матча (`~1` Гц, топ-10 по `score`).
 pub fn build_match_leaderboard(world: &WorldState) -> Vec<LeaderboardEntry> {
-    let mut list: Vec<&PlayerBase> = world.bases.values().filter(|b| !b.is_hive()).collect();
+    let mut list: Vec<&PlayerBase> = world.bases.values().collect();
     list.sort_by(|a, b| b.score.total_cmp(&a.score));
     list.into_iter()
         .take(10)

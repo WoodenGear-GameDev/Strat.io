@@ -68,7 +68,6 @@ lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 memory_ttl_sec = 40.0
 drone_power = [1.0, 2.2, 6.5]
 turret_power = [4.0, 7.5, 12.0]
-hive_min_defense_power = 24.0
 siege_win_ratio_range = [0.90, 1.25]
 retreat_scan_radius = 320.0
 retreat_power_ratio_range = [1.45, 2.00]
@@ -118,14 +117,12 @@ kite_step_px = 380.0
 attack_tp_calm_sec = 2.0
 attack_tp_post_turret_sec = 5.5
 teleport_jitter_px = 40.0
-# Пороги миссий отряда, волн, Аттракторов, Улья и обороны дома.
+# Пороги миссий отряда, волн, Аттракторов и обороны дома.
 siege_min_squad_drones = 3
 garrison_merge_min_drones = 4
 wave_ready_ratio_range = [0.35, 0.65]
 beacon_lv1_min_damaged_hp = 0.95
 beacon_cross_ring_max_dist = 1400.0
-hive_damaged_hp = 0.85
-hive_damaged_threshold_mult = 0.75
 defend_home_window_sec = 4.0
 mission_hold_rally_sec = 2.0
 

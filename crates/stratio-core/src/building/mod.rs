@@ -11,8 +11,8 @@ pub use actions::{
 };
 pub(crate) use actions::step_repairs;
 pub use costs::{
-    build_cost, can_start_repair, effective_energy_cap, energy_cap, income_per_sec,
-    repair_heal_amount, sell_refund, upgrade_cost,
+    build_cost, can_start_repair, energy_cap, income_per_sec, repair_heal_amount, sell_refund,
+    upgrade_cost,
 };
 pub use destruction::is_safe_to_sell;
 pub(crate) use destruction::{destroy_building, step_ruins};
