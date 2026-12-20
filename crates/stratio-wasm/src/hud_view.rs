@@ -33,7 +33,6 @@ pub struct ToolCostView {
 /// Контекстный блок карточки для выбранной Казармы.
 #[derive(Tsify, Serialize)]
 pub struct BarracksCardView {
-    pub paused: bool,
     pub drone_kind: u8,
     /// Сколько типов дронов открыто (`1..=3`: Рейдер / Стрелок / Титан).
     pub unlocked_drones: u8,
@@ -229,8 +228,7 @@ fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedC
         }
     };
 
-    let barracks = b.barracks_info().map(|(paused, kind)| BarracksCardView {
-        paused,
+    let barracks = b.barracks_drone().map(|kind| BarracksCardView {
         drone_kind: kind.to_u8(),
         unlocked_drones: b.level.min(3),
     });

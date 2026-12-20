@@ -246,8 +246,7 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
         .buildings()
         .iter()
         .map(|(&slot, b)| {
-            let (barracks_paused, barracks_drone) =
-                b.barracks_info().unwrap_or((false, DroneKind::Raider));
+            let barracks_drone = b.barracks_drone().unwrap_or(DroneKind::Raider);
             let turret_mode = encode_turret_mode(b.turret_mode().unwrap_or(TurretMode::Autocannon));
             BuildingSnapshot {
                 slot: encode_slot(slot),
@@ -262,7 +261,6 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
                     remaining_hp: r.remaining_hp,
                     hp_per_sec: r.hp_per_sec,
                 }),
-                barracks_paused,
                 barracks_drone: encode_drone_kind(barracks_drone),
                 turret_mode,
             }

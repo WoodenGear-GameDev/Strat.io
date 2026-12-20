@@ -20,7 +20,6 @@ export interface HudActions {
   onCardUpgrade(): void;
   onCardRepair(): void;
   onCardSell(): void;
-  onToggleBarracksPause(): void;
   onSetBarracksDrone(kind: number): void;
   onSetTurretMode(mode: number): void;
   onRespawn(): void;
@@ -71,7 +70,6 @@ export function createWasmHudActions(
     onCardUpgrade: mut(() => engine.card_upgrade()),
     onCardRepair: mut(() => engine.card_repair()),
     onCardSell: mut(() => engine.card_sell()),
-    onToggleBarracksPause: mut(() => engine.toggle_selected_barracks_pause()),
     onSetBarracksDrone: (kind) => mut(() => engine.set_selected_barracks_drone(kind))(),
     onSetTurretMode: (mode) => mut(() => engine.set_selected_turret_mode(mode))(),
     onRespawn: () => window.location.reload(),

@@ -475,17 +475,9 @@
   gap: 6px;
 }
 
-.hq-regen-btn,
-.barracks-pause-btn {
+.hq-regen-btn {
   width: 100%;
   min-height: 42px;
-}
-
-.barracks-pause-btn.paused {
-  background: var(--md-tertiary-container);
-  color: var(--md-on-tertiary-container);
-  border-color: var(--md-tertiary);
-  border-radius: 20px;
 }
 
 .barracks-units-row {

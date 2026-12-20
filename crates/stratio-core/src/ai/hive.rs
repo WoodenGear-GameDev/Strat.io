@@ -276,7 +276,7 @@ fn step_repair_and_regrow(
         .grid
         .buildings()
         .iter()
-        .filter_map(|(&slot, b)| b.barracks_info().map(|(_, drone)| (slot, b.level, drone)))
+        .filter_map(|(&slot, b)| b.barracks_drone().map(|drone| (slot, b.level, drone)))
         .collect();
 
     // Минимальный уровень Казармы для Стрелков читается из баланса (а не хардкодится).
@@ -293,7 +293,6 @@ fn step_repair_and_regrow(
             hive.id,
             GameCommand::SetBarracksMode {
                 slot,
-                paused: false,
                 drone_kind: DroneKind::Shooter,
             },
         ));

@@ -24,7 +24,6 @@ struct BuildingInput {
     is_selected: bool,
     hp_ratio: f32,
     turret_mode: u8,
-    barracks_paused: bool,
     barracks_drone: u8,
     is_repairing: bool,
     hq_upgrade_ready: bool,
@@ -47,8 +46,7 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
     let mut list = Vec::with_capacity(s.base.buildings().len() + s.base.ruins().len());
 
     for (&slot, b) in s.base.buildings() {
-        let (barracks_paused, barracks_drone) =
-            b.barracks_info().map_or((false, 0), |(p, d)| (p, d.to_u8()));
+        let barracks_drone = b.barracks_drone().map_or(0, |d| d.to_u8());
         list.push(make_building_view(
             s,
             BuildingInput {
@@ -61,7 +59,6 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                 is_selected: selected == Some(slot),
                 hp_ratio: hp_ratio(b.hp, b.max_hp),
                 turret_mode: b.turret_mode().map_or(0, |m| m.to_u8()),
-                barracks_paused,
                 barracks_drone,
                 is_repairing: b.repair.is_some(),
                 hq_upgrade_ready: b.kind == BuildingKind::Hq && hq_ready,
@@ -88,7 +85,6 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                         is_selected: false,
                         hp_ratio: hp_ratio(b.hp, b.max_hp),
                         turret_mode: b.turret_mode as u8,
-                        barracks_paused: b.barracks_paused,
                         barracks_drone: b.barracks_drone as u8,
                         is_repairing: b.repair.is_some(),
                         hq_upgrade_ready: false,
@@ -187,7 +183,6 @@ fn make_building_view(s: &ClientState, inp: BuildingInput) -> BuildingView {
         hp_ratio: inp.hp_ratio,
         turret_mode: inp.turret_mode,
         turret_angle: s.smoother.turret_angle(key),
-        barracks_paused: inp.barracks_paused,
         barracks_drone: inp.barracks_drone,
         repair_progress: if inp.is_repairing { inp.hp_ratio.max(0.05) } else { -1.0 },
         hit_flash,

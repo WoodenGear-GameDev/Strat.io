@@ -27,14 +27,11 @@ pub(crate) fn step_barracks_for_base(
         .collect();
 
     for slot in barracks_slots {
-        let Some((level, paused, drone_kind, spawn_timer_sec)) =
+        let Some((level, drone_kind, spawn_timer_sec)) =
             base.grid.barracks_spawn_timer_mut(slot)
         else {
             continue;
         };
-        if paused {
-            continue;
-        }
 
         let drone_spec = balance.drones.spec(drone_kind);
         let level_spec = balance.buildings.level(BuildingKind::Barracks, level);

@@ -35,7 +35,6 @@ pub enum GameCommand {
     },
     SetBarracksMode {
         slot: SlotId,
-        paused: bool,
         drone_kind: DroneKind,
     },
     SetTurretMode {
@@ -94,13 +93,9 @@ pub fn apply_command(
             building::start_repair(&mut base.grid, &mut base.economy, slot, balance)
         }
         GameCommand::Sell { slot } => apply_sell(world, player_id, slot, balance),
-        GameCommand::SetBarracksMode {
-            slot,
-            paused,
-            drone_kind,
-        } => {
+        GameCommand::SetBarracksMode { slot, drone_kind } => {
             let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;
-            building::set_barracks_mode(&mut base.grid, slot, paused, drone_kind, balance)
+            building::set_barracks_mode(&mut base.grid, slot, drone_kind, balance)
         }
         GameCommand::SetTurretMode { slot, mode } => {
             let base = world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?;

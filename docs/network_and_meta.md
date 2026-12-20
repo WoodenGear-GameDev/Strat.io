@@ -8,7 +8,7 @@
 
 ### Пакеты клиента (`ClientMsg`)
 - **`Join`:** `protocol_version: u16`, `join_token`. Первый обязательный пакет после открытия WS.
-- **`Build` / `Upgrade` / `Repair` / `Sell` / `SetBuildingMode`:** модификация базы в дискретных координатах `(q, r)` + подслот `Full | Rhombus(0..=2)` (для `SetBuildingMode`: режим Турели `0..=2` либо пауза + тип дрона Казармы), с клиентским `seq` для сверки предикта стройки.
+- **`Build` / `Upgrade` / `Repair` / `Sell` / `SetBuildingMode`:** модификация базы в дискретных координатах `(q, r)` + подслот `Full | Rhombus(0..=2)` (для `SetBuildingMode`: режим Турели `0..=2` либо тип дрона Казармы), с клиентским `seq` для сверки предикта стройки.
 - **`SquadOrder`:** единая цель отряда (`Point(x, y)` или `Entity(id)`).
 - **`SquadSetAutoReinforce(bool)`:** тумблер автоподкрепления.
 - **`SquadRecallHome`:** сброс внешней цели и возврат всех дронов в патруль базы.

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 6;
+pub const PROTOCOL_VERSION: u16 = 7;
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -153,11 +153,10 @@ pub enum ClientMsg {
     Repair { seq: u32, slot: NetSlot },
     /// Добровольная продажа модуля (с каскадом без возврата и без руин).
     Sell { seq: u32, slot: NetSlot },
-    /// Смена настроек Казармы: пауза и производимый тип дрона.
+    /// Смена производимого типа дрона в Казарме.
     SetBarracksMode {
         seq: u32,
         slot: NetSlot,
-        paused: bool,
         drone_kind: NetDroneKind,
     },
     /// Мгновенная смена режима Турели.

@@ -349,9 +349,7 @@ fn estimate_energy_drain(base: &PlayerBase, budget: &EnergyBudget, balance: &Bal
     let cfg = &balance.ai.base_build;
     let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
     for b in base.grid.buildings().values() {
-        if let Some((paused, drone_kind)) = b.barracks_info()
-            && !paused
-        {
+        if let Some(drone_kind) = b.barracks_drone() {
             let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
             let d_spec = balance.drones.spec(drone_kind);
             let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);

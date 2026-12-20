@@ -157,11 +157,10 @@ pub(crate) fn step_repairs(grid: &mut BaseGrid, dt_sec: f32) {
     }
 }
 
-/// Меняет настройки Казармы в слоте `slot`: паузу и производимый тип дрона.
+/// Меняет производимый тип дрона Казармы в слоте `slot`.
 pub fn set_barracks_mode(
     grid: &mut BaseGrid,
     slot: SlotId,
-    paused: bool,
     drone_kind: DroneKind,
     balance: &BalanceConfig,
 ) -> Result<(), ActionError> {
@@ -172,14 +171,12 @@ pub fn set_barracks_mode(
         return Err(ActionError::InvalidSlot);
     }
     let ModuleState::Barracks {
-        paused: ref mut b_paused,
         drone: ref mut b_drone,
         spawn_timer_sec: ref mut timer,
     } = building.state
     else {
         return Err(ActionError::InvalidSlot);
     };
-    *b_paused = paused;
     if *b_drone != drone_kind {
         *b_drone = drone_kind;
         *timer = 0.0;

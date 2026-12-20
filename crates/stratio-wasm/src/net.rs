@@ -46,7 +46,7 @@ pub enum PendingAction {
     Upgrade(SlotId),
     Repair(SlotId),
     Sell(SlotId),
-    SetBarracksMode(SlotId, bool, DroneKind),
+    SetBarracksMode(SlotId, DroneKind),
     SetTurretMode(SlotId, TurretMode),
 }
 
@@ -178,10 +178,9 @@ impl NetClient {
             PendingAction::Upgrade(slot) => ClientMsg::Upgrade { seq, slot: encode_slot(slot) },
             PendingAction::Repair(slot) => ClientMsg::Repair { seq, slot: encode_slot(slot) },
             PendingAction::Sell(slot) => ClientMsg::Sell { seq, slot: encode_slot(slot) },
-            PendingAction::SetBarracksMode(slot, paused, dk) => ClientMsg::SetBarracksMode {
+            PendingAction::SetBarracksMode(slot, dk) => ClientMsg::SetBarracksMode {
                 seq,
                 slot: encode_slot(slot),
-                paused,
                 drone_kind: encode_drone_kind(dk),
             },
             PendingAction::SetTurretMode(slot, mode) => ClientMsg::SetTurretMode {
@@ -324,8 +323,8 @@ impl NetClient {
                 PendingAction::Upgrade(s) => { let _ = building::upgrade(base, economy, s, balance); }
                 PendingAction::Repair(s) => { let _ = building::start_repair(base, economy, s, balance); }
                 PendingAction::Sell(s) => { let _ = building::sell(base, economy, s, balance); }
-                PendingAction::SetBarracksMode(s, p, d) => {
-                    let _ = building::set_barracks_mode(base, s, p, d, balance);
+                PendingAction::SetBarracksMode(s, d) => {
+                    let _ = building::set_barracks_mode(base, s, d, balance);
                 }
                 PendingAction::SetTurretMode(s, m) => {
                     let _ = building::set_turret_mode(base, s, m, balance);
@@ -427,7 +426,6 @@ fn apply_my_base_snapshot(entry: &BaseSnapshot, base: &mut BaseGrid, balance: &B
             let kind = decode_building_kind(b.kind);
             let state = match kind {
                 BuildingKind::Barracks => ModuleState::Barracks {
-                    paused: b.barracks_paused,
                     drone: decode_drone_kind(b.barracks_drone),
                     spawn_timer_sec: 0.0,
                 },

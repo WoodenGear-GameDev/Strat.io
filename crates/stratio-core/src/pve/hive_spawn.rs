@@ -126,7 +126,7 @@ fn seed_hive_outpost(
             } else {
                 DroneKind::Raider
             };
-            let _ = building::set_barracks_mode(grid, slot, false, drone_kind, balance);
+            let _ = building::set_barracks_mode(grid, slot, drone_kind, balance);
         }
     }
 

@@ -50,7 +50,6 @@ pub struct BuildingView {
     pub hp_ratio: f32,
     pub turret_mode: u8,
     pub turret_angle: f32,
-    pub barracks_paused: bool,
     pub barracks_drone: u8,
     pub repair_progress: f32,
     pub ruin_ratio: f32,

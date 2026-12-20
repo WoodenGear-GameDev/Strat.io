@@ -395,7 +395,6 @@ pub struct BotMacroConfig {
     pub escape_tp_estimate_dist_px: f32,
     pub escape_min_preservation: f32,
     pub early_no_reserve_buildings: usize,
-    pub barracks_resume_buffer: f32,
     pub barracks_adapt_interval_sec: f32,
     pub gen_stop_energy_ratio: f32,
     pub repair_hp_range: [f32; 2],

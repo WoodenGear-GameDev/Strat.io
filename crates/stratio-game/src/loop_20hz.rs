@@ -284,14 +284,12 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>
         ClientMsg::SetBarracksMode {
             seq,
             slot,
-            paused,
             drone_kind,
         } => (
             Some(seq),
             slot_req(slot).map(|slot| {
                 Some(GameCommand::SetBarracksMode {
                     slot,
-                    paused,
                     drone_kind: visibility::decode_drone_kind(drone_kind),
                 })
             }),

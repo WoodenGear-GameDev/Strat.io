@@ -250,7 +250,6 @@ impl ClientApp {
         }
     }
 
-    pub fn toggle_selected_barracks_pause(&mut self) -> bool { tactics::toggle_barracks_pause(&mut self.s) }
     pub fn set_selected_barracks_drone(&mut self, kind: u8) -> bool { tactics::set_barracks_drone(&mut self.s, kind) }
     pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool { tactics::set_turret_mode(&mut self.s, mode) }
 

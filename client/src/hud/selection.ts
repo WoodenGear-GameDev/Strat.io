@@ -13,7 +13,6 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
   const cardHpText = document.getElementById("card-hp-text") as HTMLSpanElement;
   const cardHpFill = document.getElementById("card-hp-fill") as HTMLDivElement;
   const cardBarracks = document.getElementById("card-barracks") as HTMLDivElement;
-  const btnBarracksPause = document.getElementById("btn-barracks-pause") as HTMLButtonElement;
   const droneKindBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-drone-kind]"));
   const cardTurret = document.getElementById("card-turret") as HTMLDivElement;
   const turretModeBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-turret-mode]"));
@@ -24,7 +23,6 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
   btnCardUpgrade.addEventListener("click", actions.onCardUpgrade);
   btnCardRepair.addEventListener("click", actions.onCardRepair);
   btnCardSell.addEventListener("click", actions.onCardSell);
-  btnBarracksPause.addEventListener("click", actions.onToggleBarracksPause);
   for (const btn of droneKindBtns) {
     const kind = Number(btn.dataset.droneKind);
     btn.addEventListener("click", () => actions.onSetBarracksDrone(kind));
@@ -52,8 +50,6 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
 
     cardBarracks.classList.toggle("hidden", !card.barracks);
     if (card.barracks) {
-      setText(btnBarracksPause, card.barracks.paused ? "▶ Пуск" : "⏸ Пауза");
-      btnBarracksPause.classList.toggle("active", card.barracks.paused);
       for (const btn of droneKindBtns) {
         const kind = Number(btn.dataset.droneKind);
         btn.classList.toggle("active", card.barracks.drone_kind === kind);

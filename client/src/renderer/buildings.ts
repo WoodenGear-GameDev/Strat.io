@@ -151,20 +151,12 @@ function drawBuildingDetails(
   }
 
   if (b.kind === 3) {
-    // Казарма: ромб-ангар + утопленный люк-силуэт выбранного дрона + `||` паузы.
+    // Казарма: ромб-ангар + утопленный люк-силуэт выбранного дрона.
     const hanger = [cx, cy - 16, cx + 16, cy, cx, cy + 16, cx - 16, cy];
     g.poly(hanger)
       .fill({ color: mine ? 0x284777 : 0x8f3644, alpha: 0.96 })
       .stroke({ width: 1.4, color: BODY_STROKE });
     drawBarracksHatch(g, cx, cy, b.barracks_drone, mine);
-    if (b.barracks_paused) {
-      g.circle(cx, cy, 11)
-        .fill({ color: 0x0e1013, alpha: 0.8 })
-        .rect(cx - 4.5, cy - 5, 3, 10)
-        .fill({ color: LEVEL_GOLD })
-        .rect(cx + 1.5, cy - 5, 3, 10)
-        .fill({ color: LEVEL_GOLD });
-    }
     return;
   }
 

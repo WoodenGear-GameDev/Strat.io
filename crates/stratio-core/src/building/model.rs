@@ -13,7 +13,6 @@ use crate::types::{BuildingKind, DroneKind, SlotId, TurretMode};
 pub enum ModuleState {
     Passive,
     Barracks {
-        paused: bool,
         drone: DroneKind,
         spawn_timer_sec: f32,
     },
@@ -63,7 +62,6 @@ impl Building {
     ) -> Self {
         let state = match kind {
             BuildingKind::Barracks => ModuleState::Barracks {
-                paused: false,
                 drone: DroneKind::Raider,
                 spawn_timer_sec: 0.0,
             },
@@ -85,10 +83,10 @@ impl Building {
         }
     }
 
-    /// Возвращает настройки Казармы `(paused, drone)`, если этот модуль — Казарма.
-    pub fn barracks_info(&self) -> Option<(bool, DroneKind)> {
+    /// Возвращает производимый тип дрона Казармы, если этот модуль — Казарма.
+    pub fn barracks_drone(&self) -> Option<DroneKind> {
         match self.state {
-            ModuleState::Barracks { paused, drone, .. } => Some((paused, drone)),
+            ModuleState::Barracks { drone, .. } => Some(drone),
             _ => None,
         }
     }
@@ -219,15 +217,14 @@ impl BaseGrid {
     pub(crate) fn barracks_spawn_timer_mut(
         &mut self,
         slot: SlotId,
-    ) -> Option<(u8, bool, DroneKind, &mut f32)> {
+    ) -> Option<(u8, DroneKind, &mut f32)> {
         let b = self.buildings.get_mut(&slot)?;
         let level = b.level;
         match b.state {
             ModuleState::Barracks {
-                paused,
                 drone,
                 ref mut spawn_timer_sec,
-            } => Some((level, paused, drone, spawn_timer_sec)),
+            } => Some((level, drone, spawn_timer_sec)),
             _ => None,
         }
     }

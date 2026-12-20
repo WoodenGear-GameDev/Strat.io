@@ -41,8 +41,7 @@ escape_tp_reserve_ratio = 0.80
 escape_tp_estimate_dist_px = 500.0
 escape_min_preservation = 0.05
 early_no_reserve_buildings = 6
-# Гистерезис снятия Казарм с паузы, адаптация состава дронов, ремонт и стоп лишних генераторов.
-barracks_resume_buffer = 25.0
+# Адаптация состава дронов, ремонт и стоп лишних генераторов.
 barracks_adapt_interval_sec = 6.0
 gen_stop_energy_ratio = 0.80
 repair_hp_range = [0.45, 0.88]

@@ -1,6 +1,6 @@
-//! Экономическая поддержка базы PvP-бота: пауза/снятие Казарм с гистерезисом,
-//! приоритетный ремонт, ворота апгрейда Ядра и адаптация состава дронов Казарм
-//! строго по видимой разведке из `&BotView` и предвычисленному `&EnergyBudget`.
+//! Экономическая поддержка базы PvP-бота: приоритетный ремонт, ворота апгрейда Ядра
+//! и адаптация состава дронов Казарм строго по видимой разведке из `&BotView`
+//! и предвычисленному `&EnergyBudget`.
 
 use crate::building;
 use crate::command::GameCommand;
@@ -17,7 +17,6 @@ struct BarracksEntry {
     slot: SlotId,
     level: u8,
     drone: DroneKind,
-    paused: bool,
 }
 
 /// Кандидат на ремонт с вычисленным приоритетом.
@@ -26,7 +25,7 @@ struct RepairCandidate {
     score: f32,
 }
 
-/// Выбирает до одной команды поддержки базы (пауза Казармы, ремонт, апгрейд Ядра или смена дронов).
+/// Выбирает до одной команды поддержки базы (ремонт, апгрейд Ядра или смена дронов).
 /// Возвращает `(GameCommand, is_upgrade)`, где `is_upgrade == true` включает паузу инструмента апгрейда.
 pub fn pick_action(
     view: &BotView<'_>,
@@ -37,22 +36,17 @@ pub fn pick_action(
 ) -> Option<(GameCommand, bool)> {
     let base = view.me;
 
-    // 1. Пауза / снятие с паузы Казарм с обязательным порогом `energy >= reserve + buffer`.
-    if let Some(cmd) = pick_barracks_pause(base, budget, balance) {
-        return Some((cmd, false));
-    }
-
-    // 2. Приоритетный ремонт повреждённых зданий (в бою только Ядро, Узлы и при высоком `preservation` — Турели).
+    // 1. Приоритетный ремонт повреждённых зданий (в бою только Ядро, Узлы и при высоком `preservation` — Турели).
     if let Some(cmd) = pick_repair_action(base, budget, arch, balance) {
         return Some((cmd, false));
     }
 
-    // 3. Апгрейд Ядра (`Lv1 -> Lv2 -> Lv3`) при прохождении ворот числа зданий.
+    // 2. Апгрейд Ядра (`Lv1 -> Lv2 -> Lv3`) при прохождении ворот числа зданий.
     if let Some(cmd) = pick_hq_upgrade(base, budget, arch, balance) {
         return Some((cmd, true));
     }
 
-    // 4. Периодическая адаптация состава дронов в Казармах по видимой разведке врага (`6.0` с).
+    // 3. Периодическая адаптация состава дронов в Казармах по видимой разведке врага (`6.0` с).
     if mem.barracks_adapt_timer_sec <= 0.0 {
         mem.barracks_adapt_timer_sec = balance.ai.base_build.barracks_adapt_interval_sec;
         if let Some(cmd) = pick_barracks_drone_mode(view, arch, balance) {
@@ -60,50 +54,6 @@ pub fn pick_action(
         }
     }
 
-    None
-}
-
-/// Ставит Казармы на паузу при боевом голоде турелей и снимает строго при `energy >= reserve + buffer`.
-fn pick_barracks_pause(
-    base: &PlayerBase,
-    budget: &EnergyBudget,
-    balance: &BalanceConfig,
-) -> Option<GameCommand> {
-    let has_turrets = base.grid.count_kind(BuildingKind::Turret) > 0;
-    let energy = base.economy.energy();
-    if budget.in_combat && has_turrets && energy < budget.reserve {
-        let active = base.grid.buildings().iter().find_map(|(&slot, b)| {
-            let (paused, drone_kind) = b.barracks_info()?;
-            (!paused).then_some((slot, drone_kind))
-        });
-        if let Some((slot, drone_kind)) = active {
-            return Some(GameCommand::SetBarracksMode {
-                slot,
-                paused: true,
-                drone_kind,
-            });
-        }
-    }
-
-    // В бою буфер снятия с паузы удваивается, но порог `reserve + buffer` обязателен всегда.
-    let buffer = if budget.in_combat {
-        balance.ai.base_build.barracks_resume_buffer * 2.0
-    } else {
-        balance.ai.base_build.barracks_resume_buffer
-    };
-    if energy >= budget.reserve + buffer {
-        let paused = base.grid.buildings().iter().find_map(|(&slot, b)| {
-            let (is_paused, drone_kind) = b.barracks_info()?;
-            is_paused.then_some((slot, drone_kind))
-        });
-        if let Some((slot, drone_kind)) = paused {
-            return Some(GameCommand::SetBarracksMode {
-                slot,
-                paused: false,
-                drone_kind,
-            });
-        }
-    }
     None
 }
 
@@ -208,12 +158,11 @@ fn pick_barracks_drone_mode(
         .buildings()
         .iter()
         .filter_map(|(&slot, b)| {
-            let (paused, drone) = b.barracks_info()?;
+            let drone = b.barracks_drone()?;
             Some(BarracksEntry {
                 slot,
                 level: b.level,
                 drone,
-                paused,
             })
         })
         .collect();
@@ -268,7 +217,6 @@ fn pick_barracks_drone_mode(
         if best_kind != entry.drone {
             return Some(GameCommand::SetBarracksMode {
                 slot: entry.slot,
-                paused: entry.paused,
                 drone_kind: best_kind,
             });
         }

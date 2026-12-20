@@ -142,7 +142,6 @@ pub struct BuildingSnapshot {
     pub energy_invested: f32,
     pub essence_invested: f32,
     pub repair: Option<RepairSnapshot>,
-    pub barracks_paused: bool,
     pub barracks_drone: NetDroneKind,
     pub turret_mode: NetTurretMode,
 }
