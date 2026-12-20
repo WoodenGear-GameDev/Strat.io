@@ -17,6 +17,10 @@ use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDron
 
 /// Шаг поворота угла патрульной разведки кольца (в радианах, ~54°).
 const SCOUT_ANGLE_STEP_RAD: f32 = 0.95;
+/// Фиксированные базовые веса статических миссий отряда (для сравнения и гистерезиса переключения).
+const DEFEND_HOME_SCORE: f32 = 100.0;
+const SCOUT_MISSION_SCORE: f32 = 1.5;
+const RALLY_MISSION_SCORE: f32 = 0.5;
 
 /// 6 миссий отряда PvP-бота.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -62,7 +66,7 @@ pub fn pick_action(
         let center = squad_centroid(&squad_drones, base);
         let max_depth = max_inner_ring_depth(arch, balance);
         if center.x.hypot(center.y) < min_border - max_depth {
-            return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
+            return recall_to_rally(base, mem, balance);
         }
     }
 
@@ -83,7 +87,7 @@ pub fn pick_action(
             SquadMission::SiegeBase { .. } | SquadMission::RaidHive { .. }
         ) && squad_supply < tac.siege_min_squad_drones;
         if enemy_local > my_power * retreat_ratio || siege_depleted {
-            return recall_to_rally(base, mem, tac.mission_hold_rally_sec);
+            return recall_to_rally(base, mem, balance);
         }
     }
 
@@ -92,7 +96,7 @@ pub fn pick_action(
     let desired = if do_urgent_defend {
         MissionChoice {
             mission: SquadMission::DefendHome,
-            score: 100.0,
+            score: DEFEND_HOME_SCORE,
         }
     } else {
         evaluate_best_mission(view, mem, arch, balance)
@@ -110,10 +114,7 @@ pub fn pick_action(
     };
 
     if should_switch {
-        mem.mission = desired.mission;
-        mem.mission_score = desired.score;
-        mem.mission_hold_sec = mission_hold_duration(desired.mission, balance);
-        mem.last_order_age_sec = tac.order_antispam_sec;
+        set_mission(mem, desired.mission, desired.score, balance);
     }
 
     // 4. Синхронизация флага `SquadSetAutoReinforce` (строго по `BotView` + `seen_bases`).
@@ -164,7 +165,7 @@ fn evaluate_best_mission(
 
     let mut best = MissionChoice {
         mission: SquadMission::Rally,
-        score: 0.5,
+        score: RALLY_MISSION_SCORE,
     };
     if !mem.combat_ready && !in_field {
         return best;
@@ -281,7 +282,7 @@ fn evaluate_best_mission(
     if can_scout && best.score < 1.6 {
         best = MissionChoice {
             mission: SquadMission::Scout,
-            score: 1.5,
+            score: SCOUT_MISSION_SCORE,
         };
     }
 
@@ -357,10 +358,9 @@ fn execute_mission(
 fn recall_to_rally(
     base: &PlayerBase,
     mem: &mut BotMemory,
-    rally_hold_sec: f32,
+    balance: &BalanceConfig,
 ) -> Option<(GameCommand, bool)> {
-    mem.mission = SquadMission::Rally;
-    mem.mission_hold_sec = rally_hold_sec;
+    set_mission(mem, SquadMission::Rally, RALLY_MISSION_SCORE, balance);
     if base.squad.auto_reinforce {
         Some((GameCommand::SquadSetAutoReinforce { enabled: false }, false))
     } else if !matches!(base.squad.order, SquadOrder::None) {
@@ -368,6 +368,19 @@ fn recall_to_rally(
     } else {
         None
     }
+}
+
+/// Единая точка смены миссии отряда: синхронно обновляет миссию, её вес, таймер удержания и антиспам.
+fn set_mission(
+    mem: &mut BotMemory,
+    mission: SquadMission,
+    score: f32,
+    balance: &BalanceConfig,
+) {
+    mem.mission = mission;
+    mem.mission_score = score;
+    mem.mission_hold_sec = mission_hold_duration(mission, balance);
+    mem.last_order_age_sec = balance.ai.tactics.order_antispam_sec;
 }
 
 fn issue_point_order(
