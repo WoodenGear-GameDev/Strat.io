@@ -18,6 +18,16 @@ pub struct HeartbeatPayload {
     pub players_online: u32,
 }
 
+/// Тело `POST /internal/match-result` от игровой ноды `stratio-game` к `stratio-meta`.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct MatchResultPayload {
+    pub account_id: i64,
+    pub score: i64,
+    pub survival_sec: i64,
+    pub kills: i64,
+    pub buildings_destroyed: i64,
+}
+
 /// Полезная нагрузка подписанного JWT-токена `join_token`, который `stratio-meta` выдаёт клиенту,
 /// а `stratio-game` проверяет при входе в комнату.
 #[derive(Clone, Debug, Serialize, Deserialize)]

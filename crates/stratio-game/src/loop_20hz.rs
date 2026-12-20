@@ -5,6 +5,8 @@
 //! - сетевое поле `last_ack_seq` хранится здесь в `ClientSession`, не загрязняя `PlayerBase`.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use stratio_core::BalanceConfig;
@@ -13,9 +15,10 @@ use stratio_core::command::{self, GameCommand};
 use stratio_core::tick;
 use stratio_core::types::ActionError;
 use stratio_core::world::WorldState;
-use stratio_protocol::{ClientMsg, ErrorCode, ServerMsg};
+use stratio_protocol::{ClientMsg, ErrorCode, MatchResultPayload, ServerMsg};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::meta_client::MetaClient;
 use crate::outbound::{self, ClientReceiver, ClientSender};
 use crate::visibility;
 
@@ -34,26 +37,37 @@ const SLOW_TICK_THROTTLE: Duration = Duration::from_secs(2);
 pub enum RoomEvent {
     Join {
         nickname: String,
+        account_id: Option<i64>,
         reply: oneshot::Sender<Result<(u32, ClientReceiver), ErrorCode>>,
     },
     ClientPacket { player_id: u32, msg: ClientMsg },
     Disconnect { player_id: u32 },
 }
 
-/// Серверная сессия одного живого игрока (исходящие каналы и подтверждённый `seq` предикта).
+/// Серверная сессия одного живого игрока (исходящие каналы, `account_id` и `last_ack_seq` предикта).
 struct ClientSession {
     sender: ClientSender,
     last_ack_seq: u32,
+    account_id: Option<i64>,
 }
 
 /// Запускает фоновую задачу цикла `20` Гц для комнаты `room_id = 0`.
-pub fn spawn_room_loop(balance: BalanceConfig) -> mpsc::Sender<RoomEvent> {
+pub fn spawn_room_loop(
+    balance: BalanceConfig,
+    players_online: Arc<AtomicU32>,
+    meta_client: Option<MetaClient>,
+) -> mpsc::Sender<RoomEvent> {
     let (tx, rx) = mpsc::channel(ROOM_EVENTS_CAP);
-    tokio::spawn(run_room_loop(balance, rx));
+    tokio::spawn(run_room_loop(balance, rx, players_online, meta_client));
     tx
 }
 
-async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>) {
+async fn run_room_loop(
+    balance: BalanceConfig,
+    mut rx: mpsc::Receiver<RoomEvent>,
+    players_online: Arc<AtomicU32>,
+    meta_client: Option<MetaClient>,
+) {
     let match_seed = generate_room_seed();
     let mut world = WorldState::with_seed(&balance, match_seed);
     let mut ai = AiState::with_seed(&balance, match_seed);
@@ -105,7 +119,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
 
                 // Фаза 6: `GameOver`, персональные снапшоты по туману войны и таблица лидеров.
                 let t_snap = Instant::now();
-                send_game_overs(&mut world, &mut clients);
+                send_game_overs(&mut world, &mut clients, &players_online, meta_client.as_ref());
                 broadcast_snapshots(&world, &clients, &balance);
                 if world.tick % LEADERBOARD_EVERY_TICKS == 0 {
                     broadcast_leaderboard(&world, &clients);
@@ -134,6 +148,8 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
                     &mut pending_packets,
                     &balance,
                     server_tps,
+                    &players_online,
+                    meta_client.as_ref(),
                 );
             }
             else => break,
@@ -141,6 +157,7 @@ async fn run_room_loop(balance: BalanceConfig, mut rx: mpsc::Receiver<RoomEvent>
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_event(
     event: RoomEvent,
     world: &mut WorldState,
@@ -148,9 +165,15 @@ fn handle_event(
     pending_packets: &mut Vec<(u32, ClientMsg)>,
     balance: &BalanceConfig,
     server_tps: f32,
+    players_online: &AtomicU32,
+    meta_client: Option<&MetaClient>,
 ) {
     match event {
-        RoomEvent::Join { nickname, reply } => {
+        RoomEvent::Join {
+            nickname,
+            account_id,
+            reply,
+        } => {
             let Some(player_id) = world.add_player(nickname, balance) else {
                 let _ = reply.send(Err(ErrorCode::RoomFull));
                 return;
@@ -161,8 +184,10 @@ fn handle_event(
                 ClientSession {
                     sender,
                     last_ack_seq: 0,
+                    account_id,
                 },
             );
+            players_online.store(clients.len() as u32, Ordering::Relaxed);
             let _ = reply.send(Ok((player_id, receiver)));
         }
         RoomEvent::ClientPacket { player_id, msg } => {
@@ -183,8 +208,22 @@ fn handle_event(
             pending_packets.push((player_id, msg));
         }
         RoomEvent::Disconnect { player_id } => {
+            if let Some(session) = clients.remove(&player_id) {
+                if let Some(account_id) = session.account_id
+                    && let Some(meta) = meta_client
+                    && let Some(base) = world.bases.get(&player_id)
+                {
+                    meta.send_match_result(MatchResultPayload {
+                        account_id,
+                        score: base.score.round().max(0.0) as i64,
+                        survival_sec: base.survival_sec.round().max(0.0) as i64,
+                        kills: base.kills as i64,
+                        buildings_destroyed: base.buildings_destroyed as i64,
+                    });
+                }
+                players_online.store(clients.len() as u32, Ordering::Relaxed);
+            }
             command::remove_player(world, player_id);
-            clients.remove(&player_id);
         }
     }
 }
@@ -306,11 +345,29 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>
     }
 }
 
-fn send_game_overs(world: &mut WorldState, clients: &mut HashMap<u32, ClientSession>) {
+fn send_game_overs(
+    world: &mut WorldState,
+    clients: &mut HashMap<u32, ClientSession>,
+    players_online: &AtomicU32,
+    meta_client: Option<&MetaClient>,
+) {
     for ev in world.combat.take_game_overs() {
-        // Удаляем погибшего игрока из `clients`, чтобы не слать ему пустые снапшоты 20 раз/с;
+        // Удаляем погибшего игрока из `clients`, чтобы не слать ему пустые снапшоты 20 раз/с
+        // и не отправить повторный `match-result` при последующем `Disconnect`;
         // `ws.rs` гарантированно дочитает `GameOver` из `control_rx` перед закрытием сокета.
         if let Some(session) = clients.remove(&ev.player_id) {
+            players_online.store(clients.len() as u32, Ordering::Relaxed);
+            if let Some(account_id) = session.account_id
+                && let Some(meta) = meta_client
+            {
+                meta.send_match_result(MatchResultPayload {
+                    account_id,
+                    score: ev.score as i64,
+                    survival_sec: ev.survival_sec as i64,
+                    kills: ev.kills as i64,
+                    buildings_destroyed: ev.buildings_destroyed as i64,
+                });
+            }
             let msg = ServerMsg::GameOver {
                 score: ev.score,
                 survival_sec: ev.survival_sec,

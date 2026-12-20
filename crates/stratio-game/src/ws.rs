@@ -19,6 +19,12 @@ pub const MAX_WS_FRAME_BYTES: usize = 4096;
 /// Максимальное время ожидания первого пакета `Join` после открытия WebSocket.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Личность игрока, подтверждённая при рукопожатии `ClientMsg::Join`.
+struct JoinIdentity {
+    nickname: String,
+    account_id: Option<i64>,
+}
+
 /// Жизненный цикл одного подключённого клиента от рукопожатия `Join` до отключения.
 pub async fn handle_socket(
     mut socket: WebSocket,
@@ -26,7 +32,7 @@ pub async fn handle_socket(
     dev_bypass_auth: bool,
     internal_secret: Option<Arc<str>>,
 ) {
-    let Some(nickname) =
+    let Some(identity) =
         perform_handshake(&mut socket, dev_bypass_auth, internal_secret.as_deref()).await
     else {
         return;
@@ -35,7 +41,8 @@ pub async fn handle_socket(
     let (reply_tx, reply_rx) = oneshot::channel();
     if room_tx
         .send(RoomEvent::Join {
-            nickname,
+            nickname: identity.nickname,
+            account_id: identity.account_id,
             reply: reply_tx,
         })
         .await
@@ -124,7 +131,7 @@ async fn perform_handshake(
     socket: &mut WebSocket,
     dev_bypass_auth: bool,
     internal_secret: Option<&str>,
-) -> Option<String> {
+) -> Option<JoinIdentity> {
     let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let bytes = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -157,13 +164,26 @@ async fn perform_handshake(
     }
 
     if dev_bypass_auth {
+        // Даже при включённом `DEV_BYPASS_AUTH` сначала пробуем разобрать валидный JWT из лобби,
+        // а если пришёл сырой ник (`?dev=1`), используем его напрямую как гостя.
+        if let Some(secret) = internal_secret
+            && let Ok(claims) = stratio_protocol::verify_join_token(&join_token, secret)
+        {
+            return Some(JoinIdentity {
+                nickname: claims.nickname,
+                account_id: claims.account_id,
+            });
+        }
         let trimmed = join_token.trim();
         let nickname = if trimmed.is_empty() {
             "Player".to_string()
         } else {
             trimmed.chars().take(24).collect()
         };
-        return Some(nickname);
+        return Some(JoinIdentity {
+            nickname,
+            account_id: None,
+        });
     }
 
     let Some(secret) = internal_secret else {
@@ -174,7 +194,10 @@ async fn perform_handshake(
         send_error(socket, ErrorCode::Unauthorized).await;
         return None;
     };
-    Some(claims.nickname)
+    Some(JoinIdentity {
+        nickname: claims.nickname,
+        account_id: claims.account_id,
+    })
 }
 
 /// Отправляет разовый `ServerMsg::ActionError` перед закрытием соединения.

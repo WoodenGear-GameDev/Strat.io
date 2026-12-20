@@ -39,7 +39,7 @@ export function createWasmHudActions(
   engine: ClientApp,
   flushOutgoing: () => void,
   syncNow: () => void,
-  extra?: Partial<Pick<HudActions, "onGoLobby" | "onRegisterFromGameOver" | "isGuest">>,
+  extra?: Partial<Pick<HudActions, "onRespawn" | "onGoLobby" | "onRegisterFromGameOver" | "isGuest">>,
 ): HudActions {
   const act = (fn: () => void, flush = false) => () => {
     fn();

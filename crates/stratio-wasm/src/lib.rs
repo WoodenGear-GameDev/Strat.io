@@ -42,9 +42,9 @@ impl ClientApp {
 
     // --- Сеть ---
 
-    pub fn enable_online(&mut self, nickname: &str) {
+    pub fn enable_online(&mut self, nickname: &str, join_token: &str) {
         self.s.reset_match();
-        self.s.net.start_online(nickname);
+        self.s.net.start_online(nickname, join_token);
     }
 
     pub fn on_disconnect(&mut self) {

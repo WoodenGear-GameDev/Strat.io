@@ -19,8 +19,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 /// Дефолтный адрес локального мета-сервера (docs/network_and_meta.md §5).
 const DEFAULT_ADDR: &str = "127.0.0.1:8080";
-/// Дефолтный origin локального Vite-клиента для `AllowOrigin` с `credentials: true`.
-const DEFAULT_CORS_ORIGIN: &str = "http://127.0.0.1:5173";
+/// Дефолтные origin локального Vite-клиента для `AllowOrigin` с `credentials: true`.
+const DEFAULT_CORS_ORIGINS: &str = "http://127.0.0.1:5173,http://localhost:5173";
 
 #[tokio::main]
 async fn main() {
@@ -36,12 +36,19 @@ async fn main() {
         .expect("не удалось создать таблицы SQLite");
 
     let cors_origin =
-        std::env::var("CORS_ORIGIN").unwrap_or_else(|_| DEFAULT_CORS_ORIGIN.to_string());
-    let allowed_origin = HeaderValue::from_str(&cors_origin)
-        .expect("некорректное значение CORS_ORIGIN для HTTP-заголовка");
-    // Явный AllowOrigin + allow_credentials(true): `permissive()` запрещён, т.к. ломает HttpOnly cookie.
+        std::env::var("CORS_ORIGIN").unwrap_or_else(|_| DEFAULT_CORS_ORIGINS.to_string());
+    let allowed_origins: Vec<HeaderValue> = cors_origin
+        .split(',')
+        .map(str::trim)
+        .filter(|origin| !origin.is_empty())
+        .map(|origin| {
+            HeaderValue::from_str(origin)
+                .expect("некорректное значение CORS_ORIGIN для HTTP-заголовка")
+        })
+        .collect();
+    // Явный список AllowOrigin + allow_credentials(true): `permissive()` запрещён, т.к. ломает HttpOnly cookie.
     let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::exact(allowed_origin))
+        .allow_origin(AllowOrigin::list(allowed_origins))
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_headers([header::CONTENT_TYPE])
         .allow_credentials(true);

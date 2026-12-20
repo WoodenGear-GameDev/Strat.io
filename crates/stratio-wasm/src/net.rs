@@ -120,12 +120,12 @@ impl NetClient {
         }
     }
 
-    pub fn start_online(&mut self, nickname: &str) {
+    pub fn start_online(&mut self, nickname: &str, join_token: &str) {
         self.reset_state(NetSession::Joining);
         self.my_nickname = nickname.to_string();
         self.push_raw(&ClientMsg::Join {
             protocol_version: PROTOCOL_VERSION,
-            join_token: nickname.to_string(),
+            join_token: join_token.to_string(),
         });
     }
 

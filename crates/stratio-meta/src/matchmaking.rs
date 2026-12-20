@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 #[cfg(debug_assertions)]
 use stratio_protocol::DEFAULT_DEV_SECRET;
-use stratio_protocol::{HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims};
+use stratio_protocol::{
+    HeartbeatPayload, INTERNAL_SECRET_HEADER, JoinTokenClaims, MatchResultPayload,
+};
 use tokio::sync::RwLock;
 
 use crate::auth::{self, error_response};
@@ -53,15 +55,6 @@ struct MatchmakingState {
     internal_secret: String,
 }
 
-/// Входное тело для `POST /internal/match-result` от игровой ноды `stratio-game`.
-#[derive(Deserialize)]
-struct MatchResultPayload {
-    account_id: i64,
-    score: i64,
-    survival_sec: i64,
-    kills: i64,
-    buildings_destroyed: i64,
-}
 /// Входное тело для `POST /api/join` (для гостя можно передать `nickname`).
 #[derive(Deserialize, Default)]
 struct JoinPayload {

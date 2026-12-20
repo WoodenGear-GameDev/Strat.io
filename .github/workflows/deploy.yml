@@ -47,10 +47,10 @@ jobs:
           npm ci
           npm run build
 
-      - name: Build game server binary (release)
+      - name: Build server binaries (release)
         run: |
-          cargo build --release -p stratio-game
-          strip target/release/stratio-game
+          cargo build --release -p stratio-game -p stratio-meta
+          strip target/release/stratio-game target/release/stratio-meta
 
       - name: Package deploy bundle
         run: |
@@ -58,6 +58,7 @@ jobs:
           mkdir -p deploy-bundle/bin deploy-bundle/client
           # Имя game-node сохраняем под существующий ExecStart=/opt/stratio/bin/game-node на VPS.
           cp target/release/stratio-game deploy-bundle/bin/game-node
+          cp target/release/stratio-meta deploy-bundle/bin/meta-server
           cp -r client/dist deploy-bundle/client/dist
           tar -czf stratio-bundle.tar.gz -C deploy-bundle .
 
@@ -73,14 +74,12 @@ jobs:
             exit 1
           fi
           PORT="${VPS_PORT:-22}"
-          mkdir -p "$HOME/.ssh"
-          chmod 700 "$HOME/.ssh"
+          mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
           printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' > "$HOME/.ssh/deploy_key"
           chmod 600 "$HOME/.ssh/deploy_key"
           ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> "$HOME/.ssh/known_hosts" 2>/dev/null || true
 
-          KEY="$HOME/.ssh/deploy_key"
-          COMMON_OPTS="-i $KEY -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          COMMON_OPTS="-i $HOME/.ssh/deploy_key -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
           scp $COMMON_OPTS -P "$PORT" stratio-bundle.tar.gz "${VPS_USER}@${VPS_HOST}:/tmp/stratio-bundle.tar.gz"
 
           ssh $COMMON_OPTS -p "$PORT" "${VPS_USER}@${VPS_HOST}" '
@@ -92,15 +91,18 @@ jobs:
 
             install -m 0755 /opt/stratio/staging/bin/game-node /opt/stratio/bin/game-node.new
             mv -f /opt/stratio/bin/game-node.new /opt/stratio/bin/game-node
+            install -m 0755 /opt/stratio/staging/bin/meta-server /opt/stratio/bin/meta-server.new
+            mv -f /opt/stratio/bin/meta-server.new /opt/stratio/bin/meta-server
 
             mkdir -p /opt/stratio/client/dist
             find /opt/stratio/client/dist -mindepth 1 -delete
             cp -r /opt/stratio/staging/client/dist/. /opt/stratio/client/dist/
             rm -rf /opt/stratio/staging
 
-            systemctl restart stratio-game
+            systemctl restart stratio-meta stratio-game
             sleep 2
-            systemctl is-active --quiet stratio-game
+            systemctl is-active --quiet stratio-meta stratio-game
+            curl -fsS http://127.0.0.1:8080/health >/dev/null
             curl -fsS http://127.0.0.1:8081/health >/dev/null
-            echo "Deploy successful: stratio-game is healthy"
+            echo "Deploy successful: stratio-meta and stratio-game are healthy"
           '

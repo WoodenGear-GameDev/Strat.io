@@ -7,6 +7,7 @@ import { Application } from "pixi.js";
 import { mountHudPanel } from "./hud";
 import { createWasmHudActions } from "./hud/bridge";
 import { mountLobby, type LobbyHandle, type StartMatchPayload } from "./lobby";
+import { joinGame } from "./lobby/api";
 import { mountMinimap } from "./renderer/minimap";
 import { mountStage } from "./renderer/stage";
 import { connectGameSocket, type GameSocketHandle } from "./transport/ws";
@@ -46,6 +47,8 @@ async function bootstrap(): Promise<void> {
   let socket: GameSocketHandle | null = null;
   let inMatch = false;
   let currentIsGuest = true;
+  let lastMatchPayload: StartMatchPayload | null = null;
+  let respawning = false;
   let hudBridge: ReturnType<typeof mountHudPanel> | null = null;
   let lobby: LobbyHandle | null = null;
 
@@ -68,6 +71,7 @@ async function bootstrap(): Promise<void> {
   const startMatch = (payload?: StartMatchPayload): void => {
     socket?.close();
     inMatch = true;
+    lastMatchPayload = payload ?? null;
     currentIsGuest = payload?.isGuest ?? true;
     setMatchUiVisible(true);
     lobby?.hide();
@@ -106,9 +110,35 @@ async function bootstrap(): Promise<void> {
     lobby?.show(openRegister);
   };
 
+  const respawnMatch = (): void => {
+    if (respawning) return;
+    if (!lastMatchPayload) {
+      startMatch();
+      return;
+    }
+    const prev = lastMatchPayload;
+    respawning = true;
+    void joinGame(prev.isGuest ? prev.nickname : undefined)
+      .then((join) => {
+        startMatch({
+          wsUrl: join.ws_url,
+          joinToken: join.join_token,
+          nickname: prev.nickname,
+          isGuest: prev.isGuest,
+        });
+      })
+      .catch(() => {
+        returnToLobby(false);
+      })
+      .finally(() => {
+        respawning = false;
+      });
+  };
+
   stage.setOnHudDirty(syncAll);
   hudBridge = mountHudPanel(
     createWasmHudActions(engine, flushOutgoing, syncAll, {
+      onRespawn: respawnMatch,
       onGoLobby: () => returnToLobby(false),
       onRegisterFromGameOver: () => returnToLobby(true),
       isGuest: () => currentIsGuest,

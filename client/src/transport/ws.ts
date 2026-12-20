@@ -35,8 +35,8 @@ export function connectGameSocket(
   const params = new URLSearchParams(window.location.search);
   const wsUrl = config?.wsUrl || params.get("ws") || defaultWsUrl();
   const nickname = config?.nickname || params.get("name") || `Player_${Math.floor(Math.random() * 900 + 100)}`;
-  // Токен принимается в контракте уже сейчас и будет отправлен в `Join` на этапе Стыка 2.
-  void config?.joinToken;
+  // В боевом режиме отправляем подписанный JWT из `POST /api/join`, в `?dev=1` — сырой ник.
+  const joinToken = config?.joinToken || nickname;
 
   callbacks.onStatus(`Подключение к ${wsUrl}...`);
   const ws = new WebSocket(wsUrl);
@@ -54,7 +54,7 @@ export function connectGameSocket(
   let pingTimer: number | undefined;
 
   ws.addEventListener("open", () => {
-    engine.enable_online(nickname);
+    engine.enable_online(nickname, joinToken);
     flushOutgoing();
     callbacks.onStatus(null);
     callbacks.onTitle(`Stratio | ${nickname}`);
