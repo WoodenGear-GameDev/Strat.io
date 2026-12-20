@@ -16,9 +16,10 @@ export interface GameSocketConfig {
 }
 
 export interface SocketCallbacks {
+  onReady(): void;
   onStatus(text: string | null): void;
   onTitle(title: string): void;
-  onDisconnect(): void;
+  onDisconnect(wasReady: boolean, reason?: string): void;
 }
 
 /** Управление открытым WebSocket-соединением. */
@@ -52,6 +53,8 @@ export function connectGameSocket(
   };
 
   let pingTimer: number | undefined;
+  let ready = false;
+  let lastError: string | undefined;
 
   ws.addEventListener("open", () => {
     engine.enable_online(nickname, joinToken);
@@ -70,9 +73,14 @@ export function connectGameSocket(
     if (!(event.data instanceof ArrayBuffer)) {
       return;
     }
-    engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
+    const changed = engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
+    if (changed && !ready) {
+      ready = true;
+      callbacks.onReady();
+    }
     const err = engine.take_last_error();
     if (err !== undefined) {
+      lastError = err;
       console.warn("[stratio-ws]", err);
       callbacks.onTitle(`Stratio | ${err}`);
     } else {
@@ -90,8 +98,8 @@ export function connectGameSocket(
       window.clearInterval(pingTimer);
     }
     engine.on_disconnect();
-    callbacks.onDisconnect();
-    if (!closedManually) {
+    callbacks.onDisconnect(ready, lastError);
+    if (!closedManually && ready) {
       callbacks.onStatus(`Нет связи с сервером (${wsUrl})`);
       callbacks.onTitle("Stratio (нет связи с stratio-game)");
     }

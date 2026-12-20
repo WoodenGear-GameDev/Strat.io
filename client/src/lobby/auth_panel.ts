@@ -32,7 +32,7 @@ export interface AuthJoinPayload {
 
 /** Колбэки наружу для запуска матча по `join_token`, реакции на сессию и открытия лидерборда. */
 export interface AuthPanelCallbacks {
-  onJoin: (payload: AuthJoinPayload) => void;
+  onJoin: (payload: AuthJoinPayload) => void | Promise<void>;
   onAuthChange?: (profile: AccountProfile | null) => void;
   onOpenLeaderboard?: () => void;
 }

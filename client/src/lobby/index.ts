@@ -20,7 +20,7 @@ export interface StartMatchPayload {
 
 /** Колбэки экрана лобби. */
 export interface LobbyCallbacks {
-  onStartMatch: (payload: StartMatchPayload) => void;
+  onStartMatch: (payload: StartMatchPayload) => void | Promise<void>;
 }
 
 /** Управление экраном лобби из `main.ts`. */
@@ -52,14 +52,13 @@ export function mountLobby(container: HTMLElement, callbacks: LobbyCallbacks): L
   const bgAnim = startLobbyArenaBg(bgCanvas);
 
   const auth = mountAuthPanel(overlay, {
-    onJoin: ({ join, nickname, isGuest }) => {
+    onJoin: ({ join, nickname, isGuest }) =>
       callbacks.onStartMatch({
         wsUrl: join.ws_url,
         joinToken: join.join_token,
         nickname,
         isGuest,
-      });
-    },
+      }),
     onOpenLeaderboard: () => {
       auth.hide();
       rankings.show();

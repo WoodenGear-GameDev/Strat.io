@@ -1,0 +1,198 @@
+/**
+ * Игровая сессия Stratio (лениво подгружаемый чанк):
+ * инициализирует WASM, PixiJS v8, read-only миникарту, DOM-HUD и бинарный WebSocket.
+ */
+import { Application } from "pixi.js";
+import { mountHudPanel } from "./hud";
+import { createWasmHudActions } from "./hud/bridge";
+import type { StartMatchPayload } from "./lobby";
+import { joinGame } from "./lobby/api";
+import { mountMinimap } from "./renderer/minimap";
+import { mountStage } from "./renderer/stage";
+import { connectGameSocket, type GameSocketHandle } from "./transport/ws";
+import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
+
+const HUD_SYNC_INTERVAL_MS = 120;
+
+export interface MatchLifecycleHooks {
+  onReady?: () => void;
+  onReturnToLobby?: (openRegister: boolean) => void;
+}
+
+interface GameRuntime {
+  engine: ClientApp;
+  stage: ReturnType<typeof mountStage>;
+  minimap: ReturnType<typeof mountMinimap>;
+  hudBridge: ReturnType<typeof mountHudPanel>;
+  connBanner: HTMLDivElement;
+  connText: HTMLSpanElement;
+  hudRoot: HTMLDivElement;
+  minimapCanvas: HTMLCanvasElement;
+  gameOverOverlay: HTMLDivElement;
+}
+
+let runtimePromise: Promise<GameRuntime> | null = null;
+let runtime: GameRuntime | null = null;
+let socket: GameSocketHandle | null = null;
+let inMatch = false;
+let currentIsGuest = true;
+let lastPayload: StartMatchPayload | null = null;
+let lastHooks: MatchLifecycleHooks | undefined;
+let respawning = false;
+
+/** Запускает фоновую инициализацию WASM + PixiJS, пока игрок находится в лобби. */
+export function preload(): void {
+  void ensureRuntime();
+}
+
+/** Запускает матч и резолвится только после получения первого `WorldSnapshot` от сервера. */
+export async function startMatch(
+  payload?: StartMatchPayload,
+  hooks?: MatchLifecycleHooks,
+): Promise<void> {
+  const rt = await ensureRuntime();
+  socket?.close();
+  lastPayload = payload ?? null;
+  lastHooks = hooks;
+  currentIsGuest = payload?.isGuest ?? true;
+  rt.stage.setOnOutgoing(flushOutgoing);
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    socket = connectGameSocket(
+      rt.engine,
+      {
+        onReady() {
+          inMatch = true;
+          syncAll();
+          setMatchUiVisible(rt, true);
+          hooks?.onReady?.();
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        },
+        onStatus(status) {
+          if (!inMatch) return;
+          rt.connBanner.hidden = status === null;
+          if (status !== null && rt.connText.textContent !== status) {
+            rt.connText.textContent = status;
+          }
+        },
+        onTitle(title) {
+          if (document.title !== title) {
+            document.title = title;
+          }
+        },
+        onDisconnect(wasReady, reason) {
+          rt.stage.resetFx();
+          if (!wasReady && !settled) {
+            settled = true;
+            reject(new Error(reason || "Не удалось подключиться к игровой ноде"));
+          }
+        },
+      },
+      payload
+        ? { wsUrl: payload.wsUrl, nickname: payload.nickname, joinToken: payload.joinToken }
+        : undefined,
+    );
+  });
+}
+
+function ensureRuntime(): Promise<GameRuntime> {
+  if (!runtimePromise) {
+    runtimePromise = initRuntime().then((rt) => {
+      runtime = rt;
+      return rt;
+    });
+  }
+  return runtimePromise;
+}
+
+async function initRuntime(): Promise<GameRuntime> {
+  await initWasm();
+
+  const app = new Application();
+  await app.init({
+    background: "#121316",
+    antialias: true,
+    resolution: Math.min(window.devicePixelRatio || 1, 2),
+    autoDensity: true,
+    resizeTo: window,
+  });
+  document.body.appendChild(app.canvas);
+
+  const connBanner = document.getElementById("conn-banner") as HTMLDivElement;
+  const connText = document.getElementById("conn-text") as HTMLSpanElement;
+  const btnReconnect = document.getElementById("btn-reconnect") as HTMLButtonElement;
+  const hudRoot = document.getElementById("hud-root") as HTMLDivElement;
+  const minimapCanvas = document.getElementById("minimap") as HTMLCanvasElement;
+  const gameOverOverlay = document.getElementById("gameover-overlay") as HTMLDivElement;
+  btnReconnect.addEventListener("click", () => window.location.reload());
+
+  const engine = new ClientApp(app.screen.width, app.screen.height);
+  const arena = engine.arena_config();
+  const stage = mountStage(app, engine, arena);
+  const minimap = mountMinimap(minimapCanvas, arena);
+  stage.setOnHudDirty(syncAll);
+
+  const hudBridge = mountHudPanel(
+    createWasmHudActions(engine, flushOutgoing, syncAll, {
+      onRespawn: respawnMatch,
+      onGoLobby: () => returnToLobby(false),
+      onRegisterFromGameOver: () => returnToLobby(true),
+      isGuest: () => currentIsGuest,
+    }),
+  );
+
+  window.setInterval(syncAll, HUD_SYNC_INTERVAL_MS);
+  return { engine, stage, minimap, hudBridge, connBanner, connText, hudRoot, minimapCanvas, gameOverOverlay };
+}
+
+function flushOutgoing(): void {
+  socket?.flushOutgoing();
+}
+
+function syncAll(): void {
+  if (!inMatch || !runtime) return;
+  runtime.minimap.draw(runtime.engine.minimap());
+  runtime.hudBridge.sync(runtime.engine.ui_state());
+}
+
+function setMatchUiVisible(rt: GameRuntime, visible: boolean): void {
+  rt.hudRoot.classList.toggle("hidden", !visible);
+  rt.minimapCanvas.hidden = !visible;
+  if (!visible) {
+    rt.connBanner.hidden = true;
+    rt.gameOverOverlay.hidden = true;
+  }
+}
+
+function returnToLobby(openRegister: boolean): void {
+  inMatch = false;
+  socket?.close();
+  socket = null;
+  if (runtime) setMatchUiVisible(runtime, false);
+  lastHooks?.onReturnToLobby?.(openRegister);
+}
+
+function respawnMatch(): void {
+  if (respawning) return;
+  if (!lastPayload) {
+    void startMatch(undefined, lastHooks);
+    return;
+  }
+  const prev = lastPayload;
+  respawning = true;
+  void joinGame(prev.isGuest ? prev.nickname : undefined)
+    .then((join) =>
+      startMatch(
+        { wsUrl: join.ws_url, joinToken: join.join_token, nickname: prev.nickname, isGuest: prev.isGuest },
+        lastHooks,
+      ),
+    )
+    .catch(() => returnToLobby(false))
+    .finally(() => {
+      respawning = false;
+    });
+}
