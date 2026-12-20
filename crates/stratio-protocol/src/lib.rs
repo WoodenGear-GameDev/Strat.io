@@ -15,8 +15,8 @@ pub use messages::{
 };
 pub use snapshot::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
-    IntruderPing, MeleeHit, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot,
-    ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
+    MeleeHit, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot, ShieldSnapshot,
+    TeleportSnapshot, WorldSnapshot,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use token::{

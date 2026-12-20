@@ -7,7 +7,7 @@ use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
 use crate::types::BuildingKind;
-use crate::world::{Drone, PlayerBase, SquadOrder, SquadTarget, WorldState};
+use crate::world::{Drone, SquadOrder, SquadTarget, WorldState};
 
 /// Один круг обзора игрока (Ядро с бонусом Турелей, Узел или живой дрон).
 #[derive(Clone, Copy)]
@@ -15,25 +15,6 @@ pub struct VisionArea {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
-}
-
-/// Глобальный маркер Топ-3 лидера (передаётся поверх тумана войны).
-#[derive(Clone, Copy)]
-pub struct TopLeaderPoint {
-    pub player_id: u32,
-    pub x: f32,
-    pub y: f32,
-    pub color_id: u8,
-    pub rank: u8,
-}
-
-/// Глобальный маркер высокотирового дрона во внутреннем кольце (`intruder_ping`).
-#[derive(Clone, Copy)]
-pub struct IntruderPingPoint {
-    pub owner_id: u32,
-    pub x: f32,
-    pub y: f32,
-    pub color_id: u8,
 }
 
 /// Собирает круги обзора только от зданий базы (`Ядро + бонус Турелей` и `Узлы`).
@@ -102,56 +83,6 @@ pub fn is_circle_visible(x: f32, y: f32, radius: f32, vision: &[VisionArea]) -> 
     vision
         .iter()
         .any(|v| (x - v.x).hypot(y - v.y) <= v.radius + radius)
-}
-
-/// Собирает Топ-3 лидеров матча среди не-Ульев, набравших `>= minimap_leader_min_score`.
-pub fn collect_top_leaders(world: &WorldState, balance: &BalanceConfig) -> Vec<TopLeaderPoint> {
-    let min_score = balance.world.minimap_leader_min_score;
-    let mut ranked: Vec<&PlayerBase> = world
-        .bases
-        .values()
-        .filter(|b| !b.is_hive() && b.score >= min_score)
-        .collect();
-    ranked.sort_by(|a, b| b.score.total_cmp(&a.score));
-    ranked
-        .into_iter()
-        .take(3)
-        .enumerate()
-        .map(|(i, b)| TopLeaderPoint {
-            player_id: b.id,
-            x: b.x,
-            y: b.y,
-            color_id: b.color_id,
-            rank: (i + 1) as u8,
-        })
-        .collect()
-}
-
-/// Собирает маркеры `intruder_ping` для высокотировых дронов во внутренних кольцах (единая формула).
-pub fn collect_intruder_pings(
-    world: &WorldState,
-    balance: &BalanceConfig,
-) -> Vec<IntruderPingPoint> {
-    let mut pings = Vec::new();
-    for d in &world.drones.items {
-        let Some(owner) = world.bases.get(&d.owner_id) else {
-            continue;
-        };
-        // Системный Улей живёт в Кольце 1 с Ядром Lv2 и не считается нарушителем кольца.
-        if owner.is_hive() || owner.combat.shield.is_ring_pressure_immune() {
-            continue;
-        }
-        let ring = arena::ring_of_point(d.x, d.y, balance);
-        if owner.grid.hq_level() > ring {
-            pings.push(IntruderPingPoint {
-                owner_id: d.owner_id,
-                x: d.x,
-                y: d.y,
-                color_id: owner.color_id,
-            });
-        }
-    }
-    pings
 }
 
 /// Деградирует `SquadTarget::Entity` в `SquadTarget::Point(last_x, last_y)`, если целевой враг

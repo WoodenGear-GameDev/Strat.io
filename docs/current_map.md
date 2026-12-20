@@ -20,7 +20,7 @@
 | `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, Улей, боты и директор. |
-| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 5`, `ClientMsg`/`ServerMsg`, `WorldSnapshot` (`crystals`, `reward_bursts`), `join_token`. |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 6`, `ClientMsg`/`ServerMsg`, `WorldSnapshot` (`crystals`, `reward_bursts`), `join_token`. |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision}.rs` | Чистое ядро (0-cycle DAG): базовые ID/координаты, 3 кольца/гравитация, `EconomyState`, туман войны. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
 | `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |

@@ -1,12 +1,11 @@
 /**
- * Тактическая миникарта в M3-карточке под полоской статов (`minimap.ts`, 2D Canvas, HiDPI).
- * Рисует 3 кольца, оси радара, мягкий красный туман, Топ-3 с ободками золото/серебро/бронза,
- * пульсирующие `intruder_ping`, Аттракторы/телеграфы, маяк своей базы, цель отряда и рамку камеры.
+ * Тактическая миникарта (`minimap.ts`, 2D Canvas, HiDPI).
+ * Рисует 3 кольца, оси радара, мягкий красный туман, Аттракторы, свою базу,
+ * цель отряда и круглую рамку камеры.
  */
 import type { ArenaConfigView, MinimapView } from "../wasm-pkg/stratio_wasm";
-import { ATTRACTOR_RING_COLORS_CSS, playerColorCss } from "./palette";
+import { ATTRACTOR_RING_COLORS_CSS } from "./palette";
 
-const TOP3_RIMS = ["#ffd166", "#e2e8f0", "#e09f67"];
 const MOBILE_QUERY = "(max-width: 760px)";
 
 export interface MinimapHandle {
@@ -95,50 +94,23 @@ export function mountMinimap(canvas: HTMLCanvasElement, arena: ArenaConfigView):
       ctx.fill();
     }
 
-    // Спокойные маркеры `intruder_ping`.
-    ctx.fillStyle = "rgba(242, 139, 130, 0.85)";
-    for (const p of data.intruder_pings) {
-      ctx.beginPath();
-      ctx.arc(half + p.x * scale, half + p.y * scale, compact ? 1.6 : 2.1, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Топ-3 лидеров с аккуратными ободками золото / серебро / бронза.
-    const topR = compact ? 2.4 : 3.4;
-    ctx.lineWidth = compact ? 1.1 : 1.4;
-    for (let i = 0; i < data.top_leaders.length; i += 1) {
-      const m = data.top_leaders[i];
-      ctx.fillStyle = playerColorCss(m.color_id);
-      ctx.strokeStyle = TOP3_RIMS[i] ?? TOP3_RIMS[2];
-      ctx.beginPath();
-      ctx.arc(half + m.x * scale, half + m.y * scale, topR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    // Аттракторы и телеграфы (чёткий ромб без лишнего шума).
+    // Аттракторы (телеграф и живой рисуются одинаково — сразу как активный ромб).
     for (const a of data.attractors) {
       const ax = half + a.x * scale;
       const ay = half + a.y * scale;
       const color = ATTRACTOR_RING_COLORS_CSS[a.ring] ?? "#38bdf8";
-      const s = compact ? (a.is_telegraph ? 3.0 : 3.6) : a.is_telegraph ? 4.0 : 4.8;
+      const s = compact ? 3.6 : 4.8;
       ctx.beginPath();
       ctx.moveTo(ax, ay - s);
       ctx.lineTo(ax + s, ay);
       ctx.lineTo(ax, ay + s);
       ctx.lineTo(ax - s, ay);
       ctx.closePath();
-      if (a.is_telegraph) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 1.4;
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = color;
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1;
-        ctx.fill();
-        ctx.stroke();
-      }
+      ctx.fillStyle = color;
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
     }
 
     // Своя база `#a8c7fa` с тонким контрастным ободком.
@@ -167,16 +139,15 @@ export function mountMinimap(canvas: HTMLCanvasElement, arena: ArenaConfigView):
       ctx.stroke();
     }
 
-    // Аккуратная полупрозрачная рамка камеры.
+    // Круглая полупрозрачная рамка текущей камеры.
     const cx = half + data.cam_x * scale;
     const cy = half + data.cam_y * scale;
-    const cw = compact ? 8 : 12;
-    const ch = compact ? 6 : 9;
+    const camR = compact ? 7 : 11;
     ctx.fillStyle = "rgba(227, 229, 232, 0.08)";
     ctx.strokeStyle = "rgba(227, 229, 232, 0.72)";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.roundRect(cx - cw * 0.5, cy - ch * 0.5, cw, ch, 2);
+    ctx.arc(cx, cy, camR, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
   };

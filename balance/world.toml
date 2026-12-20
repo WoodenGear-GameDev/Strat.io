@@ -50,4 +50,3 @@ node_vision_extra = 220.0
 turret_vision_per_turret = 20.0
 turret_vision_cap = 240.0
 server_fog_pad = 36.0
-minimap_leader_min_score = 1400.0

@@ -20,7 +20,6 @@ pub use dto::{ArenaConfigView, FrameView, MinimapView};
 use dto::{
     AttractorView, CameraView, CrystalView, DroneView, HitscanShotView, HoverSnapView,
     MeleeHitView, MinimapAttractorView, MinimapPoint, RewardBurstView, ShieldView, TeleportView,
-    TopLeaderView,
 };
 
 pub fn arena_config(s: &ClientState) -> ArenaConfigView {
@@ -122,20 +121,6 @@ pub fn minimap(s: &ClientState) -> MinimapView {
         cam_x: s.camera.x,
         cam_y: s.camera.y,
         target: s.squad_target,
-        top_leaders: s
-            .net
-            .data
-            .top_leaders
-            .iter()
-            .map(|l| TopLeaderView { x: l.x, y: l.y, color_id: l.color_id })
-            .collect(),
-        intruder_pings: s
-            .net
-            .data
-            .intruder_pings
-            .iter()
-            .map(|p| MinimapPoint { x: p.x, y: p.y })
-            .collect(),
         red_fog: s
             .net
             .data
@@ -152,7 +137,6 @@ pub fn minimap(s: &ClientState) -> MinimapView {
                 x: a.x,
                 y: a.y,
                 ring: a.ring,
-                is_telegraph: a.telegraph_remaining_sec > 0.0,
             })
             .collect(),
     }

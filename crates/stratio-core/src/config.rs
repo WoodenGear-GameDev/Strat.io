@@ -86,7 +86,6 @@ pub struct WorldConfig {
     pub turret_vision_per_turret: f32,
     pub turret_vision_cap: f32,
     pub server_fog_pad: f32,
-    pub minimap_leader_min_score: f32,
 }
 
 /// Все параметры зданий из `balance/buildings.toml`.
