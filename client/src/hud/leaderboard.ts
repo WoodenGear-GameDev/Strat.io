@@ -9,15 +9,21 @@ export function mountLeaderboard(): (state: UiState) => void {
   const lbWrap = document.getElementById("hud-lb-wrap") as HTMLDivElement;
   const lbPanel = document.getElementById("hud-lb-panel") as HTMLDivElement;
   const btnLbToggle = document.getElementById("btn-lb-toggle") as HTMLButtonElement;
+  const lbHeader = lbPanel.querySelector(".panel-header") as HTMLDivElement;
   const leaderboardEl = document.getElementById("hud-leaderboard") as HTMLOListElement;
 
-  let lbCollapsed = false;
+  let lbCollapsed = window.matchMedia("(max-width: 760px)").matches;
   let prevLeaderboardText = "";
 
-  btnLbToggle.addEventListener("click", () => {
-    lbCollapsed = !lbCollapsed;
+  const applyCollapsed = (): void => {
     lbPanel.classList.toggle("collapsed", lbCollapsed);
     btnLbToggle.setAttribute("aria-expanded", String(!lbCollapsed));
+  };
+  applyCollapsed();
+
+  lbHeader.addEventListener("click", () => {
+    lbCollapsed = !lbCollapsed;
+    applyCollapsed();
   });
 
   return (s: UiState): void => {

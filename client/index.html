@@ -49,19 +49,8 @@
           </button>
         </div>
 
-        <button id="btn-dbg-toggle" class="pill-toggle" type="button" title="Отладка" aria-pressed="false">
-          <span class="pill-dot"></span>
-          <span>DBG</span>
-        </button>
-
-        <div id="hud-dbg" class="panel debug-panel hidden">
-          <div class="debug-grid">
-            <span class="dbg-item">FPS <strong id="dbg-fps">0</strong></span>
-            <span class="dbg-item">TPS <strong id="dbg-tps">—</strong></span>
-            <span class="dbg-item">Ping <strong id="dbg-ping">—</strong></span>
-            <span class="dbg-item">Тик <strong id="dbg-tick">0</strong></span>
-            <span class="dbg-item">Сущн. <strong id="dbg-entities">0</strong></span>
-          </div>
+        <div id="minimap-wrap" class="panel minimap-card" hidden>
+          <canvas id="minimap" width="140" height="140"></canvas>
         </div>
       </div>
 
@@ -221,8 +210,6 @@
         </div>
       </div>
     </div>
-
-    <canvas id="minimap" width="140" height="140" hidden></canvas>
 
     <div id="gameover-overlay" hidden>
       <div class="gameover-card">

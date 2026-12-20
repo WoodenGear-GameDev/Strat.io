@@ -27,7 +27,7 @@ interface GameRuntime {
   connBanner: HTMLDivElement;
   connText: HTMLSpanElement;
   hudRoot: HTMLDivElement;
-  minimapCanvas: HTMLCanvasElement;
+  minimapWrap: HTMLDivElement;
   gameOverOverlay: HTMLDivElement;
 }
 
@@ -126,6 +126,7 @@ async function initRuntime(): Promise<GameRuntime> {
   const connText = document.getElementById("conn-text") as HTMLSpanElement;
   const btnReconnect = document.getElementById("btn-reconnect") as HTMLButtonElement;
   const hudRoot = document.getElementById("hud-root") as HTMLDivElement;
+  const minimapWrap = document.getElementById("minimap-wrap") as HTMLDivElement;
   const minimapCanvas = document.getElementById("minimap") as HTMLCanvasElement;
   const gameOverOverlay = document.getElementById("gameover-overlay") as HTMLDivElement;
   btnReconnect.addEventListener("click", () => window.location.reload());
@@ -146,7 +147,7 @@ async function initRuntime(): Promise<GameRuntime> {
   );
 
   window.setInterval(syncAll, HUD_SYNC_INTERVAL_MS);
-  return { engine, stage, minimap, hudBridge, connBanner, connText, hudRoot, minimapCanvas, gameOverOverlay };
+  return { engine, stage, minimap, hudBridge, connBanner, connText, hudRoot, minimapWrap, gameOverOverlay };
 }
 
 function flushOutgoing(): void {
@@ -161,7 +162,7 @@ function syncAll(): void {
 
 function setMatchUiVisible(rt: GameRuntime, visible: boolean): void {
   rt.hudRoot.classList.toggle("hidden", !visible);
-  rt.minimapCanvas.hidden = !visible;
+  rt.minimapWrap.hidden = !visible;
   if (!visible) {
     rt.connBanner.hidden = true;
     rt.gameOverOverlay.hidden = true;
