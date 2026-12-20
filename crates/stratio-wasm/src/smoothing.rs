@@ -9,7 +9,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use stratio_core::building::BaseGrid;
 use stratio_core::grid;
 use stratio_core::types::{BuildingKind, SlotId};
-use stratio_protocol::{BaseSnapshot, DroneSnapshot, HitscanShot};
+use stratio_protocol::{BaseSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot};
 
 use crate::net;
 
@@ -40,6 +40,7 @@ pub struct SyncInput<'a> {
     pub my_base: &'a BaseGrid,
     pub other_bases: &'a [BaseSnapshot],
     pub drones: &'a [DroneSnapshot],
+    pub crystals: &'a [CrystalSnapshot],
     pub shots: &'a [HitscanShot],
     pub hex_size: f32,
 }
@@ -136,6 +137,7 @@ pub struct VisualSmoother {
     last_tick: Option<u32>,
     bases: HashMap<u32, SmoothedPos>,
     drones: HashMap<u32, SmoothedDrone>,
+    crystals: HashMap<u32, SmoothedPos>,
     turrets: HashMap<BuildingKey, TurretAngle>,
     hits: HashMap<BuildingKey, BuildingHitState>,
 }
@@ -146,12 +148,17 @@ impl VisualSmoother {
         self.last_tick = None;
         self.bases.clear();
         self.drones.clear();
+        self.crystals.clear();
         self.turrets.clear();
         self.hits.clear();
     }
 
     pub fn base_pos(&self, player_id: u32, fallback: (f32, f32)) -> (f32, f32) {
         self.bases.get(&player_id).map_or(fallback, |b| b.cur)
+    }
+
+    pub fn crystal_pos(&self, crystal_id: u32, fallback: (f32, f32)) -> (f32, f32) {
+        self.crystals.get(&crystal_id).map_or(fallback, |c| c.cur)
     }
 
     pub fn drone_state(&self, drone_id: u32, fallback: (f32, f32)) -> (f32, f32, f32) {
@@ -212,6 +219,13 @@ impl VisualSmoother {
         }
         self.drones.retain(|id, _| live_drones.contains(id));
 
+        let mut live_crystals = HashSet::with_capacity(input.crystals.len());
+        for c in input.crystals {
+            live_crystals.insert(c.id);
+            update_base(&mut self.crystals, c.id, (c.x, c.y), step_sec);
+        }
+        self.crystals.retain(|id, _| live_crystals.contains(id));
+
         let mut live_keys = HashSet::new();
         let mut turret_positions: Vec<(BuildingKey, f32, f32)> = Vec::new();
         let my_pid = input.my_id.unwrap_or(0);
@@ -271,6 +285,9 @@ impl VisualSmoother {
 
         for base in self.bases.values_mut() {
             base.step(dt_sec);
+        }
+        for crystal in self.crystals.values_mut() {
+            crystal.step(dt_sec);
         }
         for d in self.drones.values_mut() {
             let (dx, dy) = d.pos.step(dt_sec);

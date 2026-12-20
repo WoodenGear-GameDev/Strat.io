@@ -212,13 +212,16 @@ fn build_crystals(s: &ClientState) -> Vec<CrystalView> {
         .data
         .crystals
         .iter()
-        .map(|c| CrystalView {
-            id: c.id,
-            x: c.x,
-            y: c.y,
-            radius: c.radius,
-            hp_ratio: hp_ratio(c.hp, c.max_hp),
-            is_large: c.is_large,
+        .map(|c| {
+            let (x, y) = s.smoother.crystal_pos(c.id, (c.x, c.y));
+            CrystalView {
+                id: c.id,
+                x,
+                y,
+                radius: c.radius,
+                hp_ratio: hp_ratio(c.hp, c.max_hp),
+                is_large: c.is_large,
+            }
         })
         .collect()
 }

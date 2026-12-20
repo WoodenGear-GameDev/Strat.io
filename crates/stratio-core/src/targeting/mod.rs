@@ -57,7 +57,7 @@ pub(crate) enum CombatTarget {
 /// Единое правило боя дрона для всех систем (`hitscan`, `melee`, `attractor_combat`).
 #[derive(Clone, Copy)]
 pub(crate) enum DroneCombatMode {
-    /// Гарнизон: бьёт только вражеских дронов (здания и Аттракторы игнорируются).
+    /// Гарнизон: бьёт вражеских дронов (высший приоритет) и ближайшие кристаллы (здания/Аттракторы игнорируются).
     Garrison,
     /// Отряд в перелёте к `Point`: никого не атакует.
     PointTransit,
@@ -89,7 +89,8 @@ impl DroneCombatMode {
             Self::Crystal(id) => {
                 matches!(target_ref, StaticTargetRef::Crystal(c) if c == id)
             }
-            Self::Garrison | Self::PointTransit => false,
+            Self::Garrison => matches!(target_ref, StaticTargetRef::Crystal(_)),
+            Self::PointTransit => false,
         }
     }
 }
@@ -341,6 +342,10 @@ pub(crate) fn pick_shooter_target(
         DroneCombatMode::Garrison => {
             find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones)
                 .map(CombatTarget::DroneIndex)
+                .or_else(|| {
+                    find_nearest_crystal_static(drone.x, drone.y, range, static_targets)
+                        .map(CombatTarget::StaticIndex)
+                })
         }
         DroneCombatMode::PointReady => {
             if let Some(idx) =
@@ -443,6 +448,26 @@ fn find_nearest_neutral_static(
     let mut best: Option<(usize, f32)> = None;
     for (idx, target) in static_targets.iter().enumerate() {
         if target.owner_id.is_some() || target.hp <= 0.0 {
+            continue;
+        }
+        let max_d = range + target.radius;
+        let dist_sq = (target.x - from_x).powi(2) + (target.y - from_y).powi(2);
+        if dist_sq <= max_d * max_d && best.is_none_or(|(_, b_sq)| dist_sq < b_sq) {
+            best = Some((idx, dist_sq));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn find_nearest_crystal_static(
+    from_x: f32,
+    from_y: f32,
+    range: f32,
+    static_targets: &[StaticTarget],
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, target) in static_targets.iter().enumerate() {
+        if !matches!(target.target_ref, StaticTargetRef::Crystal(_)) || target.hp <= 0.0 {
             continue;
         }
         let max_d = range + target.radius;

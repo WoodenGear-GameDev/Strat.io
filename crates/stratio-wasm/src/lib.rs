@@ -119,6 +119,7 @@ impl ClientApp {
                 my_base: &self.s.base,
                 other_bases: &self.s.net.data.other_bases,
                 drones: &self.s.net.data.drones,
+                crystals: &self.s.net.data.crystals,
                 shots: &self.s.net.data.hitscan_shots,
                 hex_size: self.s.balance.world.hex_size,
             });

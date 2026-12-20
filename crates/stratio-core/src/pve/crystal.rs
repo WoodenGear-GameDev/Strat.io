@@ -96,6 +96,7 @@ fn pick_crystal_position(
     let min_base_sq = cfg.min_dist_from_base * cfg.min_dist_from_base;
     let min_spacing_sq = cfg.min_spacing * cfg.min_spacing;
 
+    let mut best: Option<((f32, f32), f32)> = None;
     for _ in 0..SPAWN_CANDIDATES {
         // Равномерное распределение по площади круга: `r = sqrt(u) * max_r`.
         let r = world::next_unit_f32(seed).sqrt() * max_r;
@@ -109,13 +110,17 @@ fn pick_crystal_position(
         if near_base {
             continue;
         }
-        let near_crystal = existing
+        // Best-Candidate: выбираем самую «пустую» точку (максимальное расстояние до ближайшего кристалла).
+        let nearest_sq = existing
             .iter()
-            .any(|c| (c.x - x).powi(2) + (c.y - y).powi(2) < min_spacing_sq);
-        if near_crystal {
+            .map(|c| (c.x - x).powi(2) + (c.y - y).powi(2))
+            .fold(f32::MAX, f32::min);
+        if nearest_sq < min_spacing_sq {
             continue;
         }
-        return Some((x, y));
+        if best.is_none_or(|(_, best_sq)| nearest_sq > best_sq) {
+            best = Some(((x, y), nearest_sq));
+        }
     }
-    None
+    best.map(|(pos, _)| pos)
 }

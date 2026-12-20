@@ -99,20 +99,35 @@ pub(crate) fn step_drones(
             DroneState::Garrison
         };
 
-        // Гарнизон ищет только вражеских дронов (до захвата `&mut drones[idx]`).
+        // Гарнизон ищет вражеских дронов (высший приоритет), иначе ближайший кристалл вокруг базы.
         let garrison_target = if next_state == DroneState::Garrison {
             let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
             let leash = welzl_r + balance.drones.garrison_alarm_extra_radius;
             let search_r = if alarm { leash } else { spec.aggro_range };
-            targeting::find_nearest_enemy_drone(
+            let enemy_goal = targeting::find_nearest_enemy_drone(
                 drone_copy.owner_id,
                 drone_copy.x,
                 drone_copy.y,
                 search_r,
                 drones,
             )
-            .map(|enemy_idx| (drones[enemy_idx].x, drones[enemy_idx].y))
-            .filter(|&(gx, gy)| (gx - base.x).hypot(gy - base.y) <= leash)
+            .map(|enemy_idx| (drones[enemy_idx].x, drones[enemy_idx].y, 0.0_f32))
+            .filter(|&(gx, gy, _)| (gx - base.x).hypot(gy - base.y) <= leash);
+
+            enemy_goal.or_else(|| {
+                let crystal_leash = welzl_r + balance.drones.manual_arrive_radius;
+                let mut best: Option<((f32, f32, f32), f32)> = None;
+                for c in crystals {
+                    if c.hp <= 0.0 || (c.x - base.x).hypot(c.y - base.y) > crystal_leash {
+                        continue;
+                    }
+                    let dist_sq = (c.x - drone_copy.x).powi(2) + (c.y - drone_copy.y).powi(2);
+                    if best.is_none_or(|(_, best_sq)| dist_sq < best_sq) {
+                        best = Some(((c.x, c.y, c.radius), dist_sq));
+                    }
+                }
+                best.map(|(goal, _)| goal)
+            })
         } else {
             None
         };
@@ -148,11 +163,7 @@ pub(crate) fn step_drones(
                 if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius =>
             {
                 if let Some((gx, gy, tr)) = point_zone_goal {
-                    let stop = if drone.kind == DroneKind::Shooter {
-                        spec.range * 0.85 + tr
-                    } else {
-                        0.0
-                    };
+                    let stop = approach_stop_dist(drone.kind, spec.range, spec.radius, tr);
                     navigation::steer_to_point(drone, (gx, gy), stop, step, bases, balance)
                 } else {
                     let count = squad_counts.get(&drone.owner_id).copied().unwrap_or(1);
@@ -181,7 +192,7 @@ pub(crate) fn step_drones(
                     .iter()
                     .find(|a| a.id == attractor_id && a.hp > 0.0)
                     .map_or(((last_x, last_y), 0.0), |a| ((a.x, a.y), a.radius));
-                let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 + ar } else { 0.0 };
+                let stop = approach_stop_dist(drone.kind, spec.range, spec.radius, ar);
                 navigation::steer_to_point(drone, goal, stop, step, bases, balance)
             }
             Some(SquadTarget::Crystal { crystal_id, last_x, last_y }) => {
@@ -189,13 +200,13 @@ pub(crate) fn step_drones(
                     .iter()
                     .find(|c| c.id == crystal_id && c.hp > 0.0)
                     .map_or(((last_x, last_y), 0.0), |c| ((c.x, c.y), c.radius));
-                let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 + cr } else { 0.0 };
+                let stop = approach_stop_dist(drone.kind, spec.range, spec.radius, cr);
                 navigation::steer_to_point(drone, goal, stop, step, bases, balance)
             }
             None => match garrison_target {
-                Some(goal) => {
-                    let stop = if drone.kind == DroneKind::Shooter { spec.range * 0.85 } else { 0.0 };
-                    navigation::move_toward_stop((drone.x, drone.y), goal, stop, step)
+                Some((gx, gy, tr)) => {
+                    let stop = approach_stop_dist(drone.kind, spec.range, spec.radius, tr);
+                    navigation::move_toward_stop((drone.x, drone.y), (gx, gy), stop, step)
                 }
                 None => step_orbit(drone, (base.x, base.y), welzl_r + GARRISON_ORBIT_EXTRA, GARRISON_ORBIT_RAD_PER_SEC, step, dt_sec),
             },
@@ -278,6 +289,19 @@ fn resolve_active_squad_target(
         None
     } else {
         Some(target)
+    }
+}
+
+/// Дистанция сближения с целью: Стрелок держит `0.85 * range + target_r`, а ближние дроны
+/// останавливаются на краю контакта `drone_r + target_r - 1.0`, чтобы не проскакивать через центр
+/// мелких целей (кристаллов) и получать честный отскок назад в `melee.rs`.
+fn approach_stop_dist(kind: DroneKind, spec_range: f32, drone_r: f32, target_r: f32) -> f32 {
+    if kind == DroneKind::Shooter {
+        spec_range * 0.85 + target_r
+    } else if target_r > 0.0 {
+        (drone_r + target_r - 1.0).max(0.0)
+    } else {
+        0.0
     }
 }
 
