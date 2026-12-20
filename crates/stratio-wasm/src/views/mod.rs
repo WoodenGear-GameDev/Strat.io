@@ -99,6 +99,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         hover: build_hover(s),
         base_overlays: arena_view::build_base_overlays(s),
         buildings: buildings::build_buildings(s),
+        tool_badges: buildings::build_tool_badges(s),
         drones,
         attractors: build_attractors(s),
         crystals: build_crystals(s),

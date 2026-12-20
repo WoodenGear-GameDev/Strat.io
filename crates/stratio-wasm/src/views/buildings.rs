@@ -8,8 +8,9 @@ use crate::net;
 use crate::smoothing;
 use crate::state::ClientState;
 use crate::tactics;
+use crate::tools::EditTool;
 
-use super::dto::BuildingView;
+use super::dto::{BuildingView, ToolBadgeView};
 use super::{hp_ratio, slot_rhombus_code};
 
 /// Унифицированный вход для сборки `BuildingView` как из своей `BaseGrid`, так и из чужого снапшота.
@@ -106,6 +107,66 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
         }
     }
     list
+}
+
+/// Собирает подписи стоимости/возврата над своими зданиями при активном режиме `Upgrade`/`Sell`/`Repair`.
+pub fn build_tool_badges(s: &ClientState) -> Vec<ToolBadgeView> {
+    let Some(tool) = s.mode.edit_tool() else {
+        return Vec::new();
+    };
+    if !matches!(tool, EditTool::Upgrade | EditTool::Sell | EditTool::Repair) {
+        return Vec::new();
+    }
+
+    let hex_size = s.balance.world.hex_size;
+    let origin = s.my_render_origin();
+    let mut badges = Vec::new();
+
+    for (&slot, b) in s.base.buildings() {
+        let (energy, essence, affordable) = match tool {
+            EditTool::Upgrade => {
+                if !building::can_upgrade(&s.base, slot) {
+                    continue;
+                }
+                let cost = building::upgrade_cost(b.kind, b.level + 1, &s.balance);
+                (
+                    -(cost.energy.round() as i32),
+                    -(cost.essence.round() as i32),
+                    s.economy.can_afford(cost),
+                )
+            }
+            EditTool::Sell => {
+                if !building::is_safe_to_sell(&s.base, slot) {
+                    continue;
+                }
+                let refund = building::sell_refund(b, &s.balance);
+                (refund.energy.round() as i32, refund.essence.round() as i32, true)
+            }
+            EditTool::Repair => {
+                if b.repair.is_some() || b.hp >= b.max_hp {
+                    continue;
+                }
+                let full_energy =
+                    ((b.max_hp - b.hp) * s.balance.economy.repair_energy_per_hp).ceil() as i32;
+                if full_energy <= 0 {
+                    continue;
+                }
+                (
+                    -full_energy,
+                    0,
+                    building::can_start_repair(&s.base, &s.economy, slot, &s.balance),
+                )
+            }
+            EditTool::Build(_) => continue,
+        };
+
+        if energy == 0 && essence == 0 {
+            continue;
+        }
+        let (_, _, mid_x, mid_y) = slot_geometry(origin, slot, hex_size);
+        badges.push(ToolBadgeView { x: mid_x, y: mid_y, energy, essence, affordable });
+    }
+    badges
 }
 
 fn make_building_view(s: &ClientState, inp: BuildingInput) -> BuildingView {
