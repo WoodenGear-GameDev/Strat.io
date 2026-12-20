@@ -454,6 +454,99 @@ fn find_nearest_neutral_static(
     best.map(|(idx, _)| idx)
 }
 
+/// Находит ближайшую к дрону `(drone_x, drone_y)` цель внутри зоны точки `(point_x, point_y)`
+/// радиуса `zone_r` с единым приоритетом: вражеский дрон → вражеское здание без щита →
+/// нейтральный PvE-объект (Аттрактор / Кристалл). Возвращает `(goal_x, goal_y, target_radius)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn find_point_zone_goal(
+    owner_id: u32,
+    drone_x: f32,
+    drone_y: f32,
+    point_x: f32,
+    point_y: f32,
+    zone_r: f32,
+    bases: &BTreeMap<u32, PlayerBase>,
+    drones: &[Drone],
+    attractors: &[Attractor],
+    crystals: &[Crystal],
+    balance: &BalanceConfig,
+) -> Option<(f32, f32, f32)> {
+    // Оставляем запас `20` px от границы `manual_arrive_radius`, чтобы ближник у крайней цели
+    // не вылетал обратно в `PointTransit`.
+    let leash_r = (zone_r - 20.0).max(40.0);
+
+    // 1. Вражеские дроны в зоне точки.
+    let mut best_drone: Option<((f32, f32, f32), f32)> = None;
+    for d in drones {
+        if d.owner_id == owner_id || d.hp <= 0.0 {
+            continue;
+        }
+        if (d.x - point_x).hypot(d.y - point_y) > leash_r {
+            continue;
+        }
+        let dist = (d.x - drone_x).hypot(d.y - drone_y);
+        if best_drone.is_none_or(|(_, bd)| dist < bd) {
+            best_drone = Some(((d.x, d.y, balance.drones.spec(d.kind).radius), dist));
+        }
+    }
+    if let Some((goal, _)) = best_drone {
+        return Some(goal);
+    }
+
+    // 2. Вражеские здания без щита в зоне точки.
+    let hex_size = balance.world.hex_size;
+    let mut best_building: Option<((f32, f32, f32), f32)> = None;
+    for (&other_id, base) in bases {
+        if other_id == owner_id || base.combat.has_shield() {
+            continue;
+        }
+        let welzl = base.grid.welzl();
+        if (base.x + welzl.x - point_x).hypot(base.y + welzl.y - point_y) > leash_r + welzl.radius + 32.0
+        {
+            continue;
+        }
+        for (&slot, b) in base.grid.buildings() {
+            if b.hp <= 0.0 {
+                continue;
+            }
+            let (bx, by) = arena::slot_world_pos(base.x, base.y, slot, hex_size);
+            let br = balance.buildings.spec(b.kind).radius;
+            if (bx - point_x).hypot(by - point_y) > leash_r + br {
+                continue;
+            }
+            let dist = (bx - drone_x).hypot(by - drone_y);
+            if best_building.is_none_or(|(_, bd)| dist < bd) {
+                best_building = Some(((bx, by, br), dist));
+            }
+        }
+    }
+    if let Some((goal, _)) = best_building {
+        return Some(goal);
+    }
+
+    // 3. Нейтральные PvE-объекты (активные Аттракторы и живые Кристаллы) в зоне точки.
+    let mut best_neutral: Option<((f32, f32, f32), f32)> = None;
+    for attr in attractors {
+        if !attr.is_active() || (attr.x - point_x).hypot(attr.y - point_y) > leash_r + attr.radius {
+            continue;
+        }
+        let dist = (attr.x - drone_x).hypot(attr.y - drone_y);
+        if best_neutral.is_none_or(|(_, bd)| dist < bd) {
+            best_neutral = Some(((attr.x, attr.y, attr.radius), dist));
+        }
+    }
+    for c in crystals {
+        if c.hp <= 0.0 || (c.x - point_x).hypot(c.y - point_y) > leash_r + c.radius {
+            continue;
+        }
+        let dist = (c.x - drone_x).hypot(c.y - drone_y);
+        if best_neutral.is_none_or(|(_, bd)| dist < bd) {
+            best_neutral = Some(((c.x, c.y, c.radius), dist));
+        }
+    }
+    best_neutral.map(|(goal, _)| goal)
+}
+
 /// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range`.
 pub(crate) fn find_nearest_enemy_drone(
     owner_id: u32,

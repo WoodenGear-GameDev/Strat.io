@@ -117,6 +117,29 @@ pub(crate) fn step_drones(
             None
         };
 
+        // В зоне `Point(x, y)` ищем ближайшую цель (дрон → здание → Аттрактор/Кристалл) до захвата `&mut`.
+        let point_zone_goal = match squad_target {
+            Some(SquadTarget::Point { x, y })
+                if (x - drone_copy.x).hypot(y - drone_copy.y)
+                    <= balance.drones.manual_arrive_radius =>
+            {
+                targeting::find_point_zone_goal(
+                    drone_copy.owner_id,
+                    drone_copy.x,
+                    drone_copy.y,
+                    x,
+                    y,
+                    balance.drones.manual_arrive_radius,
+                    bases,
+                    drones,
+                    attractors,
+                    crystals,
+                    balance,
+                )
+            }
+            _ => None,
+        };
+
         let drone = &mut drones[idx];
         drone.state = next_state;
 
@@ -124,15 +147,24 @@ pub(crate) fn step_drones(
             Some(SquadTarget::Point { x, y })
                 if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius =>
             {
-                let count = squad_counts.get(&drone.owner_id).copied().unwrap_or(1);
-                let orbit_r = if count <= 8 {
-                    SQUAD_ORBIT_SINGLE_R
-                } else if drone.id % 2 == 0 {
-                    SQUAD_ORBIT_INNER_R
+                if let Some((gx, gy, tr)) = point_zone_goal {
+                    let stop = if drone.kind == DroneKind::Shooter {
+                        spec.range * 0.85 + tr
+                    } else {
+                        0.0
+                    };
+                    navigation::steer_to_point(drone, (gx, gy), stop, step, bases, balance)
                 } else {
-                    SQUAD_ORBIT_OUTER_R
-                };
-                step_orbit(drone, (x, y), orbit_r, SQUAD_ORBIT_RAD_PER_SEC, step, dt_sec)
+                    let count = squad_counts.get(&drone.owner_id).copied().unwrap_or(1);
+                    let orbit_r = if count <= 8 {
+                        SQUAD_ORBIT_SINGLE_R
+                    } else if drone.id % 2 == 0 {
+                        SQUAD_ORBIT_INNER_R
+                    } else {
+                        SQUAD_ORBIT_OUTER_R
+                    };
+                    step_orbit(drone, (x, y), orbit_r, SQUAD_ORBIT_RAD_PER_SEC, step, dt_sec)
+                }
             }
             Some(SquadTarget::Point { x, y }) => {
                 navigation::steer_to_point(drone, (x, y), 0.0, step, bases, balance)
