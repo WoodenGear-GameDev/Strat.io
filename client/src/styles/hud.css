@@ -151,14 +151,14 @@
 }
 
 .hud-top-left.hud-strip {
-  width: fit-content;
+  width: 156px;
   min-width: 0;
-  padding: 6px 9px;
+  padding: 8px 10px;
   border-radius: var(--md-radius-squircle);
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 5px;
   pointer-events: auto;
   font-size: 12.5px;
   line-height: 1.2;
@@ -206,15 +206,17 @@
 .strip-hq-btn.hq-lvl-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 22px;
-  margin-top: 1px;
-  padding: 0 6px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: transparent;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 28px;
+  margin-top: 4px;
+  padding: 0 8px;
+  border-radius: 10px;
+  border: 1px solid var(--md-outline-variant);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--md-on-surface-variant);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -291,35 +293,7 @@
   transform: scale(0.93);
 }
 
-.debug-panel {
-  padding: 8px 12px;
-  border-radius: 16px;
-  pointer-events: none;
-  animation: m3-pop-up-left 240ms var(--md-spring);
-}
-
-.debug-grid {
-  display: grid;
-  grid-template-columns: repeat(3, auto);
-  gap: 4px 12px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--md-on-surface-variant);
-}
-
-.dbg-item strong {
-  color: var(--md-on-surface);
-  font-weight: 700;
-}
-
 @media (max-width: 760px) {
-  .hud-top-left {
-    min-width: 0;
-    width: fit-content;
-    padding: 6px 8px;
-    gap: 4px;
-  }
-
   .building-card {
     left: var(--safe-left);
     transform: none;
@@ -338,7 +312,7 @@
 
   .strip-hq-btn.hq-lvl-btn {
     min-width: 44px;
-    min-height: 44px;
+    min-height: 32px;
     padding: 0 8px;
   }
 
@@ -832,12 +806,15 @@
 .lb-list-wrap {
   display: grid;
   grid-template-rows: 1fr;
+  max-width: 220px;
   opacity: 1;
   transform: translateY(0);
-  transition: grid-template-rows 240ms var(--md-ease), opacity 200ms var(--md-ease), transform 240ms var(--md-ease);
+  overflow: hidden;
+  transition: grid-template-rows 220ms var(--md-ease), max-width 220ms var(--md-ease), opacity 180ms var(--md-ease), transform 220ms var(--md-ease);
 }
 .lb-panel.collapsed .lb-list-wrap {
   grid-template-rows: 0fr;
+  max-width: 0;
   opacity: 0;
   transform: translateY(-4px);
   pointer-events: none;
@@ -848,10 +825,11 @@
   align-items: center;
   gap: 10px;
   margin-bottom: 6px;
+  cursor: pointer;
   transition: margin-bottom 240ms var(--md-ease);
 }
 .panel-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; }
-.trophy-tint { color: var(--md-tertiary); }
+.trophy-tint { color: var(--md-on-surface); }
 .lb-collapse-btn {
   width: 26px;
   height: 26px;
@@ -869,7 +847,7 @@
 .lb-collapse-btn:active { transform: scale(0.92); }
 .lb-chevron { width: 14px; height: 14px; transition: transform 220ms var(--md-spring); }
 .lb-panel.collapsed .lb-chevron { transform: rotate(180deg); }
-.lb-list { list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; min-height: 0; }
+.lb-list { list-style: none; display: flex; flex-direction: column; gap: 3px; font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; min-height: 0; min-width: 0; }
 .lb-item {
   display: block;
   overflow: hidden;
@@ -886,8 +864,55 @@
 .lb-score { font-weight: 700; color: var(--md-on-surface); flex-shrink: 0; }
 .lb-item.is-self .lb-score { color: var(--md-primary); }
 
+/* Круглая стеклянная рамка для радара под карточкой статов (на ПК — 156px). */
+.minimap-card {
+  width: 156px;
+  height: 156px;
+  padding: 3px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  transition: width 220ms var(--md-ease), height 220ms var(--md-ease);
+}
+
+#minimap {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+}
+
+/* Адаптив для телефонов (экран <= 760px): статы — одна полоска во всю ширину сверху,
+   под ней слева компактный радар (72px, разворот в 144px по тапу), справа свёрнутый Топ. */
 @media (max-width: 760px) {
-  .lb-panel { padding: 8px 10px; }
+  .hud-top-left-stack { left: var(--safe-left); right: var(--safe-right); }
+  .hud-top-left.hud-strip {
+    width: 100%;
+    height: 36px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 10px;
+    font-size: 11px;
+    overflow: hidden;
+  }
+  .strip-hq-btn.hq-lvl-btn { width: auto; height: 26px; min-height: 26px; margin-top: 0; padding: 0 7px; font-size: 10.5px; }
+  .hud-top-right { top: calc(var(--safe-top) + 42px); width: auto; max-width: min(210px, 58vw); }
+  .minimap-card { width: 72px; height: 72px; padding: 2px; cursor: pointer; }
+  .minimap-card.expanded { width: 144px; height: 144px; padding: 3px; }
+  /* Плавное сворачивание Топа на телефоне: текст заголовка и список синхронно сжимаются в кнопку. */
+  .lb-panel { width: auto; padding: 6px 8px; border-radius: 16px; }
+  .lb-panel .panel-header { gap: 6px; }
+  .lb-panel .panel-title { gap: 0; }
+  .lb-panel .panel-title span {
+    display: inline-block;
+    max-width: 96px;
+    margin-left: 6px;
+    overflow: hidden;
+    transition: max-width 220ms var(--md-ease), margin-left 220ms var(--md-ease), opacity 160ms var(--md-ease);
+  }
+  .lb-panel.collapsed .panel-title span { max-width: 0; margin-left: 0; opacity: 0; }
   .lb-name { max-width: 82px; }
   .tool-btn {
     min-width: 52px;
@@ -916,8 +941,18 @@
 }
 
 @media (max-width: 520px) {
-  .strip-energy {
-    flex-wrap: wrap;
+  .hud-top-left.hud-strip {
+    gap: 4px;
+    padding: 4px 8px;
+    font-size: 10.5px;
+  }
+
+  .strip-rate {
+    display: none;
+  }
+
+  .strip-item {
+    gap: 4px;
   }
 
   .lb-name {
@@ -931,8 +966,8 @@
   }
 
   .lb-collapse-btn {
-    width: 44px;
-    height: 44px;
+    width: 30px;
+    height: 30px;
   }
 }
 
@@ -962,18 +997,6 @@ canvas {
 
 [hidden] {
   display: none !important;
-}
-
-#minimap {
-  position: fixed;
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  right: calc(12px + env(safe-area-inset-right));
-  width: 140px;
-  height: 140px;
-  border-radius: 50%;
-  border: 1px solid var(--md-outline-variant);
-  z-index: 10;
-  cursor: pointer;
 }
 
 #conn-banner {

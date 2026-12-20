@@ -11,9 +11,9 @@ use stratio_core::grid::{AxialCoord, Rhombus};
 use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, ClientMsg, CrystalSnapshot, DroneSnapshot, ErrorCode,
-    HitscanShot, IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot,
-    NetTurretMode, NetWeaponType, PROTOCOL_VERSION, RedFogMarker, RewardBurst, ServerMsg,
-    ShieldSnapshot, TeleportSnapshot, TopLeaderMarker,
+    HitscanShot, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot, NetTurretMode,
+    NetWeaponType, PROTOCOL_VERSION, RedFogMarker, RewardBurst, ServerMsg, ShieldSnapshot,
+    TeleportSnapshot,
 };
 
 const MAX_QUEUE_LEN: usize = 64;
@@ -79,8 +79,6 @@ pub struct MatchData {
     pub hitscan_shots: Vec<HitscanShot>,
     pub melee_hits: Vec<MeleeHit>,
     pub reward_bursts: Vec<RewardBurst>,
-    pub top_leaders: Vec<TopLeaderMarker>,
-    pub intruder_pings: Vec<IntruderPing>,
     pub red_fog: Vec<RedFogMarker>,
     pub leaderboard: Vec<LeaderboardEntry>,
 }
@@ -264,8 +262,6 @@ impl NetClient {
                 push_capped(&mut self.data.hitscan_shots, snap.hitscan_shots);
                 push_capped(&mut self.data.melee_hits, snap.melee_hits);
                 push_capped(&mut self.data.reward_bursts, snap.reward_bursts);
-                self.data.top_leaders = snap.top_leaders;
-                self.data.intruder_pings = snap.intruder_pings;
                 self.data.red_fog = snap.red_fog;
                 self.data.other_bases.clear();
 

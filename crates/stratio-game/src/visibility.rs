@@ -11,16 +11,14 @@ use stratio_core::vision;
 use stratio_core::world::{BaseMotion, PlayerBase, RewardKind, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
-    IntruderPing, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole,
-    NetRewardKind, NetSlot, NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot,
-    RewardBurst, RuinSnapshot, ShieldSnapshot, TeleportSnapshot, TopLeaderMarker, WorldSnapshot,
+    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetRewardKind,
+    NetSlot, NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot,
+    ShieldSnapshot, TeleportSnapshot, WorldSnapshot,
 };
 
 /// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
 pub struct GlobalMarkers {
     pub attractors: Vec<AttractorSnapshot>,
-    pub top_leaders: Vec<TopLeaderMarker>,
-    pub intruder_pings: Vec<IntruderPing>,
     pub red_fog: Vec<RedFogMarker>,
 }
 
@@ -49,8 +47,8 @@ pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
     TurretMode::from_u8(mode as u8).unwrap_or(TurretMode::Autocannon)
 }
 
-/// Собирает глобальные маркеры (Аттракторы, Топ-3, `intruder_ping`, красный туман) один раз за тик.
-pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> GlobalMarkers {
+/// Собирает глобальные маркеры (Аттракторы и красный туман) один раз за тик.
+pub fn collect_global_markers(world: &WorldState) -> GlobalMarkers {
     let attractors = world
         .attractors
         .items
@@ -66,23 +64,6 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
             telegraph_remaining_sec: a.telegraph_remaining_sec,
         })
         .collect();
-    let top_leaders = vision::collect_top_leaders(world, balance)
-        .into_iter()
-        .map(|p| TopLeaderMarker {
-            x: p.x,
-            y: p.y,
-            color_id: p.color_id,
-            rank: p.rank,
-        })
-        .collect();
-    let intruder_pings = vision::collect_intruder_pings(world, balance)
-        .into_iter()
-        .map(|p| IntruderPing {
-            x: p.x,
-            y: p.y,
-            color_id: p.color_id,
-        })
-        .collect();
     let red_fog = world
         .combat
         .red_fog
@@ -92,12 +73,7 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
             y: spot.y,
         })
         .collect();
-    GlobalMarkers {
-        attractors,
-        top_leaders,
-        intruder_pings,
-        red_fog,
-    }
+    GlobalMarkers { attractors, red_fog }
 }
 
 /// Собирает персональный `WorldSnapshot` для игрока `player_id`,
@@ -244,8 +220,6 @@ pub fn build_player_snapshot(
         hitscan_shots,
         melee_hits,
         reward_bursts,
-        top_leaders: global.top_leaders.clone(),
-        intruder_pings: global.intruder_pings.clone(),
         red_fog: global.red_fog.clone(),
     })
 }

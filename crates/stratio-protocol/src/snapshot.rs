@@ -26,23 +26,6 @@ pub struct MeleeHit {
     pub dir_u8: u8,
 }
 
-/// Глобальный маркер Топ-3 лидеров (передаётся поверх тумана войны).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct TopLeaderMarker {
-    pub x: f32,
-    pub y: f32,
-    pub color_id: u8,
-    pub rank: u8,
-}
-
-/// Засветка дрона высокотирового игрока во внутреннем кольце (`intruder_ping`).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct IntruderPing {
-    pub x: f32,
-    pub y: f32,
-    pub color_id: u8,
-}
-
 /// Пятно «красного тумана» (зона активного боя на миникарте).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct RedFogMarker {
@@ -104,8 +87,6 @@ pub struct WorldSnapshot {
     pub hitscan_shots: Vec<HitscanShot>,
     pub melee_hits: Vec<MeleeHit>,
     pub reward_bursts: Vec<RewardBurst>,
-    pub top_leaders: Vec<TopLeaderMarker>,
-    pub intruder_pings: Vec<IntruderPing>,
     pub red_fog: Vec<RedFogMarker>,
 }
 

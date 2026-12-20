@@ -491,7 +491,7 @@ fn pick_visible_target_module(
         .map(|m| m.slot)
 }
 
-/// Разведка строго по легальным глобальным маркерам (`intruder_pings`, `red_fog`, `top_leaders`)
+/// Разведка строго по легальным глобальным маркерам (`red_fog`)
 /// и обходу равновесного радиуса своего кольца.
 fn pick_scout_point(
     view: &BotView<'_>,
@@ -511,18 +511,10 @@ fn pick_scout_point(
         r >= min_r && r <= max_r
     };
 
-    if arch.character.aggression >= 0.60
-        && let Some(&ping) = view.intruder_pings.iter().find(|p| in_my_ring(p))
-    {
-        return ping;
-    }
     if arch.character.opportunism >= 0.55
         && let Some(&spot) = view.red_fog.iter().find(|p| in_my_ring(p))
     {
         return spot;
-    }
-    if let Some(&leader) = view.top_leaders.iter().find(|p| in_my_ring(p)) {
-        return leader;
     }
 
     mem.scout_angle = (mem.scout_angle + SCOUT_ANGLE_STEP_RAD).rem_euclid(TAU);

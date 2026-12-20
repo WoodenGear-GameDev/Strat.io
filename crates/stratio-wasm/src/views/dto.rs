@@ -179,18 +179,10 @@ pub struct MinimapPoint {
 }
 
 #[derive(Tsify, Serialize)]
-pub struct TopLeaderView {
-    pub x: f32,
-    pub y: f32,
-    pub color_id: u8,
-}
-
-#[derive(Tsify, Serialize)]
 pub struct MinimapAttractorView {
     pub x: f32,
     pub y: f32,
     pub ring: u8,
-    pub is_telegraph: bool,
 }
 
 #[derive(Tsify, Serialize)]
@@ -201,8 +193,6 @@ pub struct MinimapView {
     pub cam_x: f32,
     pub cam_y: f32,
     pub target: Option<(f32, f32)>,
-    pub top_leaders: Vec<TopLeaderView>,
-    pub intruder_pings: Vec<MinimapPoint>,
     pub red_fog: Vec<MinimapPoint>,
     pub attractors: Vec<MinimapAttractorView>,
 }

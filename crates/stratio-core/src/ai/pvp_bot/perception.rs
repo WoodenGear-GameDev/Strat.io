@@ -98,10 +98,6 @@ pub struct BotView<'a> {
     pub attractors: Vec<VisibleAttractor>,
     pub crystals: Vec<VisibleCrystal>,
     pub red_fog: Vec<Point>,
-    /// Легальное исключение Топ-3: строго координаты `(x, y)` без `player_id`, щита и зданий.
-    pub top_leaders: Vec<Point>,
-    /// Легальное исключение `intruder_ping`: координаты высокотировых дронов во внутренних кольцах.
-    pub intruder_pings: Vec<Point>,
 }
 
 /// Строит честный срез `BotView` для бота `me` и обновляет его память `seen_bases`.
@@ -155,16 +151,6 @@ pub fn build_view<'a>(
         .iter()
         .map(|spot| Point { x: spot.x, y: spot.y })
         .collect();
-    let top_leaders = vision::collect_top_leaders(world, balance)
-        .into_iter()
-        .filter(|leader| leader.player_id != me.id)
-        .map(|leader| Point { x: leader.x, y: leader.y })
-        .collect();
-    let intruder_pings = vision::collect_intruder_pings(world, balance)
-        .into_iter()
-        .filter(|ping| ping.owner_id != me.id)
-        .map(|ping| Point { x: ping.x, y: ping.y })
-        .collect();
 
     BotView {
         me,
@@ -175,8 +161,6 @@ pub fn build_view<'a>(
         attractors,
         crystals,
         red_fog,
-        top_leaders,
-        intruder_pings,
     }
 }
 
