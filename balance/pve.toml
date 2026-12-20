@@ -52,9 +52,9 @@ module_score_reward = 50.0
 
 [crystal]
 # Разрушаемые золотые кристаллы: равномерно по всей арене, мелкие (частые) и большие (редкие).
-max_active = 1100
-spawn_interval_sec = 0.2
-min_dist_from_base = 340.0
+max_active = 600
+spawn_interval_sec = 1.2
+min_dist_from_base = 550.0
 min_spacing = 36.0
 large_chance = 0.10
 small_radius = 8.0
