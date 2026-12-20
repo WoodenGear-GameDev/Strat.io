@@ -11,7 +11,7 @@ on:
       version:
         description: "Версия сборки (semver)"
         required: false
-        default: "0.1.0"
+        default: "1.0.0"
         type: string
       android_target:
         description: "Целевая архитектура Android APK"
@@ -21,12 +21,17 @@ on:
         options:
           - aarch64
           - universal
+      publish_release:
+        description: "Опубликовать GitHub Release v<version> с файлами"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
-  contents: read
+  contents: write
 
 env:
-  APP_VERSION: ${{ inputs.version || '0.1.0' }}
+  APP_VERSION: ${{ inputs.version || '1.0.0' }}
 
 jobs:
   build-linux:
@@ -421,3 +426,42 @@ jobs:
           name: stratio-android
           if-no-files-found: error
           path: artifacts/android/*.apk
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-android]
+    if: ${{ inputs.publish_release }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download built artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: stratio-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${APP_VERSION}"
+          mapfile -t FILES < <(find release-assets -type f | sort)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "ERROR: No release files found to upload." >&2
+            exit 1
+          fi
+          printf 'Release files:\n'
+          printf '  - %s\n' "${FILES[@]}"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "${FILES[@]}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Stratio ${TAG}" \
+              --generate-notes
+          fi
