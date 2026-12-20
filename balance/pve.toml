@@ -45,7 +45,7 @@ greedy_lv1_gen_limit = 3
 
 # Прямые награды за разрушение Ядра и модулей Улья (без орбов).
 hq_essence_reward = 120.0
-generator_essence_reward = 3.0
+generator_essence_reward = 7.0
 hq_energy_reward = 240.0
 hq_score_reward = 300.0
 module_score_reward = 50.0

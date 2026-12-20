@@ -49,7 +49,12 @@ pub struct BotMemory {
     pub last_build_tool: Option<BuildTool>,
     pub pending_replace: Option<PendingReplace>,
     pub seen_bases: BTreeMap<u32, SeenBase>,
-    pub prev_hp_ratio: f32,
+    /// Суммарное HP живых зданий на прошлом тике (для честной скорости потери прочности).
+    pub prev_total_hp: f32,
+    /// Опорное «довоенное» суммарное HP базы (замораживается на время атаки, чтобы снос модулей не отскакивал к 100%).
+    pub combat_peak_hp: f32,
+    /// Доля оставшейся довоенной прочности базы (`0.0..=1.0`).
+    pub combat_retained_ratio: f32,
     pub hp_loss_per_sec: f32,
     pub combat_ready: bool,
     pub mission: SquadMission,

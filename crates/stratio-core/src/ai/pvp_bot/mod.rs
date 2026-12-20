@@ -87,7 +87,9 @@ pub fn step(
             last_build_tool: None,
             pending_replace: None,
             seen_bases: BTreeMap::new(),
-            prev_hp_ratio: 1.0,
+            prev_total_hp: 0.0,
+            combat_peak_hp: 0.0,
+            combat_retained_ratio: 1.0,
             hp_loss_per_sec: 0.0,
             combat_ready: true,
             mission: SquadMission::Rally,
@@ -258,7 +260,7 @@ fn is_urgent_home_threat(
     enemy_near > memory::my_turret_power(view.me, balance).max(2.0)
 }
 
-/// Обновляет `hp_loss_per_sec` и флаг боеготовности `combat_ready` по гистерезису из `balance/ai.toml`.
+/// Обновляет опорное довоенное здоровье, `combat_retained_ratio`, `hp_loss_per_sec` и флаг `combat_ready`.
 fn update_combat_readiness(
     view: &BotView<'_>,
     mem: &mut BotMemory,
@@ -276,14 +278,32 @@ fn update_combat_readiness(
     } else {
         1.0
     };
-    let inst_loss = if dt_sec > 1e-4 {
-        ((mem.prev_hp_ratio - hp_ratio) / dt_sec).max(0.0)
+
+    // В мирное время или при росте суммарного HP (стройка/ремонт) обновляем довоенное опорное здоровье.
+    // Во время боя оно заморожено, поэтому снос модулей фокусом честно роняет `combat_retained_ratio`.
+    let in_damage_window =
+        view.me.combat.last_attacked_sec < balance.ai.tactics.escape_combat_window_sec;
+    if mem.prev_total_hp <= 0.0 {
+        mem.prev_total_hp = hp_sum;
+        mem.combat_peak_hp = hp_sum;
+    } else if !in_damage_window || hp_sum > mem.combat_peak_hp {
+        mem.combat_peak_hp = hp_sum;
+    }
+
+    mem.combat_retained_ratio = if mem.combat_peak_hp > 0.0 {
+        (hp_sum / mem.combat_peak_hp).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+
+    let inst_loss = if dt_sec > 1e-4 && mem.combat_peak_hp > 0.0 {
+        ((mem.prev_total_hp - hp_sum) / mem.combat_peak_hp / dt_sec).max(0.0)
     } else {
         0.0
     };
     // Плавное экспоненциальное сглаживание скорости потери HP, чтобы одиночный выстрел не срывал отряд.
     mem.hp_loss_per_sec = mem.hp_loss_per_sec * 0.75 + inst_loss * 0.25;
-    mem.prev_hp_ratio = hp_ratio;
+    mem.prev_total_hp = hp_sum;
 
     let cap = building::energy_cap(&view.me.grid, balance).max(1.0);
     let energy_ratio = view.me.economy.energy() / cap;

@@ -13,14 +13,14 @@ despawn_grace_sec = 15.0
 # Базовый интервал цикла принятия решений (1 игровая команда за цикл).
 decision_interval_sec = 0.35
 # Человеческие паузы перевода фокуса камеры (отряд <-> база) и работы с панелью стройки.
-focus_pan_to_base_sec = 1.6
+focus_pan_to_base_sec = 1.2
 focus_pan_to_squad_sec = 0.65
-build_same_tool_sec = 0.45
-build_switch_tool_sec = 1.15
+build_same_tool_sec = 0.35
+build_switch_tool_sec = 1.0
 # Человеческий кулдаун переключения режима Турели ботом (на сервере turret_reconfig_sec = 0.0).
-turret_mode_cooldown_sec = 2.0
+turret_mode_cooldown_sec = 1.6
 # Минимальная пауза между Гиперпрыжками одного бота.
-teleport_cooldown_sec = 8.0
+teleport_cooldown_sec = 5.0
 # Гистерезис боеготовности базы (is_base_combat_ready): порог входа в атаку и порог отхода.
 combat_ready_enter_hp = 0.85
 combat_ready_exit_hp = 0.55
@@ -110,6 +110,9 @@ escape_hq_hp_range = [0.42, 0.56]
 escape_stronger_scan_extra_px = 320.0
 escape_stronger_hp = 0.76
 escape_engine_safe_hp = 0.65
+escape_combat_window_sec = 3.0
+escape_damage_taken_ratio = 0.38
+escape_burst_loss_per_sec = 0.09
 kite_threat_base_extra_px = 380.0
 kite_threat_drone_extra_px = 280.0
 kite_step_px = 380.0

@@ -11,8 +11,8 @@ ruin_sec = 3.0
 radius = 28.0
 levels = [
   { cost = 0.0, essence_cost = 0.0, hp = 1400.0, mass = 4.0, energy_cap = 400.0, income_per_sec = 3.0 },
-  { cost = 0.0, essence_cost = 160.0, hp = 2300.0, mass = 6.5, energy_cap = 950.0, income_per_sec = 5.0 },
-  { cost = 0.0, essence_cost = 300.0, hp = 3000.0, mass = 8.0, energy_cap = 1050.0, income_per_sec = 8.0 },
+  { cost = 0.0, essence_cost = 200.0, hp = 2300.0, mass = 6.5, energy_cap = 950.0, income_per_sec = 5.0 },
+  { cost = 0.0, essence_cost = 500.0, hp = 3000.0, mass = 8.0, energy_cap = 1050.0, income_per_sec = 8.0 },
 ]
 
 [generator]
@@ -42,7 +42,7 @@ levels = [
 [node]
 radius = 28.0
 levels = [
-  { cost = 180.0, essence_cost = 150.0, hp = 900.0, mass = 2.0 },
+  { cost = 180.0, essence_cost = 200.0, hp = 900.0, mass = 2.0 },
   { cost = 320.0, essence_cost = 100.0, hp = 1600.0, mass = 2.0 },
   { cost = 560.0, essence_cost = 160.0, hp = 2500.0, mass = 2.0 },
 ]

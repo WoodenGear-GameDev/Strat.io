@@ -14,7 +14,7 @@ use crate::types::{BuildingKind, DroneKind, SlotId};
 use crate::world::{self, BaseMotion, PlayerBase};
 
 use super::memory::{self, BotMemory, EnergyBudget};
-use super::perception::{BotView, Point, VisibleBase};
+use super::perception::{self, BotView, Point, VisibleBase};
 
 /// Углы веерного поиска точки кайта (в радианах от направления прочь от угрозы).
 const KITE_ANGLE_OFFSETS: [f32; 5] = [0.0, 0.45, -0.45, 0.90, -0.90];
@@ -47,18 +47,44 @@ pub fn pick_teleport(
     let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
     let known_disks = collect_known_enemy_disks(view, mem, balance);
 
-    // 1. Защитный побег (с приоритетом Движков, если база быстрая и Ядро ещё целое).
+    // 1. Защитный побег: критическое Ядро, резкий разбор довоенной прочности базы или превосходящий враг
+    // (база с турелями или армия дронов под огнём), с приоритетом Движков при умеренных потерях.
     let hp_range = tac.escape_hq_hp_range;
     let panic_threshold = hp_range[0] + (hp_range[1] - hp_range[0]) * arch.character.preservation;
+    let scan_r = my_zr + tac.escape_stronger_scan_extra_px;
     let stronger_close = view.visible_bases.iter().any(|vb| {
         !vb.is_hive
             && !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
-                <= my_zr + tac.escape_stronger_scan_extra_px
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r
             && vb.visible_turret_power > my_t_power * tac.attack_tp_power_mult_range[1]
     });
-    let need_escape = (hq_ratio < panic_threshold || (stronger_close && hq_ratio < tac.escape_stronger_hp))
-        && !(speed >= tac.escape_engine_min_speed && hq_ratio > tac.escape_engine_safe_hp);
+    let under_fire = base.combat.last_attacked_sec < tac.attack_tp_calm_sec;
+    let enemy_drone_power: f32 = view
+        .enemy_drones
+        .iter()
+        .filter(|d| (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r)
+        .map(|d| perception::drone_power(d.kind, balance))
+        .sum();
+    let my_home_drone_power: f32 = view
+        .my_drones
+        .iter()
+        .filter(|d| (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r)
+        .map(|d| perception::drone_power(d.kind, balance))
+        .sum();
+    let my_home_defense = (my_t_power + my_home_drone_power).max(1.0);
+    let overwhelmed_by_drones = under_fire
+        && enemy_drone_power > my_home_defense * tac.attack_tp_power_mult_range[1];
+    let effective_hp = hq_ratio.min(mem.combat_retained_ratio);
+    let sharp_breakdown = under_fire
+        && (mem.combat_retained_ratio <= 1.0 - tac.escape_damage_taken_ratio
+            || mem.hp_loss_per_sec >= tac.escape_burst_loss_per_sec);
+    let stronger_threat = stronger_close || overwhelmed_by_drones;
+    let need_escape = (hq_ratio < panic_threshold
+        || sharp_breakdown
+        || (stronger_threat && effective_hp < tac.escape_stronger_hp))
+        && !(speed >= tac.escape_engine_min_speed
+            && effective_hp > tac.escape_engine_safe_hp
+            && mem.hp_loss_per_sec < tac.escape_burst_loss_per_sec);
 
     if need_escape {
         return pick_escape_point(view, mem, &known_disks, rng_seed, balance)
@@ -295,7 +321,7 @@ fn pick_escape_point(
         if try_teleport_cmd(view, pt, 0.0, known_disks, balance).is_none() {
             continue;
         }
-        let min_enemy_dist = min_dist_to_known_bases(mem, pt);
+        let min_enemy_dist = min_dist_to_known_threats(view, mem, pt);
         if best
             .as_ref()
             .is_none_or(|prev| min_enemy_dist > prev.min_enemy_dist)
@@ -402,6 +428,15 @@ fn pick_best_kite_point(
         }
     }
     best
+}
+
+/// Минимальная дистанция от точки `pt` до ближайшей известной базы или видимого вражеского дрона.
+fn min_dist_to_known_threats(view: &BotView<'_>, mem: &BotMemory, pt: Point) -> f32 {
+    let mut min_dist = min_dist_to_known_bases(mem, pt);
+    for d in &view.enemy_drones {
+        min_dist = min_dist.min((pt.x - d.pos.x).hypot(pt.y - d.pos.y));
+    }
+    min_dist
 }
 
 fn min_dist_to_known_bases(mem: &BotMemory, pt: Point) -> f32 {
