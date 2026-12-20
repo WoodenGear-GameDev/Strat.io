@@ -99,6 +99,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         hover: build_hover(s),
         base_overlays: arena_view::build_base_overlays(s),
         buildings: buildings::build_buildings(s),
+        tool_badges: buildings::build_tool_badges(s),
         drones,
         attractors: build_attractors(s),
         crystals: build_crystals(s),
@@ -212,13 +213,16 @@ fn build_crystals(s: &ClientState) -> Vec<CrystalView> {
         .data
         .crystals
         .iter()
-        .map(|c| CrystalView {
-            id: c.id,
-            x: c.x,
-            y: c.y,
-            radius: c.radius,
-            hp_ratio: hp_ratio(c.hp, c.max_hp),
-            is_large: c.is_large,
+        .map(|c| {
+            let (x, y) = s.smoother.crystal_pos(c.id, (c.x, c.y));
+            CrystalView {
+                id: c.id,
+                x,
+                y,
+                radius: c.radius,
+                hp_ratio: hp_ratio(c.hp, c.max_hp),
+                is_large: c.is_large,
+            }
         })
         .collect()
 }

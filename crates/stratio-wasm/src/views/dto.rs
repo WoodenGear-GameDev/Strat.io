@@ -61,6 +61,17 @@ pub struct BuildingView {
 }
 
 #[derive(Tsify, Serialize)]
+pub struct ToolBadgeView {
+    pub x: f32,
+    pub y: f32,
+    /// Положительное = возврат (`+`), отрицательное = трата (`-`), `0` = не участвует.
+    pub energy: i32,
+    pub essence: i32,
+    /// Хватает ли ресурсов на операцию (для сноса всегда `true`).
+    pub affordable: bool,
+}
+
+#[derive(Tsify, Serialize)]
 pub struct DroneView {
     pub id: u32,
     pub x: f32,
@@ -147,6 +158,7 @@ pub struct FrameView {
     pub hover: Option<HoverSnapView>,
     pub base_overlays: Vec<BaseOverlayView>,
     pub buildings: Vec<BuildingView>,
+    pub tool_badges: Vec<ToolBadgeView>,
     pub drones: Vec<DroneView>,
     pub attractors: Vec<AttractorView>,
     pub crystals: Vec<CrystalView>,

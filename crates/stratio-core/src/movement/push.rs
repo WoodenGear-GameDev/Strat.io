@@ -11,6 +11,8 @@ use crate::world::{Crystal, PlayerBase};
 
 /// Небольшой зазор сверх радиуса диска базы при выталкивании кристаллов наружу (px).
 const CRYSTAL_BASE_PAD_PX: f32 = 4.0;
+/// Максимальная скорость плавного выталкивания кристалла из-под диска базы (px/с; быстрее `max_base_speed`).
+const CRYSTAL_PUSH_SPEED_PX_PER_SEC: f32 = 240.0;
 
 /// Один физический диск базы (Ядро или живой Узел) для мягкого скольжения и проверок клиренса.
 #[derive(Clone, Copy)]
@@ -54,15 +56,16 @@ pub fn collect_base_disks(
     disks
 }
 
-/// Мягко выталкивает кристаллы, попавшие под диски баз (Ядра или Узлов), на внешнюю границу диска.
-/// База при этом не тормозится: при езде на Движках кристалл плавно соскальзывает в сторону,
-/// а после Гиперпрыжка сразу выталкивается из-под приземлившейся базы.
+/// Плавно выталкивает кристаллы, попавшие под диски баз (Ядра или Узлов), на внешнюю границу диска.
+/// База при этом не тормозится: при езде на Движках кристалл плавно скользит вдоль края базы,
+/// а после Гиперпрыжка мягко разъезжается из-под приземлившейся базы без резких рывков.
 pub(crate) fn push_crystals_out_of_bases(
     bases: &BTreeMap<u32, PlayerBase>,
     crystals: &mut [Crystal],
+    dt_sec: f32,
     balance: &BalanceConfig,
 ) {
-    if bases.is_empty() || crystals.is_empty() {
+    if dt_sec <= 0.0 || bases.is_empty() || crystals.is_empty() {
         return;
     }
 
@@ -71,9 +74,10 @@ pub(crate) fn push_crystals_out_of_bases(
         all_disks.extend(collect_base_disks(id, base.x, base.y, &base.grid, balance));
     }
 
+    let max_step = CRYSTAL_PUSH_SPEED_PX_PER_SEC * dt_sec;
     let map_radius = balance.world.map_radius;
     for crystal in crystals.iter_mut() {
-        let mut moved = false;
+        let (mut push_x, mut push_y) = (0.0_f32, 0.0_f32);
         for disk in &all_disks {
             let min_dist = disk.radius + crystal.radius + CRYSTAL_BASE_PAD_PX;
             let dx = crystal.x - disk.x;
@@ -83,11 +87,15 @@ pub(crate) fn push_crystals_out_of_bases(
                 continue;
             }
             let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            crystal.x = disk.x + nx * min_dist;
-            crystal.y = disk.y + ny * min_dist;
-            moved = true;
+            let overlap = min_dist - dist;
+            push_x += nx * overlap;
+            push_y += ny * overlap;
         }
-        if moved {
+        let push_len = push_x.hypot(push_y);
+        if push_len > 1e-4 {
+            let step = push_len.min(max_step);
+            crystal.x += (push_x / push_len) * step;
+            crystal.y += (push_y / push_len) * step;
             let max_r = (map_radius - crystal.radius).max(1.0);
             (crystal.x, crystal.y) = arena::clamp_to_radius(crystal.x, crystal.y, max_r);
         }

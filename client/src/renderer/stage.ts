@@ -9,6 +9,7 @@ import type {
   BaseOverlayView,
   ClientApp,
   HoverSnapView,
+  ToolBadgeView,
 } from "../wasm-pkg/stratio_wasm";
 import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
@@ -21,6 +22,14 @@ const HOVER_VALID_BUILD = 0x81c995;
 const HOVER_INVALID = 0xf28b82;
 const HOVER_UPGRADE = 0x34e5b5;
 const HOVER_SELL = 0xff7a92;
+const BADGE_ENERGY_COLOR = 0xfbbf24;
+const BADGE_ESSENCE_COLOR = 0xf87171;
+
+interface ToolBadgeNode {
+  wrap: Container;
+  energyText: Text;
+  essenceText: Text;
+}
 
 export interface StageHandle {
   setOnOutgoing(callback: () => void): void;
@@ -43,7 +52,9 @@ class GameStage implements StageHandle {
   private readonly hudFxLayer = new Graphics();
   private readonly hoverLayer = new Graphics();
   private readonly labelsLayer = new Container();
+  private readonly toolBadgeLayer = new Container();
   private readonly baseLabels = new Map<number, Text>();
+  private readonly toolBadges: ToolBadgeNode[] = [];
   private readonly fogOverlay: FogOverlay;
   private readonly fxState = new FxState();
   private readonly unitHex: Float32Array;
@@ -71,7 +82,7 @@ class GameStage implements StageHandle {
       this.fxLayer,
       this.labelsLayer,
     );
-    this.topWorld.addChild(this.routeLayer, this.hoverLayer);
+    this.topWorld.addChild(this.routeLayer, this.hoverLayer, this.toolBadgeLayer);
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
   }
@@ -186,6 +197,7 @@ class GameStage implements StageHandle {
     const meleeOffsets = this.fxState.step(dtSec);
 
     this.drawHover(frame.hover);
+    this.drawToolBadges(frame.tool_badges);
     drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
     drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
 
@@ -286,6 +298,62 @@ class GameStage implements StageHandle {
         label.destroy();
         this.baseLabels.delete(id);
       }
+    }
+  }
+
+  private drawToolBadges(badges: ToolBadgeView[]): void {
+    const formatSigned = (v: number): string => (v > 0 ? `+${v}` : `${v}`);
+    const makeText = (fill: number): Text => {
+      const t = new Text({
+        text: "",
+        style: {
+          fontFamily: "system-ui, sans-serif",
+          fontSize: 11,
+          fontWeight: "700",
+          fill,
+          stroke: { color: 0x0b0f17, width: 3 },
+        },
+      });
+      t.anchor.set(0.5, 0.5);
+      return t;
+    };
+
+    for (let i = 0; i < badges.length; i++) {
+      let node = this.toolBadges[i];
+      if (!node) {
+        const wrap = new Container();
+        const energyText = makeText(BADGE_ENERGY_COLOR);
+        const essenceText = makeText(BADGE_ESSENCE_COLOR);
+        wrap.addChild(energyText, essenceText);
+        this.toolBadgeLayer.addChild(wrap);
+        node = { wrap, energyText, essenceText };
+        this.toolBadges.push(node);
+      }
+
+      const b = badges[i];
+      const hasE = b.energy !== 0;
+      const hasS = b.essence !== 0;
+      node.wrap.visible = true;
+      node.wrap.alpha = b.affordable ? 1.0 : 0.45;
+      node.wrap.position.set(b.x, b.y);
+
+      node.energyText.visible = hasE;
+      if (hasE) {
+        const txt = formatSigned(b.energy);
+        if (node.energyText.text !== txt) node.energyText.text = txt;
+        node.energyText.position.set(0, hasS ? -6.5 : 0);
+      }
+
+      node.essenceText.visible = hasS;
+      if (hasS) {
+        const txt = formatSigned(b.essence);
+        if (node.essenceText.text !== txt) node.essenceText.text = txt;
+        node.essenceText.position.set(0, hasE ? 6.5 : 0);
+      }
+    }
+
+    for (let i = badges.length; i < this.toolBadges.length; i++) {
+      this.toolBadges[i].wrap.visible = false;
     }
   }
 

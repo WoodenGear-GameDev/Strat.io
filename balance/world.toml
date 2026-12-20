@@ -4,10 +4,10 @@
 # Радиус описанной окружности одного гекса в мировых пикселях (balance.json: world.hex_size).
 hex_size = 34.0
 
-# Радиусы 3 концентрических зон арены от центра (0, 0) (balance.json: world.ring1_radius, ring2_radius, map_radius).
-ring1_radius = 2050.0
-ring2_radius = 3300.0
-map_radius = 4500.0
+# Радиусы 3 концентрических зон арены от центра (0, 0).
+ring1_radius = 2600.0
+ring2_radius = 3800.0
+map_radius = 5000.0
 
 # Физический радиус диска Ядра Lv1 и доп. обзор базы поверх него (balance.json: zone_base_radius, base_vision_extra).
 # Итоговый радиус обзора Ядра Lv1 = zone_base_radius + base_vision_extra = 455.0 px.
@@ -21,7 +21,7 @@ camera_wasd_speed = 650.0
 max_players = 40
 spawn_points_count = 96
 spawn_min_radius = 450.0
-spawn_max_radius = 1650.0
+spawn_max_radius = 2200.0
 
 # Щиты базы (18 с спавн / 15 с ап Ядра), физическое выталкивание и гравитация колец (docs/architecture.md §4, §7, §8).
 spawn_protection_sec = 18.0

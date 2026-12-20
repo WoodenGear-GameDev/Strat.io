@@ -99,7 +99,7 @@ export function connectGameSocket(
     }
     engine.on_disconnect();
     callbacks.onDisconnect(ready, lastError);
-    if (!closedManually && ready) {
+    if (!closedManually && ready && !engine.ui_state().game_over_text) {
       callbacks.onStatus(`Нет связи с сервером (${wsUrl})`);
       callbacks.onTitle("Stratio (нет связи с stratio-game)");
     }

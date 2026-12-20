@@ -130,7 +130,12 @@ impl NetClient {
     }
 
     pub fn on_disconnect(&mut self) {
-        self.reset_state(NetSession::Disconnected);
+        // Сервер закрывает WS сразу после `GameOver` — сохраняем экран итогов матча.
+        let next = match std::mem::replace(&mut self.session, NetSession::Disconnected) {
+            NetSession::GameOver(text) => NetSession::GameOver(text),
+            _ => NetSession::Disconnected,
+        };
+        self.reset_state(next);
     }
 
     pub fn is_active(&self) -> bool {
