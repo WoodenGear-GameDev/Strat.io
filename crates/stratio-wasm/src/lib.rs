@@ -203,8 +203,15 @@ impl ClientApp {
         let ok = tactics::can_teleport_preview(&self.s, x, y);
         if ok {
             self.s.net.send_base_teleport(x, y);
+            self.s.mode = InteractionMode::neutral();
+        } else {
+            // Если точка устарела (нет энергии/обзора или помеха), остаёмся в прицеливании.
+            self.s.mode = if self.s.net.is_teleport_busy() {
+                InteractionMode::neutral()
+            } else {
+                InteractionMode::TeleportAim
+            };
         }
-        self.s.mode = InteractionMode::neutral();
         ok
     }
 
@@ -304,7 +311,11 @@ impl ClientApp {
         let (wx, wy) = self.s.camera.screen_to_world(tap.x, tap.y);
         match self.s.mode {
             InteractionMode::TeleportAim | InteractionMode::TeleportConfirm { .. } => {
-                if tap.button == 0 && tactics::can_teleport_preview(&self.s, wx, wy) {
+                if tap.button != 0 {
+                    // ПКМ (и прочие кнопки кроме ЛКМ/тапа) явно отменяет режим телепорта.
+                    self.s.mode = InteractionMode::neutral();
+                    false
+                } else if tactics::can_teleport_preview(&self.s, wx, wy) {
                     if tap.is_touch || matches!(self.s.mode, InteractionMode::TeleportConfirm { .. }) {
                         self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
                     } else {
@@ -313,7 +324,7 @@ impl ClientApp {
                     }
                     true
                 } else {
-                    self.s.mode = InteractionMode::neutral();
+                    // Недопустимая точка по ЛКМ/тапу не сбрасывает режим — можно выбрать другую точку.
                     false
                 }
             }
