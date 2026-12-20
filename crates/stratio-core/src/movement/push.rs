@@ -7,6 +7,10 @@ use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
 use crate::types::BuildingKind;
+use crate::world::{Crystal, PlayerBase};
+
+/// Небольшой зазор сверх радиуса диска базы при выталкивании кристаллов наружу (px).
+const CRYSTAL_BASE_PAD_PX: f32 = 4.0;
 
 /// Один физический диск базы (Ядро или живой Узел) для мягкого скольжения и проверок клиренса.
 #[derive(Clone, Copy)]
@@ -48,6 +52,46 @@ pub fn collect_base_disks(
         }
     }
     disks
+}
+
+/// Мягко выталкивает кристаллы, попавшие под диски баз (Ядра или Узлов), на внешнюю границу диска.
+/// База при этом не тормозится: при езде на Движках кристалл плавно соскальзывает в сторону,
+/// а после Гиперпрыжка сразу выталкивается из-под приземлившейся базы.
+pub(crate) fn push_crystals_out_of_bases(
+    bases: &BTreeMap<u32, PlayerBase>,
+    crystals: &mut [Crystal],
+    balance: &BalanceConfig,
+) {
+    if bases.is_empty() || crystals.is_empty() {
+        return;
+    }
+
+    let mut all_disks: Vec<BaseDisk> = Vec::with_capacity(bases.len() * 2);
+    for (&id, base) in bases.iter() {
+        all_disks.extend(collect_base_disks(id, base.x, base.y, &base.grid, balance));
+    }
+
+    let map_radius = balance.world.map_radius;
+    for crystal in crystals.iter_mut() {
+        let mut moved = false;
+        for disk in &all_disks {
+            let min_dist = disk.radius + crystal.radius + CRYSTAL_BASE_PAD_PX;
+            let dx = crystal.x - disk.x;
+            let dy = crystal.y - disk.y;
+            let dist = dx.hypot(dy);
+            if dist >= min_dist {
+                continue;
+            }
+            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+            crystal.x = disk.x + nx * min_dist;
+            crystal.y = disk.y + ny * min_dist;
+            moved = true;
+        }
+        if moved {
+            let max_r = (map_radius - crystal.radius).max(1.0);
+            (crystal.x, crystal.y) = arena::clamp_to_radius(crystal.x, crystal.y, max_r);
+        }
+    }
 }
 
 /// Минимальный зазор между двумя дисками баз (`50` если хотя бы один Узел, иначе `40`).
