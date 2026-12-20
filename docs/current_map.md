@@ -33,7 +33,7 @@
 | `crates/stratio-core/src/movement/{mod,engine,push,teleport}.rs` | Полярный `BaseMove`, гравитация 3 колец, скольжение баз, выталкивание щитами, Гиперпрыжок. |
 | `crates/stratio-core/src/combat/{mod,shields,hitscan,melee,destroy}.rs` | Щиты базы, чистый `hitscan`, `melee` + отскок, разрушения и награды, `GameOver`. |
 | `crates/stratio-core/src/pve/{mod,attractor,crystal,rewards}.rs` | Аттракторы с HP/телеграфом, золотые кристаллы, общие награды `75% / 25%`. |
-| `crates/stratio-core/src/ai/{mod,director}.rs` | `AiState`, `collect_ai_commands` и директор заполнения комнаты (`22` участника). |
+| `crates/stratio-core/src/ai/{mod,director}.rs` | `AiState`, `collect_ai_commands` и директор заполнения комнаты (`27` участников). |
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
 | `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
