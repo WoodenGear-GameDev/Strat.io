@@ -10,17 +10,17 @@ ruin_sec = 3.0
 [hq]
 radius = 28.0
 levels = [
-  { cost = 0.0, essence_cost = 0.0, hp = 1400.0, mass = 4.0, energy_cap = 400.0, income_per_sec = 5.5 },
-  { cost = 0.0, essence_cost = 200.0, hp = 2300.0, mass = 6.5, energy_cap = 950.0, income_per_sec = 10.0 },
-  { cost = 0.0, essence_cost = 500.0, hp = 3000.0, mass = 8.0, energy_cap = 1050.0, income_per_sec = 16.0 },
+  { cost = 0.0, essence_cost = 0.0, hp = 1400.0, mass = 4.0, energy_cap = 400.0, income_per_sec = 3.0 },
+  { cost = 0.0, essence_cost = 200.0, hp = 2300.0, mass = 6.5, energy_cap = 950.0, income_per_sec = 5.0 },
+  { cost = 0.0, essence_cost = 500.0, hp = 3000.0, mass = 8.0, energy_cap = 1050.0, income_per_sec = 8.0 },
 ]
 
 [generator]
 radius = 20.0
 levels = [
-  { cost = 40.0, hp = 180.0, mass = 0.15, energy_cap = 50.0, income_per_sec = 1.8 },
-  { cost = 90.0, hp = 300.0, mass = 0.15, energy_cap = 90.0, income_per_sec = 3.1 },
-  { cost = 190.0, hp = 450.0, mass = 0.15, energy_cap = 95.0, income_per_sec = 4.2 },
+  { cost = 15.0, hp = 140.0, mass = 0.15, energy_cap = 50.0, income_per_sec = 1.8 },
+  { cost = 90.0, hp = 240.0, mass = 0.15, energy_cap = 90.0, income_per_sec = 3.1 },
+  { cost = 190.0, hp = 360.0, mass = 0.15, energy_cap = 95.0, income_per_sec = 4.2 },
 ]
 
 [turret]

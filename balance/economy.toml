@@ -2,7 +2,7 @@
 # Числа перенесены 1-в-1 из stratio-vibe-prototype/config/balance.json.
 
 # Стартовый запас Энергии при создании базы.
-starting_energy = 140.0
+starting_energy = 90.0
 
 # Доли возврата вложенной Энергии и Эссенции при добровольной продаже (пропорционально hp / max_hp).
 sell_refund_ratio = 0.75
