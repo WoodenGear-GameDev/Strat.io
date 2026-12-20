@@ -51,6 +51,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
                 kind: d.kind as u8,
                 hp_ratio: hp_ratio(d.hp, d.max_hp),
                 is_mine: Some(d.owner_id) == my_id,
+                color_id: d.color_id,
                 overheat: arena_view::drone_overheat(s, d),
             }
         })
@@ -243,7 +244,11 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
     let w = &s.balance.world;
     let extra = w.shield_push_extra_radius;
     let elapsed = s.net.data.since_snapshot_sec;
-    let make = |origin: (f32, f32), zr: f32, is_mine: bool, sh: stratio_protocol::ShieldSnapshot| {
+    let make = |origin: (f32, f32),
+                zr: f32,
+                is_mine: bool,
+                color_id: u8,
+                sh: stratio_protocol::ShieldSnapshot| {
         let rem = (sh.remaining_sec - elapsed).max(0.0);
         if rem <= 0.0 {
             return None;
@@ -254,6 +259,7 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
             y: origin.1,
             radius: zr + extra,
             is_mine,
+            color_id,
             is_upgrade: sh.is_upgrade,
             ratio: (rem / max_sec.max(0.1)).clamp(0.0, 1.0),
         })
@@ -261,14 +267,14 @@ fn build_shields(s: &ClientState) -> Vec<ShieldView> {
 
     let mut out = Vec::new();
     if let Some(sh) = s.net.data.my_shield
-        && let Some(view) = make(s.my_render_origin(), s.net.data.my_zone_radius, true, sh)
+        && let Some(view) = make(s.my_render_origin(), s.net.data.my_zone_radius, true, 0, sh)
     {
         out.push(view);
     }
     for other in &s.net.data.other_bases {
         if let Some(sh) = other.shield {
             let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
-            if let Some(view) = make(origin, other.zone_radius, false, sh) {
+            if let Some(view) = make(origin, other.zone_radius, false, other.color_id, sh) {
                 out.push(view);
             }
         }

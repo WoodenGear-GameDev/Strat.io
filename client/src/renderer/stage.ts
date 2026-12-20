@@ -15,6 +15,7 @@ import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
 import { drawAttractors, drawCrystals, FxState } from "./fx";
+import { getPlayerTheme } from "./palette";
 import { drawDashedCircle, scalePoly } from "./primitives";
 
 const GRID_STEP_PX = 100;
@@ -223,7 +224,7 @@ class GameStage implements StageHandle {
     const seenIds = new Set<number>();
 
     for (const o of overlays) {
-      const accent = o.is_mine ? 0xa8c7fa : 0xf28b82;
+      const accent = getPlayerTheme(o.is_mine, o.color_id).accent;
 
       // 1. Заливка территории и внутренняя сетка гексов/ромбов.
       for (let i = 0; i < o.hex_centers.length; i += 2) {
@@ -287,7 +288,7 @@ class GameStage implements StageHandle {
         if (label.text !== text) {
           label.text = text;
         }
-        label.style.fill = o.is_leader ? 0xe8c584 : o.is_mine ? 0xa8c7fa : 0xf28b82;
+        label.style.fill = o.is_leader ? 0xe8c584 : accent;
         label.position.set(o.label_x, o.label_y);
       }
     }

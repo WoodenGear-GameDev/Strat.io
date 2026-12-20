@@ -4,9 +4,12 @@
  */
 import type { Graphics } from "pixi.js";
 import type { DroneView } from "../wasm-pkg/stratio_wasm";
+import { getPlayerTheme, type PlayerTheme } from "./palette";
 import { drawHpBar, regularPoly } from "./primitives";
 
 const DRONE_STROKE = 0x090b0e;
+const SHOOTER_SIGHT = 0xfef3c7;
+const TITAN_ARMOR_TRIM = 0xe8c584;
 const HP_GOOD = 0x81c995;
 const HP_LOW = 0xf28b82;
 
@@ -71,12 +74,13 @@ export function drawDrones(
       drawOverheat(graphics, x, y, d.kind === 2 ? 22 : 15, d.overheat, animTime);
     }
 
+    const theme = getPlayerTheme(d.is_mine, d.color_id);
     if (d.kind === 0) {
-      drawRaider(graphics, x, y, d.heading, d.is_mine);
+      drawRaider(graphics, x, y, d.heading, theme);
     } else if (d.kind === 1) {
-      drawShooter(graphics, x, y, d.is_mine);
+      drawShooter(graphics, x, y, theme);
     } else {
-      drawTitan(graphics, x, y, d.is_mine);
+      drawTitan(graphics, x, y, theme);
     }
 
     if (d.hp_ratio < 0.995) {
@@ -87,13 +91,11 @@ export function drawDrones(
   }
 }
 
-function drawRaider(g: Graphics, x: number, y: number, heading: number, isMine: boolean): void {
+function drawRaider(g: Graphics, x: number, y: number, heading: number, theme: PlayerTheme): void {
   const cos = Math.cos(heading);
   const sin = Math.sin(heading);
   const px = -sin;
   const py = cos;
-  const body = isMine ? 0x69b8ff : 0xff5757;
-  const gleam = isMine ? 0xeef7ff : 0xffe6e6;
 
   // Истребитель-стрелка с вырезом хвоста (нос вперёд по `heading`).
   const hull = [
@@ -115,24 +117,26 @@ function drawRaider(g: Graphics, x: number, y: number, heading: number, isMine: 
     y - sin * 3.5 - py * 3,
   ];
   g.poly(hull)
-    .fill({ color: body, alpha: 0.96 })
+    .fill({ color: theme.drone, alpha: 0.96 })
     .stroke({ width: 2.4, color: DRONE_STROKE })
     .poly(inner)
-    .fill({ color: gleam, alpha: 0.9 });
+    .fill({ color: theme.gleam, alpha: 0.9 });
 }
 
-function drawShooter(g: Graphics, x: number, y: number, isMine: boolean): void {
-  const body = isMine ? 0x5ce68a : 0xff9248;
-  const core = isMine ? 0xeafff2 : 0xfff1e6;
-  drawPolygon(g, x, y, 11.5, 4, 0, body, 2.4);
-  drawPolygon(g, x, y, 4.8, 4, 0, core, 0);
+function drawShooter(g: Graphics, x: number, y: number, theme: PlayerTheme): void {
+  // Стрелок: ромб в цвете игрока + тёмная оправа и светлый ромб-прицел в центре.
+  drawPolygon(g, x, y, 11.5, 4, 0, theme.drone, 2.4);
+  drawPolygon(g, x, y, 6.4, 4, 0, theme.dark, 1.1);
+  g.circle(x, y, 2.8).fill({ color: SHOOTER_SIGHT, alpha: 0.96 });
 }
 
-function drawTitan(g: Graphics, x: number, y: number, isMine: boolean): void {
-  const body = isMine ? 0xffd166 : 0xff6b4a;
-  const core = isMine ? 0xfff3cc : 0xffd6cc;
-  drawPolygon(g, x, y, 16.5, 6, 0, body, 3.2);
-  drawPolygon(g, x, y, 8.2, 6, 0, core, 1.4);
+function drawTitan(g: Graphics, x: number, y: number, theme: PlayerTheme): void {
+  // Титан: массивный гекс в цвете игрока + тёмная броня с золотой окантовкой и светлое ядро.
+  drawPolygon(g, x, y, 16.5, 6, 0, theme.drone, 3.2);
+  g.poly(regularPoly(x, y, 10.6, 6, 0))
+    .fill({ color: theme.dark, alpha: 0.95 })
+    .stroke({ width: 1.5, color: TITAN_ARMOR_TRIM, alpha: 0.9 });
+  drawPolygon(g, x, y, 5.4, 6, 0, theme.gleam, 1.1);
 }
 
 function drawOverheat(

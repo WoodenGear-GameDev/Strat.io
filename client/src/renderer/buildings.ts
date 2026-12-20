@@ -5,6 +5,7 @@
  */
 import type { Graphics } from "pixi.js";
 import type { BuildingView } from "../wasm-pkg/stratio_wasm";
+import { getPlayerTheme, mixHex, type PlayerTheme } from "./palette";
 import { drawHpBar, drawProgressArc, regularPoly, scalePoly } from "./primitives";
 
 const BODY_STROKE = 0x0e1013;
@@ -14,9 +15,6 @@ const HP_GOOD = 0x81c995;
 const HP_LOW = 0xf28b82;
 const RUIN_ORANGE = 0xff9f43;
 const BODY_SCALE = 0.88;
-
-const MY_BODY_COLORS = [0x2fa39a, 0x4a78c2, 0x4a78c2, 0x4a78c2, 0x3f8ca8, 0x4f6d9a];
-const ENEMY_BODY_COLORS = [0xdf4d6a, 0xc95b62, 0xc95b62, 0xc95b62, 0xd4556b, 0xa65545];
 
 /** Рисует все видимые здания и руины в один `PIXI.Graphics` по 3-слойной схеме прототипа. */
 export function drawBuildings(
@@ -45,7 +43,8 @@ export function drawBuildings(
     }
 
     const bodyPoly = scalePoly(verts, ox, oy, hexSize, midX, midY, BODY_SCALE);
-    const fill = (b.is_mine ? MY_BODY_COLORS : ENEMY_BODY_COLORS)[b.kind] ?? MY_BODY_COLORS[0];
+    const theme = getPlayerTheme(b.is_mine, b.color_id);
+    const fill = theme.bodyColors[b.kind] ?? theme.bodyColors[0];
 
     // Слой 1: корпус модуля.
     g.poly(bodyPoly)
@@ -62,7 +61,7 @@ export function drawBuildings(
     }
 
     // Слой 3: функциональные детали по виду здания.
-    drawBuildingDetails(g, b, midX, midY, unitHex, hexSize, animTime);
+    drawBuildingDetails(g, b, theme, midX, midY, unitHex, hexSize, animTime);
 
     // Золотой пульсирующий гекс поверх Ядра при готовности апа.
     if (b.hq_upgrade_ready) {
@@ -100,19 +99,17 @@ export function drawBuildings(
 function drawBuildingDetails(
   g: Graphics,
   b: BuildingView,
+  theme: PlayerTheme,
   cx: number,
   cy: number,
   unitHex: Float32Array,
   hexSize: number,
   animTime: number,
 ): void {
-  const mine = b.is_mine;
   if (b.kind === 0) {
     // Ядро: центральный пульсирующий гекс `r = 10`.
     const pulse = 0.5 + 0.5 * Math.sin(animTime * 2.8);
-    const coreColor = mine
-      ? rgbHex(62 + pulse * 92, 158 + pulse * 68, 212 + pulse * 43)
-      : rgbHex(210 + pulse * 45, 76 + pulse * 44, 102 + pulse * 36);
+    const coreColor = mixHex(theme.hqPulseLow, theme.hqPulseHigh, pulse);
     g.poly(scalePoly(unitHex, cx, cy, 10))
       .fill({ color: coreColor, alpha: 0.96 })
       .stroke({ width: 1.4, color: BODY_STROKE });
@@ -144,9 +141,9 @@ function drawBuildingDetails(
   if (b.kind === 2) {
     // Турель: башня + 3 разных ствола по `turret_mode` с поворотом на `turret_angle`.
     g.circle(cx, cy, 15.5)
-      .fill({ color: mine ? 0x385b96 : 0x9c3c4c, alpha: 0.96 })
+      .fill({ color: theme.dark, alpha: 0.96 })
       .stroke({ width: 1.5, color: BODY_STROKE });
-    drawTurretBarrel(g, cx, cy, b.turret_angle, b.turret_mode, mine);
+    drawTurretBarrel(g, cx, cy, b.turret_angle, b.turret_mode, theme);
     return;
   }
 
@@ -154,29 +151,29 @@ function drawBuildingDetails(
     // Казарма: ромб-ангар + утопленный люк-силуэт выбранного дрона.
     const hanger = [cx, cy - 16, cx + 16, cy, cx, cy + 16, cx - 16, cy];
     g.poly(hanger)
-      .fill({ color: mine ? 0x284777 : 0x8f3644, alpha: 0.96 })
+      .fill({ color: theme.dark, alpha: 0.96 })
       .stroke({ width: 1.4, color: BODY_STROKE });
-    drawBarracksHatch(g, cx, cy, b.barracks_drone, mine);
+    drawBarracksHatch(g, cx, cy, b.barracks_drone, theme);
     return;
   }
 
   if (b.kind === 4) {
     // Узел: внутренний гекс `r = 15` + светлый треугольник `r = 8`.
     g.poly(scalePoly(unitHex, cx, cy, 15))
-      .fill({ color: mine ? 0x255b70 : 0x9c4352, alpha: 0.95 })
+      .fill({ color: theme.dark, alpha: 0.95 })
       .stroke({ width: 1.4, color: BODY_STROKE });
     const tri = regularPoly(cx, cy, 8, 3, -Math.PI / 2);
-    g.poly(tri).fill({ color: mine ? 0xa8c7fa : 0xfca5a5, alpha: 0.95 });
+    g.poly(tri).fill({ color: theme.accent, alpha: 0.95 });
     return;
   }
 
   // Движок (5): тёмный круг `r = 15` + пульсирующее ядро.
   const coreR = 7.5 + Math.sin(animTime * 4.5) * 1.4;
   g.circle(cx, cy, Math.min(15, hexSize * 0.44))
-    .fill({ color: mine ? 0x263b5c : 0x7f3c31, alpha: 0.96 })
+    .fill({ color: theme.dark, alpha: 0.96 })
     .stroke({ width: 1.5, color: BODY_STROKE })
     .circle(cx, cy, coreR)
-    .fill({ color: mine ? 0x7dd3fc : 0xfdba74, alpha: 0.95 });
+    .fill({ color: theme.accent, alpha: 0.95 });
 }
 
 function drawTurretBarrel(
@@ -185,7 +182,7 @@ function drawTurretBarrel(
   cy: number,
   angle: number,
   mode: number,
-  mine: boolean,
+  theme: PlayerTheme,
 ): void {
   const cos = Math.cos(angle);
   const sin = Math.sin(angle);
@@ -195,12 +192,12 @@ function drawTurretBarrel(
   if (mode === 1) {
     // Плазма: широкий ствол `22×14` + светящееся ядро.
     drawOrientedRect(g, cx, cy, cos, sin, 0, 22, 7, 0x94a3b8);
-    g.circle(cx + cos * 10, cy + sin * 10, 4.5).fill({ color: mine ? 0x38bdf8 : 0xfb7185 });
+    g.circle(cx + cos * 10, cy + sin * 10, 4.5).fill({ color: theme.drone });
   } else if (mode === 2) {
     // Осадная: длинный рельс `32×7` + 2 направляющие.
     drawOrientedRect(g, cx, cy, cos, sin, 0, 32, 3.5, 0xcbd5e1);
-    drawOrientedRect(g, cx + px * 5, cy + py * 5, cos, sin, 2, 26, 1.5, mine ? 0x60a5fa : 0xfda4af);
-    drawOrientedRect(g, cx - px * 5, cy - py * 5, cos, sin, 2, 26, 1.5, mine ? 0x60a5fa : 0xfda4af);
+    drawOrientedRect(g, cx + px * 5, cy + py * 5, cos, sin, 2, 26, 1.5, theme.accent);
+    drawOrientedRect(g, cx - px * 5, cy - py * 5, cos, sin, 2, 26, 1.5, theme.accent);
   } else {
     // Автопушка: сдвоенный тонкий ствол `24×3.4`.
     drawOrientedRect(g, cx + px * 4, cy + py * 4, cos, sin, 0, 24, 1.8, 0xc2c7cf);
@@ -208,9 +205,15 @@ function drawTurretBarrel(
   }
 }
 
-function drawBarracksHatch(g: Graphics, cx: number, cy: number, droneKind: number, mine: boolean): void {
+function drawBarracksHatch(
+  g: Graphics,
+  cx: number,
+  cy: number,
+  droneKind: number,
+  theme: PlayerTheme,
+): void {
   const hatchColor = 0x101826;
-  const accent = mine ? 0x93c5fd : 0xfca5a5;
+  const accent = theme.accent;
   if (droneKind === 1) {
     g.poly(regularPoly(cx, cy, 8, 4, 0))
       .fill({ color: hatchColor })
@@ -285,8 +288,4 @@ function drawOrientedRect(
   g.poly([x0 + px, y0 + py, x1 + px, y1 + py, x1 - px, y1 - py, x0 - px, y0 - py])
     .fill({ color })
     .stroke({ width: 1.1, color: BODY_STROKE });
-}
-
-function rgbHex(r: number, g: number, b: number): number {
-  return ((Math.round(r) & 0xff) << 16) | ((Math.round(g) & 0xff) << 8) | (Math.round(b) & 0xff);
 }

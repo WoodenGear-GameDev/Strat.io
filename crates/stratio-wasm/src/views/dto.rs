@@ -39,6 +39,7 @@ pub struct BuildingView {
     pub kind: u8,
     pub level: u8,
     pub is_mine: bool,
+    pub color_id: u8,
     pub is_selected: bool,
     pub is_ruin: bool,
     pub center_x: f32,
@@ -79,6 +80,7 @@ pub struct DroneView {
     pub kind: u8,
     pub hp_ratio: f32,
     pub is_mine: bool,
+    pub color_id: u8,
     pub overheat: u8,
 }
 
@@ -117,6 +119,7 @@ pub struct ShieldView {
     pub y: f32,
     pub radius: f32,
     pub is_mine: bool,
+    pub color_id: u8,
     pub is_upgrade: bool,
     pub ratio: f32,
 }

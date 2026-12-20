@@ -16,7 +16,7 @@ import type {
   ShieldView,
   TeleportView,
 } from "../wasm-pkg/stratio_wasm";
-import { ATTRACTOR_RING_COLORS_HEX } from "./palette";
+import { ATTRACTOR_RING_COLORS_HEX, getPlayerTheme } from "./palette";
 import { drawDashedCircle, drawDashedSegment, drawHpBar, drawProgressArc } from "./primitives";
 
 interface Tracer {
@@ -292,7 +292,11 @@ export class FxState {
   ): void {
     // 1. Купола щитов с тёмным треком и убывающей дугой времени (`-π/2`).
     for (const s of shields) {
-      const color = s.is_mine ? (s.is_upgrade ? 0xe8c584 : 0xa8c7fa) : 0xf28b82;
+      const color = s.is_mine
+        ? s.is_upgrade
+          ? 0xe8c584
+          : 0xa8c7fa
+        : getPlayerTheme(false, s.color_id).accent;
       g.circle(s.x, s.y, s.radius)
         .fill({ color, alpha: 0.06 })
         .stroke({ width: 4.6, color: 0x0e1013, alpha: 0.55 });

@@ -19,6 +19,7 @@ use crate::state::ClientState;
 pub struct BaseOverlayView {
     pub player_id: u32,
     pub is_mine: bool,
+    pub color_id: u8,
     pub nickname: String,
     pub is_leader: bool,
     pub label_x: f32,
@@ -33,6 +34,7 @@ pub struct BaseOverlayView {
 struct OverlayMeta<'a> {
     player_id: u32,
     is_mine: bool,
+    color_id: u8,
     nickname: &'a str,
     is_leader: bool,
     origin: (f32, f32),
@@ -65,6 +67,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
         OverlayMeta {
             player_id: my_id,
             is_mine: true,
+            color_id: 0,
             nickname: &s.net.my_nickname,
             is_leader: leader_name == Some(s.net.my_nickname.as_str()) && !s.net.my_nickname.is_empty(),
             origin: my_origin,
@@ -101,6 +104,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
             OverlayMeta {
                 player_id: other.player_id,
                 is_mine: false,
+                color_id: other.color_id,
                 nickname: &other.nickname,
                 is_leader: leader_name == Some(other.nickname.as_str()),
                 origin,
@@ -200,6 +204,7 @@ fn build_one_overlay(
     BaseOverlayView {
         player_id: meta.player_id,
         is_mine: meta.is_mine,
+        color_id: meta.color_id,
         nickname: meta.nickname.to_string(),
         is_leader: meta.is_leader,
         label_x: meta.origin.0,
