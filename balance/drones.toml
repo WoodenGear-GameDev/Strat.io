@@ -49,7 +49,7 @@ spawn_interval_mult = 1.25
 min_barracks_level = 2
 recoil_unit = 0.0
 bounce_building = 0.0
-coll_bounce_building = 240.0
+coll_bounce_building = 0.0
 
 [titan]
 cost = 75.0

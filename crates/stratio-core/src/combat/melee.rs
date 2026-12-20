@@ -128,7 +128,10 @@ fn step_drone_vs_static_melee(
         let attacker_is_hive = bases.get(&d.owner_id).is_some_and(|b| b.is_hive());
         let mode = targeting::drone_combat_mode(d, bases, balance);
 
-        for target in static_targets.iter_mut() {
+        // Выбираем ближайшую по поверхности контактирующую цель (`min(dist - min_dist)`),
+        // чтобы дрон не бил заднее здание или соседний ромб-Генератор «сквозь» переднее.
+        let mut best_hit: Option<(usize, f32, f32, f32, f32, f32)> = None;
+        for (idx, target) in static_targets.iter().enumerate() {
             // Пропускаем мёртвые, свои здания и защищённые щитом (Улей пробивает щиты игроков).
             if target.hp <= 0.0
                 || target.owner_id == Some(d.owner_id)
@@ -140,41 +143,49 @@ fn step_drone_vs_static_melee(
             let dy = d.y - target.y;
             let dist = dx.hypot(dy);
             let min_dist = spec.radius + target.radius;
-            if dist > min_dist + 2.0 {
+            let gap = dist - min_dist;
+            if gap > 2.0 {
                 continue;
             }
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            if dist < min_dist {
-                d.x = target.x + nx * min_dist;
-                d.y = target.y + ny * min_dist;
+            if best_hit.is_none_or(|(_, best_gap, _, _, _, _)| gap < best_gap) {
+                best_hit = Some((idx, gap, dx, dy, dist, min_dist));
             }
-            let is_attack = d.kind != DroneKind::Shooter
-                && d.attack_cooldown_sec <= 0.0
-                && mode.allows_static_hit(target.target_ref);
-            if is_attack {
-                let dmg_mult = raider_armor_mult(d.kind, target.armor, balance);
-                let raw_damage = spec.damage * dmg_mult;
-                let dealt = raw_damage.min(target.hp.max(0.0));
-                target.hp = (target.hp - dealt).max(0.0);
-                emit_damage_dealt(
-                    core_events.as_deref_mut(),
-                    d.owner_id,
-                    target.owner_id,
-                    melee_damage_source(d.kind),
-                    dealt,
-                    target.is_hq,
-                );
-                static_hits.push(StaticDamageHit {
-                    attacker_id: d.owner_id,
-                    target: target.target_ref,
-                    x: target.x,
-                    y: target.y,
-                    damage: dealt,
-                });
-            }
-            apply_melee_static_recoil(d, spec, nx, ny, target.x, target.y, is_attack, events);
-            break;
         }
+
+        let Some((best_idx, _, dx, dy, dist, min_dist)) = best_hit else {
+            continue;
+        };
+        let target = &mut static_targets[best_idx];
+        let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+        if dist < min_dist {
+            d.x = target.x + nx * min_dist;
+            d.y = target.y + ny * min_dist;
+        }
+        let is_attack = d.kind != DroneKind::Shooter
+            && d.attack_cooldown_sec <= 0.0
+            && mode.allows_static_hit(target.target_ref);
+        if is_attack {
+            let dmg_mult = raider_armor_mult(d.kind, target.armor, balance);
+            let raw_damage = spec.damage * dmg_mult;
+            let dealt = raw_damage.min(target.hp.max(0.0));
+            target.hp = (target.hp - dealt).max(0.0);
+            emit_damage_dealt(
+                core_events.as_deref_mut(),
+                d.owner_id,
+                target.owner_id,
+                melee_damage_source(d.kind),
+                dealt,
+                target.is_hq,
+            );
+            static_hits.push(StaticDamageHit {
+                attacker_id: d.owner_id,
+                target: target.target_ref,
+                x: target.x,
+                y: target.y,
+                damage: dealt,
+            });
+        }
+        apply_melee_static_recoil(d, spec, nx, ny, target.x, target.y, is_attack, events);
     }
 }
 

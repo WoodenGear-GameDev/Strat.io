@@ -54,6 +54,16 @@ pub(crate) enum CombatTarget {
     StaticIndex(usize),
 }
 
+/// Выбранная цель для движения внутри зоны приказа `SquadTarget::Point`.
+#[derive(Clone, Copy)]
+pub(crate) struct PointZoneGoal {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    /// Если цель — вражеское здание, сохраняем его слот, чтобы навигация не считала его преградой.
+    pub building: Option<TargetSlot>,
+}
+
 /// Единое правило боя дрона для всех систем (`hitscan`, `melee`, `attractor_combat`).
 #[derive(Clone, Copy)]
 pub(crate) enum DroneCombatMode {
@@ -481,7 +491,7 @@ fn find_nearest_crystal_static(
 
 /// Находит ближайшую к дрону `(drone_x, drone_y)` цель внутри зоны точки `(point_x, point_y)`
 /// радиуса `zone_r` с единым приоритетом: вражеский дрон → вражеское здание без щита →
-/// нейтральный PvE-объект (Аттрактор / Кристалл). Возвращает `(goal_x, goal_y, target_radius)`.
+/// нейтральный PvE-объект (Аттрактор / Кристалл).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn find_point_zone_goal(
     owner_id: u32,
@@ -495,13 +505,13 @@ pub(crate) fn find_point_zone_goal(
     attractors: &[Attractor],
     crystals: &[Crystal],
     balance: &BalanceConfig,
-) -> Option<(f32, f32, f32)> {
+) -> Option<PointZoneGoal> {
     // Оставляем запас `20` px от границы `manual_arrive_radius`, чтобы ближник у крайней цели
     // не вылетал обратно в `PointTransit`.
     let leash_r = (zone_r - 20.0).max(40.0);
 
     // 1. Вражеские дроны в зоне точки.
-    let mut best_drone: Option<((f32, f32, f32), f32)> = None;
+    let mut best_drone: Option<(PointZoneGoal, f32)> = None;
     for d in drones {
         if d.owner_id == owner_id || d.hp <= 0.0 {
             continue;
@@ -511,7 +521,15 @@ pub(crate) fn find_point_zone_goal(
         }
         let dist = (d.x - drone_x).hypot(d.y - drone_y);
         if best_drone.is_none_or(|(_, bd)| dist < bd) {
-            best_drone = Some(((d.x, d.y, balance.drones.spec(d.kind).radius), dist));
+            best_drone = Some((
+                PointZoneGoal {
+                    x: d.x,
+                    y: d.y,
+                    radius: balance.drones.spec(d.kind).radius,
+                    building: None,
+                },
+                dist,
+            ));
         }
     }
     if let Some((goal, _)) = best_drone {
@@ -520,7 +538,7 @@ pub(crate) fn find_point_zone_goal(
 
     // 2. Вражеские здания без щита в зоне точки.
     let hex_size = balance.world.hex_size;
-    let mut best_building: Option<((f32, f32, f32), f32)> = None;
+    let mut best_building: Option<(PointZoneGoal, f32)> = None;
     for (&other_id, base) in bases {
         if other_id == owner_id || base.combat.has_shield() {
             continue;
@@ -541,7 +559,18 @@ pub(crate) fn find_point_zone_goal(
             }
             let dist = (bx - drone_x).hypot(by - drone_y);
             if best_building.is_none_or(|(_, bd)| dist < bd) {
-                best_building = Some(((bx, by, br), dist));
+                best_building = Some((
+                    PointZoneGoal {
+                        x: bx,
+                        y: by,
+                        radius: br,
+                        building: Some(TargetSlot {
+                            owner_id: other_id,
+                            slot,
+                        }),
+                    },
+                    dist,
+                ));
             }
         }
     }
@@ -550,14 +579,22 @@ pub(crate) fn find_point_zone_goal(
     }
 
     // 3. Нейтральные PvE-объекты (активные Аттракторы и живые Кристаллы) в зоне точки.
-    let mut best_neutral: Option<((f32, f32, f32), f32)> = None;
+    let mut best_neutral: Option<(PointZoneGoal, f32)> = None;
     for attr in attractors {
         if !attr.is_active() || (attr.x - point_x).hypot(attr.y - point_y) > leash_r + attr.radius {
             continue;
         }
         let dist = (attr.x - drone_x).hypot(attr.y - drone_y);
         if best_neutral.is_none_or(|(_, bd)| dist < bd) {
-            best_neutral = Some(((attr.x, attr.y, attr.radius), dist));
+            best_neutral = Some((
+                PointZoneGoal {
+                    x: attr.x,
+                    y: attr.y,
+                    radius: attr.radius,
+                    building: None,
+                },
+                dist,
+            ));
         }
     }
     for c in crystals {
@@ -566,7 +603,15 @@ pub(crate) fn find_point_zone_goal(
         }
         let dist = (c.x - drone_x).hypot(c.y - drone_y);
         if best_neutral.is_none_or(|(_, bd)| dist < bd) {
-            best_neutral = Some(((c.x, c.y, c.radius), dist));
+            best_neutral = Some((
+                PointZoneGoal {
+                    x: c.x,
+                    y: c.y,
+                    radius: c.radius,
+                    building: None,
+                },
+                dist,
+            ));
         }
     }
     best_neutral.map(|(goal, _)| goal)
