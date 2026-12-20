@@ -222,7 +222,7 @@ pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
     s.squad_target = Some((wx, wy));
-    s.camera.focus_drones();
+    s.camera.focus_drones_on_order(wx, wy);
     let cmd = if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
         SquadCmd::Entity { target_player_id: enemy_id, slot }
     } else if let Some(attractor_id) = find_attractor_at(s, wx, wy) {

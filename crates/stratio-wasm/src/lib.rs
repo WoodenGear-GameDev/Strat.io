@@ -80,9 +80,10 @@ impl ClientApp {
             tactics::show_toast(&mut self.s, err);
         }
         if let Some((auto_reinforce, squad_target)) = out.squad_update {
+            let had_target = self.s.squad_target.is_some();
             self.s.auto_reinforce = auto_reinforce;
             self.s.squad_target = squad_target;
-            if squad_target.is_none() && self.s.camera.is_drones() {
+            if had_target && squad_target.is_none() && self.s.camera.is_drones() {
                 self.s.camera.reset_to_base();
             }
         }
@@ -172,10 +173,8 @@ impl ClientApp {
     }
 
     pub fn btn_drones(&mut self) {
-        if self.s.squad_target.is_some() {
-            self.s.mode = InteractionMode::neutral();
-            self.s.camera.focus_drones();
-        }
+        self.s.mode = InteractionMode::neutral();
+        self.s.camera.focus_drones();
     }
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
