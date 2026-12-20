@@ -306,29 +306,35 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>
         ClientMsg::BaseTeleport { seq, x, y } => {
             (Some(seq), Ok(Some(GameCommand::BaseTeleport { x, y })))
         }
-        ClientMsg::SquadOrderPoint { x, y } => (None, Ok(Some(GameCommand::SquadOrderPoint { x, y }))),
+        ClientMsg::SquadOrderPoint { seq, x, y } => {
+            (Some(seq), Ok(Some(GameCommand::SquadOrderPoint { x, y })))
+        }
         ClientMsg::SquadOrderEntity {
+            seq,
             target_player_id,
             slot,
         } => (
-            None,
-            Ok(visibility::decode_slot(slot).map(|slot| GameCommand::SquadOrderEntity {
-                target_player_id,
-                slot,
-            })),
+            Some(seq),
+            slot_req(slot).map(|slot| {
+                Some(GameCommand::SquadOrderEntity {
+                    target_player_id,
+                    slot,
+                })
+            }),
         ),
-        ClientMsg::SquadOrderAttractor { attractor_id } => (
-            None,
+        ClientMsg::SquadOrderAttractor { seq, attractor_id } => (
+            Some(seq),
             Ok(Some(GameCommand::SquadOrderAttractor { attractor_id })),
         ),
-        ClientMsg::SquadOrderCrystal { crystal_id } => (
-            None,
+        ClientMsg::SquadOrderCrystal { seq, crystal_id } => (
+            Some(seq),
             Ok(Some(GameCommand::SquadOrderCrystal { crystal_id })),
         ),
-        ClientMsg::SquadSetAutoReinforce { enabled } => {
-            (None, Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })))
-        }
-        ClientMsg::SquadRecallHome => (None, Ok(Some(GameCommand::SquadRecallHome))),
+        ClientMsg::SquadSetAutoReinforce { seq, enabled } => (
+            Some(seq),
+            Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })),
+        ),
+        ClientMsg::SquadRecallHome { seq } => (Some(seq), Ok(Some(GameCommand::SquadRecallHome))),
         ClientMsg::BaseMove { x, y } => (None, Ok(Some(GameCommand::BaseMove { x, y }))),
         ClientMsg::SetFocus {
             target_player_id,

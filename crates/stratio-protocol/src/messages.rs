@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -166,20 +166,21 @@ pub enum ClientMsg {
         mode: NetTurretMode,
     },
     /// Приказ отряду дронов лететь в точку `(x, y)` (если точка внутри `R_dock` — отзыв домой).
-    SquadOrderPoint { x: f32, y: f32 },
+    SquadOrderPoint { seq: u32, x: f32, y: f32 },
     /// Приказ отряду дронов атаковать конкретный вражеский модуль.
     SquadOrderEntity {
+        seq: u32,
         target_player_id: u32,
         slot: NetSlot,
     },
     /// Приказ отряду дронов атаковать конкретный PvE-Аттрактор.
-    SquadOrderAttractor { attractor_id: u32 },
+    SquadOrderAttractor { seq: u32, attractor_id: u32 },
     /// Приказ отряду дронов разрушить видимый энергетический кристалл.
-    SquadOrderCrystal { crystal_id: u32 },
+    SquadOrderCrystal { seq: u32, crystal_id: u32 },
     /// Переключение тумблера «Автоподкрепление».
-    SquadSetAutoReinforce { enabled: bool },
+    SquadSetAutoReinforce { seq: u32, enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
-    SquadRecallHome,
+    SquadRecallHome { seq: u32 },
     /// Движение базы на Движках в точку `(x, y)`.
     BaseMove { x: f32, y: f32 },
     /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.

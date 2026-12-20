@@ -41,17 +41,18 @@ impl ClientState {
         let base = BaseGrid::new(&balance);
         let economy = EconomyState::new(&balance);
         let net = NetClient::new(&balance);
+        let arena_radius = balance.world.map_radius;
         let mut s = Self {
             balance,
             base,
             base_origin: (0.0, 0.0),
             economy,
             mode: InteractionMode::neutral(),
-            camera: Camera::new(view_w, view_h),
+            camera: Camera::new(view_w, view_h, arena_radius),
             net,
             squad_target: None,
             base_route_target: None,
-            auto_reinforce: false,
+            auto_reinforce: true,
             last_cursor: None,
             vision_cache: Vec::new(),
             gesture: GestureTracker::new(),
@@ -72,7 +73,7 @@ impl ClientState {
         self.mode = InteractionMode::neutral();
         self.squad_target = None;
         self.base_route_target = None;
-        self.auto_reinforce = false;
+        self.auto_reinforce = true;
         self.last_cursor = None;
         self.gesture.clear();
         self.controls.clear();

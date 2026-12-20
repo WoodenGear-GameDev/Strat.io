@@ -154,10 +154,19 @@ pub struct Drone {
 }
 
 /// Данные отряда уровня одного игрока (хранятся прямо в `PlayerBase`).
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct SquadState {
     pub order: SquadOrder,
     pub auto_reinforce: bool,
+}
+
+impl Default for SquadState {
+    fn default() -> Self {
+        Self {
+            order: SquadOrder::None,
+            auto_reinforce: true,
+        }
+    }
 }
 
 /// Хранилище дронов комнаты (`WorldState.drones`).

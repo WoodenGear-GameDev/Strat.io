@@ -14,7 +14,6 @@ mod tactics;
 mod tools;
 mod views;
 
-use stratio_protocol::ClientMsg;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use hud_view::UiState;
@@ -81,16 +80,10 @@ impl ClientApp {
             tactics::show_toast(&mut self.s, err);
         }
         if let Some((auto_reinforce, squad_target)) = out.squad_update {
-            let prev_target = self.s.squad_target;
             self.s.auto_reinforce = auto_reinforce;
             self.s.squad_target = squad_target;
-            match (prev_target, squad_target) {
-                (None, Some(_)) => self.s.camera.focus_drones(),
-                (Some((px, py)), Some((nx, ny))) if (nx - px).hypot(ny - py) > 20.0 => {
-                    self.s.camera.focus_drones();
-                }
-                (_, None) if self.s.camera.is_drones() => self.s.camera.reset_to_base(),
-                _ => {}
+            if squad_target.is_none() && self.s.camera.is_drones() {
+                self.s.camera.reset_to_base();
             }
         }
         if out.changed {
@@ -154,13 +147,12 @@ impl ClientApp {
 
         if let Some((dx, dy)) = self.s.controls.move_direction() {
             let step = self.s.balance.world.camera_wasd_speed * dt;
-            self.s.camera.pan_by_screen(-dx * step, -dy * step, &self.s.vision_cache);
+            self.s.camera.pan_by_screen(-dx * step, -dy * step);
         } else {
             self.s.camera.step_follow(
                 dt,
                 self.s.squad_target,
                 !self.s.gesture.has_active(),
-                &self.s.vision_cache,
             );
         }
 
@@ -188,7 +180,7 @@ impl ClientApp {
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
         self.s.auto_reinforce = !self.s.auto_reinforce;
-        self.s.net.send(&ClientMsg::SquadSetAutoReinforce { enabled: self.s.auto_reinforce });
+        self.s.net.send_auto_reinforce(self.s.auto_reinforce);
     }
 
     pub fn btn_recall_home(&mut self) {
@@ -259,7 +251,7 @@ impl ClientApp {
 
     pub fn zoom_at(&mut self, sx: f32, sy: f32, factor: f32) {
         self.s.last_cursor = Some((sx, sy));
-        self.s.camera.zoom_at(sx, sy, factor, &self.s.vision_cache);
+        self.s.camera.zoom_at(sx, sy, factor);
     }
 
     pub fn pointer_down(&mut self, id: i32, sx: f32, sy: f32, pointer_type: &str, button: i16) -> bool {
@@ -288,7 +280,7 @@ impl ClientApp {
     pub fn pointer_move(&mut self, id: i32, sx: f32, sy: f32) -> bool {
         self.s.last_cursor = Some((sx, sy));
         let max_step = self.s.balance.world.hex_size * BRUSH_STEP_HEX_MULT;
-        match self.s.gesture.on_move(id, sx, sy, max_step, &mut self.s.camera, &self.s.vision_cache) {
+        match self.s.gesture.on_move(id, sx, sy, max_step, &mut self.s.camera) {
             MoveOutcome::None => false,
             MoveOutcome::CameraMoved => {
                 self.s.controls.clear_double_tap();

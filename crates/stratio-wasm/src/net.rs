@@ -83,10 +83,26 @@ pub struct MatchData {
     pub leaderboard: Vec<LeaderboardEntry>,
 }
 
+/// Команда управления отрядом для отправки с `seq` и клиентским предиктом цели.
+#[derive(Clone, Copy)]
+pub enum SquadCmd {
+    Point { x: f32, y: f32 },
+    Entity { target_player_id: u32, slot: SlotId },
+    Attractor { attractor_id: u32 },
+    Crystal { crystal_id: u32 },
+    RecallHome,
+}
+
 #[derive(Clone, Copy)]
 struct PendingCmd {
     seq: u32,
     action: PendingAction,
+}
+
+#[derive(Clone, Copy)]
+struct PendingSquad {
+    seq: u32,
+    target: Option<(f32, f32)>,
 }
 
 pub struct NetClient {
@@ -98,6 +114,8 @@ pub struct NetClient {
     default_zone_radius: f32,
     next_seq: u32,
     pending_cmds: VecDeque<PendingCmd>,
+    pending_squad: Option<PendingSquad>,
+    pending_auto_reinforce: Option<(u32, bool)>,
     outbox: VecDeque<Vec<u8>>,
 }
 
@@ -114,6 +132,8 @@ impl NetClient {
             default_zone_radius,
             next_seq: 1,
             pending_cmds: VecDeque::new(),
+            pending_squad: None,
+            pending_auto_reinforce: None,
             outbox: VecDeque::new(),
         }
     }
@@ -198,6 +218,35 @@ impl NetClient {
         }
     }
 
+    pub fn send_squad_order(&mut self, target: Option<(f32, f32)>, cmd: SquadCmd) {
+        if !self.is_active() {
+            return;
+        }
+        let seq = self.alloc_seq();
+        self.pending_squad = Some(PendingSquad { seq, target });
+        let msg = match cmd {
+            SquadCmd::Point { x, y } => ClientMsg::SquadOrderPoint { seq, x, y },
+            SquadCmd::Entity { target_player_id, slot } => ClientMsg::SquadOrderEntity {
+                seq,
+                target_player_id,
+                slot: encode_slot(slot),
+            },
+            SquadCmd::Attractor { attractor_id } => ClientMsg::SquadOrderAttractor { seq, attractor_id },
+            SquadCmd::Crystal { crystal_id } => ClientMsg::SquadOrderCrystal { seq, crystal_id },
+            SquadCmd::RecallHome => ClientMsg::SquadRecallHome { seq },
+        };
+        self.push_raw(&msg);
+    }
+
+    pub fn send_auto_reinforce(&mut self, enabled: bool) {
+        if !self.is_active() {
+            return;
+        }
+        let seq = self.alloc_seq();
+        self.pending_auto_reinforce = Some((seq, enabled));
+        self.push_raw(&ClientMsg::SquadSetAutoReinforce { seq, enabled });
+    }
+
     pub fn send_base_teleport(&mut self, x: f32, y: f32) {
         if !self.is_active() || self.is_teleport_busy() {
             return;
@@ -245,6 +294,12 @@ impl NetClient {
                     if matches!(self.data.teleport, TeleportState::Pending { seq: s, .. } if s == seq) {
                         self.data.teleport = TeleportState::Idle;
                     }
+                    if self.pending_squad.is_some_and(|p| p.seq == seq) {
+                        self.pending_squad = None;
+                    }
+                    if self.pending_auto_reinforce.is_some_and(|(s, _)| s == seq) {
+                        self.pending_auto_reinforce = None;
+                    }
                 }
                 self.last_error = Some(format_error_code(code, seq));
                 PacketOutcome::default()
@@ -264,11 +319,26 @@ impl NetClient {
                 self.data.red_fog = snap.red_fog;
                 self.data.other_bases.clear();
 
+                let resolved_squad_target = match self.pending_squad {
+                    Some(p) if snap.last_ack_seq < p.seq => p.target,
+                    _ => {
+                        self.pending_squad = None;
+                        snap.squad_target
+                    }
+                };
+                let resolved_auto_reinforce = match self.pending_auto_reinforce {
+                    Some((seq, enabled)) if snap.last_ack_seq < seq => enabled,
+                    _ => {
+                        self.pending_auto_reinforce = None;
+                        snap.auto_reinforce
+                    }
+                };
+
                 let my_id = self.my_player_id();
                 let mut applied_mine = false;
                 let mut out = PacketOutcome {
                     changed: true,
-                    squad_update: Some((snap.auto_reinforce, snap.squad_target)),
+                    squad_update: Some((resolved_auto_reinforce, resolved_squad_target)),
                     ..PacketOutcome::default()
                 };
 
@@ -313,6 +383,8 @@ impl NetClient {
         self.rtt_ms = None;
         self.last_error = None;
         self.pending_cmds.clear();
+        self.pending_squad = None;
+        self.pending_auto_reinforce = None;
         self.outbox.clear();
     }
 

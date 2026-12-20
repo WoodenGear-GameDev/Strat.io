@@ -1,8 +1,6 @@
 //! Камера браузерного клиента (`stratio-wasm`): явный конечный автомат `CameraMode`.
 //! Опирается на docs/client_and_controls.md §3–§4: зум к курсору, ручной пан
-//! с ограничением по кругам обзора (`allowVisionClamp`) и пружинный перелёт к базе.
-
-use stratio_core::vision::VisionArea;
+//! в пределах арены, однократный подлёт к цели отряда и пружинный перелёт к базе.
 
 /// Минимальный и максимальный масштаб камеры (1-в-1 из прототипа `camera.ts`).
 const MIN_ZOOM: f32 = 0.55;
@@ -19,8 +17,8 @@ enum CameraMode {
     Base,
     /// Плавный пружинный перелёт камеры к новой позиции базы после Гиперпрыжка.
     TransferToBase,
-    /// Слежение за активной целью отряда `SquadTarget`.
-    Drones,
+    /// Контекст отряда: при `following = true` камера один раз плавно долетает до `SquadTarget`.
+    Drones { following: bool },
 }
 
 /// Внутреннее состояние камеры в мировых координатах.
@@ -35,6 +33,8 @@ pub struct Camera {
     mode: CameraMode,
     /// Мировая позиция своей базы (куда возвращает `reset_to_base` и `TransferToBase`).
     base_origin: (f32, f32),
+    /// Радиус круга арены, которым ограничен центр камеры.
+    arena_radius: f32,
     /// Размер окна канваса в CSS-пикселях.
     view_w: f32,
     view_h: f32,
@@ -42,20 +42,21 @@ pub struct Camera {
 
 impl Camera {
     /// Создаёт камеру, наведённую на `(0, 0)` с масштабом `1.0` в режиме `Base`.
-    pub fn new(view_w: f32, view_h: f32) -> Self {
+    pub fn new(view_w: f32, view_h: f32, arena_radius: f32) -> Self {
         Self {
             x: 0.0,
             y: 0.0,
             zoom: 1.0,
             mode: CameraMode::Base,
             base_origin: (0.0, 0.0),
+            arena_radius,
             view_w,
             view_h,
         }
     }
 
     pub fn is_drones(&self) -> bool {
-        self.mode == CameraMode::Drones
+        matches!(self.mode, CameraMode::Drones { .. })
     }
 
     /// Запускает плавный пружинный перелёт камеры к базе (только если игрок в контексте `Base`).
@@ -65,21 +66,20 @@ impl Camera {
         }
     }
 
-    /// Переключает камеру в режим `Drones`; плавный подлёт к цели выполнит `step_follow`.
+    /// Переключает камеру в режим `Drones` и запускает однократный плавный подлёт к цели.
     pub fn focus_drones(&mut self) {
-        self.mode = CameraMode::Drones;
+        self.mode = CameraMode::Drones { following: true };
     }
 
-    /// Единый плавный шаг автоследования камеры (`TransferToBase` после прыжка и `Drones` за целью).
+    /// Единый плавный шаг автоследования камеры (`TransferToBase` после прыжка и однократный подлёт `Drones`).
     pub fn step_follow(
         &mut self,
         dt_sec: f32,
         squad_target: Option<(f32, f32)>,
         allow_squad_follow: bool,
-        vision: &[VisionArea],
     ) {
         let alpha = 1.0 - (-FOLLOW_SPEED * dt_sec).exp();
-        match self.mode {
+        match &mut self.mode {
             CameraMode::Base => {}
             CameraMode::TransferToBase => {
                 let dx = self.base_origin.0 - self.x;
@@ -93,23 +93,26 @@ impl Camera {
                     self.y += dy * alpha;
                 }
             }
-            CameraMode::Drones => {
-                let (Some((tx, ty)), true) = (squad_target, allow_squad_follow) else {
+            CameraMode::Drones { following } => {
+                if !*following || !allow_squad_follow {
+                    return;
+                }
+                let Some((tx, ty)) = squad_target else {
+                    *following = false;
                     return;
                 };
-                // Сначала зажимаем целевую точку в обзоре, затем мягко подтягиваем камеру —
-                // без однокадровых телепортов и скачков между кругами обзора разных дронов.
-                let (gx, gy) = clamp_point_to_vision(tx, ty, vision);
                 let deadzone_world = SQUAD_DEADZONE_PX / self.zoom;
-                let dx = gx - self.x;
-                let dy = gy - self.y;
+                let dx = tx - self.x;
+                let dy = ty - self.y;
                 let dist = dx.hypot(dy);
-                if dist > deadzone_world {
+                if dist <= deadzone_world {
+                    *following = false;
+                } else {
                     let move_dist = (dist - deadzone_world) * alpha;
                     self.x += dx / dist * move_dist;
                     self.y += dy / dist * move_dist;
+                    self.clamp_to_arena();
                 }
-                self.clamp_to_vision(vision);
             }
         }
     }
@@ -131,23 +134,25 @@ impl Camera {
     }
 
     /// Меняет масштаб в `factor` раз, сохраняя мировую точку под `(screen_x, screen_y)` на месте.
-    pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32, vision: &[VisionArea]) {
+    pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
         let (world_x, world_y) = self.screen_to_world(screen_x, screen_y);
         self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
         self.x = world_x - (screen_x - self.view_w * 0.5) / self.zoom;
         self.y = world_y - (screen_y - self.view_h * 0.5) / self.zoom;
-        self.clamp_to_vision(vision);
+        self.clamp_to_arena();
     }
 
-    /// Сдвигает камеру на экранное смещение перетаскивания `(dx_screen, dy_screen)` с `allowVisionClamp`.
-    pub fn pan_by_screen(&mut self, dx_screen: f32, dy_screen: f32, vision: &[VisionArea]) {
-        // Ручной пан прерывает автоматический перелёт `TransferToBase`, но сохраняет контекст `Drones`.
-        if self.mode == CameraMode::TransferToBase {
-            self.mode = CameraMode::Base;
+    /// Сдвигает камеру на экранное смещение перетаскивания `(dx_screen, dy_screen)` в пределах арены.
+    pub fn pan_by_screen(&mut self, dx_screen: f32, dy_screen: f32) {
+        // Ручной пан прерывает автоматический перелёт (`TransferToBase` и автоподлёт в `Drones`).
+        match &mut self.mode {
+            CameraMode::TransferToBase => self.mode = CameraMode::Base,
+            CameraMode::Drones { following } => *following = false,
+            CameraMode::Base => {}
         }
         self.x -= dx_screen / self.zoom;
         self.y -= dy_screen / self.zoom;
-        self.clamp_to_vision(vision);
+        self.clamp_to_arena();
     }
 
     /// Возвращает камеру ровно на Ядро своей базы и переводит её в режим `Base`.
@@ -171,36 +176,13 @@ impl Camera {
         (offset_x, offset_y)
     }
 
-    /// Ограничивает центр камеры объединением кругов обзора (`allowVisionClamp`).
-    fn clamp_to_vision(&mut self, vision: &[VisionArea]) {
-        let (cx, cy) = clamp_point_to_vision(self.x, self.y, vision);
-        self.x = cx;
-        self.y = cy;
-    }
-}
-
-/// Проецирует мировую точку `(x, y)` внутрь ближайшего круга обзора (если точка уже внутри — без изменений).
-fn clamp_point_to_vision(x: f32, y: f32, vision: &[VisionArea]) -> (f32, f32) {
-    if vision.is_empty() {
-        return (x, y);
-    }
-    let mut best_excess = f32::INFINITY;
-    let mut best_proj = (x, y);
-
-    for circle in vision {
-        let dx = x - circle.x;
-        let dy = y - circle.y;
-        let dist = dx.hypot(dy);
-        if dist <= circle.radius {
-            return (x, y);
-        }
-        let excess = dist - circle.radius;
-        if excess < best_excess {
-            best_excess = excess;
-            let scale = circle.radius / dist;
-            best_proj = (circle.x + dx * scale, circle.y + dy * scale);
+    /// Ограничивает центр камеры кругом арены `arena_radius`.
+    fn clamp_to_arena(&mut self) {
+        let dist = self.x.hypot(self.y);
+        if dist > self.arena_radius && dist > 0.001 {
+            let scale = self.arena_radius / dist;
+            self.x *= scale;
+            self.y *= scale;
         }
     }
-
-    best_proj
 }

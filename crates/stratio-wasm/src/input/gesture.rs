@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 
 use stratio_core::types::SlotId;
-use stratio_core::vision::VisionArea;
 
 use crate::camera::Camera;
 
@@ -153,7 +152,6 @@ impl GestureTracker {
         screen_y: f32,
         max_brush_step: f32,
         camera: &mut Camera,
-        vision: &[VisionArea],
     ) -> MoveOutcome {
         let Some(p) = self.find_mut(id) else {
             return MoveOutcome::None;
@@ -176,11 +174,11 @@ impl GestureTracker {
                     return MoveOutcome::None;
                 }
                 self.kind = GestureKind::Pan;
-                camera.pan_by_screen(dx, dy, vision);
+                camera.pan_by_screen(dx, dy);
                 MoveOutcome::CameraMoved
             }
             GestureKind::Pan => {
-                camera.pan_by_screen(dx, dy, vision);
+                camera.pan_by_screen(dx, dy);
                 MoveOutcome::CameraMoved
             }
             GestureKind::Brush { prev_world, .. } => {
@@ -191,9 +189,9 @@ impl GestureTracker {
             }
             GestureKind::Pinch { mid_x, mid_y, dist } => {
                 let (new_mid_x, new_mid_y, new_dist) = pinch_metrics(&self.active);
-                camera.pan_by_screen(new_mid_x - *mid_x, new_mid_y - *mid_y, vision);
+                camera.pan_by_screen(new_mid_x - *mid_x, new_mid_y - *mid_y);
                 if *dist >= MIN_PINCH_DIST_PX && new_dist >= MIN_PINCH_DIST_PX {
-                    camera.zoom_at(new_mid_x, new_mid_y, new_dist / *dist, vision);
+                    camera.zoom_at(new_mid_x, new_mid_y, new_dist / *dist);
                 }
                 *mid_x = new_mid_x;
                 *mid_y = new_mid_y;

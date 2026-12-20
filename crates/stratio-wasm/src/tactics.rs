@@ -12,7 +12,7 @@ use stratio_core::vision::{self, VisionArea};
 use stratio_protocol::{ClientMsg, NetDroneRole};
 
 use crate::input::TapEvent;
-use crate::net::{self, PendingAction};
+use crate::net::{self, PendingAction, SquadCmd};
 use crate::state::ClientState;
 use crate::tools::{self, EditTool, InteractionMode};
 
@@ -138,10 +138,11 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
     }
 }
 
-/// Отзывает отряд домой и возвращает камеру на базу.
+/// Отзывает отряд домой (с клиентским предиктом) и возвращает камеру на базу.
 pub fn recall_home(s: &mut ClientState) {
     s.mode = InteractionMode::neutral();
-    s.net.send(&ClientMsg::SquadRecallHome);
+    s.squad_target = None;
+    s.net.send_squad_order(None, SquadCmd::RecallHome);
     s.camera.reset_to_base();
 }
 
@@ -217,21 +218,21 @@ pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
     None
 }
 
-/// Отправляет приказ отряду на сервер; цель и переключение камеры придут из `Snapshot` без гонок.
+/// Отправляет приказ отряду на сервер с мгновенным клиентским предиктом цели и камеры.
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
-    if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
-        s.net.send(&ClientMsg::SquadOrderEntity {
-            target_player_id: enemy_id,
-            slot: net::encode_slot(slot),
-        });
+    s.squad_target = Some((wx, wy));
+    s.camera.focus_drones();
+    let cmd = if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
+        SquadCmd::Entity { target_player_id: enemy_id, slot }
     } else if let Some(attractor_id) = find_attractor_at(s, wx, wy) {
-        s.net.send(&ClientMsg::SquadOrderAttractor { attractor_id });
+        SquadCmd::Attractor { attractor_id }
     } else if let Some(crystal_id) = find_crystal_at(s, wx, wy) {
-        s.net.send(&ClientMsg::SquadOrderCrystal { crystal_id });
+        SquadCmd::Crystal { crystal_id }
     } else {
-        s.net.send(&ClientMsg::SquadOrderPoint { x: wx, y: wy });
-    }
+        SquadCmd::Point { x: wx, y: wy }
+    };
+    s.net.send_squad_order(Some((wx, wy)), cmd);
 }
 
 /// Фиксированный слот Ядра своей базы (`(0, 0)`).
