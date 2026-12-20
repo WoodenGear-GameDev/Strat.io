@@ -88,6 +88,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
         } else {
             if s.base.count_kind(BuildingKind::Engine) > 0 {
                 s.base_route_target = Some((wx, wy));
+                s.camera.focus_base_target(wx, wy);
             }
             s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
         }
@@ -126,6 +127,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
             });
         } else if s.base.count_kind(BuildingKind::Engine) > 0 {
             s.base_route_target = Some((wx, wy));
+            s.camera.focus_base_target(wx, wy);
             s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
         }
         return true;
@@ -222,7 +224,7 @@ pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
     s.squad_target = Some((wx, wy));
-    s.camera.focus_drones_on_order(wx, wy);
+    s.camera.focus_drones(Some((wx, wy)));
     let cmd = if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
         SquadCmd::Entity { target_player_id: enemy_id, slot }
     } else if let Some(attractor_id) = find_attractor_at(s, wx, wy) {
@@ -300,12 +302,21 @@ pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
     changed
 }
 
+/// Сбрасывает локальные цели базы/отряда и уводит камеру на базу после апгрейда Ядра.
+pub fn on_hq_upgraded(s: &mut ClientState) {
+    s.squad_target = None;
+    s.base_route_target = None;
+    s.camera.reset_to_base();
+}
+
 /// Применяет действие редактирования (апгрейд/ремонт/продажа) к конкретному слоту (кнопки карточки и Ядра).
 pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool {
     let ok = tools::apply_edit(tool, slot, &mut s.base, &mut s.economy, &mut s.net, &s.balance);
     if ok {
         if tool == EditTool::Sell {
             s.mode = InteractionMode::neutral();
+        } else if tool == EditTool::Upgrade && slot == hq_slot() {
+            on_hq_upgraded(s);
         }
         rebuild_vision_cache(s);
     }

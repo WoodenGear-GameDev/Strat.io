@@ -15,7 +15,7 @@ use crate::types::{
     ActionError, BuildingKind, DroneKind, ParticipantKind, SlotId, TargetSlot, TurretMode,
 };
 use crate::vision;
-use crate::world::{BaseShield, RoomAction, WorldState};
+use crate::world::{BaseMotion, BaseShield, RoomAction, WorldState};
 
 /// Единая игровая команда участника (игрока, бота или Улья), исполняемая в Фазе 1 тика.
 #[derive(Clone, Copy)]
@@ -243,6 +243,12 @@ fn apply_upgrade(
             BaseShield::None => upgrade_sec,
         };
         base.combat.shield = BaseShield::HqUpgrade { remaining_sec };
+        // При апгрейде Ядра база уходит в следующее кольцо — сбрасываем все старые цели базы и дронов.
+        if matches!(base.motion, BaseMotion::MoveTo { .. }) {
+            base.motion = BaseMotion::Idle;
+        }
+        base.combat.manual_focus = None;
+        drone::recall_squad_home(&mut world.drones, &mut world.bases, player_id);
     }
     Ok(())
 }

@@ -1,38 +1,40 @@
-//! Камера браузерного клиента (`stratio-wasm`): явный конечный автомат `CameraMode`.
-//! Опирается на docs/client_and_controls.md §3–§4: зум к курсору, ручной пан
-//! в пределах арены, однократный подлёт к цели отряда и пружинный перелёт к базе.
+//! Камера браузерного клиента (`stratio-wasm`): два контекста (`Base` / `Drones`) и единый
+//! `cubic smoothstep`-перелёт `CameraGlide` для приказов дронам, движения базы, телепорта и возврата на базу.
+//! Опирается на docs/client_and_controls.md §3–§4.
 
 /// Минимальный и максимальный масштаб камеры (1-в-1 из прототипа `camera.ts`).
 const MIN_ZOOM: f32 = 0.55;
 const MAX_ZOOM: f32 = 1.85;
-/// Скорость плавной пружины камеры при перелёте к базе (`TransferToBase`).
-const FOLLOW_SPEED: f32 = 8.0;
-/// Длительность и базовая скорость однократного `smoothstep`-перелёта камеры к цели отряда.
+/// Длительность и базовая скорость единого `smoothstep`-перелёта камеры.
 const GLIDE_MIN_SEC: f32 = 0.30;
 const GLIDE_MAX_SEC: f32 = 0.48;
 const GLIDE_SPEED_PX_SEC: f32 = 1600.0;
-/// Доля ширины/высоты экрана вокруг центра, внутри которой клик-приказ не сдвигает камеру.
-const ORDER_CALM_ZONE_RATIO: f32 = 0.30;
+/// Максимальный покадровый сдвиг базы для мягкого сопровождения (выше — телепорт, обрабатывается через `glide`).
+const BASE_DELTA_MAX_PX: f32 = 100.0;
+
+/// Цель единого плавного перелёта камеры (`cubic smoothstep`).
+#[derive(Clone, Copy, PartialEq)]
+enum GlideTarget {
+    Point(f32, f32),
+    Base,
+}
 
 /// Параметры однократного плавного перелёта камеры (`cubic smoothstep`).
 #[derive(Clone, Copy, PartialEq)]
 struct CameraGlide {
     start_x: f32,
     start_y: f32,
+    target: GlideTarget,
     elapsed_sec: f32,
     /// `0.0` до первого кадра `step_follow`, где длительность вычисляется по дистанции.
     duration_sec: f32,
 }
 
-/// Три взаимоисключающих режима камеры: перелёт к базе невозможен в режиме `Дроны`.
-#[derive(Clone, Copy, PartialEq)]
+/// Два контекста ввода и камеры: своя база (`Base`) или приказы отряду (`Drones`).
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum CameraMode {
-    /// Свободная камера в контексте своей базы.
     Base,
-    /// Плавный пружинный перелёт камеры к новой позиции базы после Гиперпрыжка.
-    TransferToBase,
-    /// Контекст отряда: при `glide = Some(...)` камера один раз плавно долетает до `SquadTarget`.
-    Drones { glide: Option<CameraGlide> },
+    Drones,
 }
 
 /// Внутреннее состояние камеры в мировых координатах.
@@ -43,9 +45,11 @@ pub struct Camera {
     pub y: f32,
     /// Текущий масштаб (`1.0` = 1 мировой пиксель равен 1 CSS-пикселю).
     pub zoom: f32,
-    /// Активный режим камеры (`Base`, `TransferToBase` или `Drones`).
+    /// Активный контекст камеры (`Base` или `Drones`).
     mode: CameraMode,
-    /// Мировая позиция своей базы (куда возвращает `reset_to_base` и `TransferToBase`).
+    /// Активный однократный плавный перелёт (единый для дронов, `BaseMove`, телепорта и возврата на базу).
+    glide: Option<CameraGlide>,
+    /// Последняя известная 60 FPS позиция своей базы (для цели `GlideTarget::Base` и сопровождения при гравитации).
     base_origin: (f32, f32),
     /// Радиус круга арены, которым ограничен центр камеры.
     arena_radius: f32,
@@ -62,6 +66,7 @@ impl Camera {
             y: 0.0,
             zoom: 1.0,
             mode: CameraMode::Base,
+            glide: None,
             base_origin: (0.0, 0.0),
             arena_radius,
             view_w,
@@ -70,105 +75,83 @@ impl Camera {
     }
 
     pub fn is_drones(&self) -> bool {
-        matches!(self.mode, CameraMode::Drones { .. })
+        self.mode == CameraMode::Drones
     }
 
-    /// Запускает плавный пружинный перелёт камеры к базе (только если игрок в контексте `Base`).
+    /// Запускает плавный перелёт к базе после телепорта (только если игрок в контексте `Base`).
     pub fn start_transfer_to_base(&mut self) {
         if self.mode == CameraMode::Base {
-            self.mode = CameraMode::TransferToBase;
+            self.glide = Some(self.make_glide(GlideTarget::Base));
         }
     }
 
-    /// Переключает камеру в режим `Drones` и запускает однократный `smoothstep`-подлёт к цели.
-    pub fn focus_drones(&mut self) {
-        self.mode = CameraMode::Drones {
-            glide: Some(CameraGlide {
-                start_x: self.x,
-                start_y: self.y,
-                elapsed_sec: 0.0,
-                duration_sec: 0.0,
-            }),
-        };
+    /// Переключает камеру в контекст `Drones` и (если передана цель) плавно перелетает к ней.
+    pub fn focus_drones(&mut self, target: Option<(f32, f32)>) {
+        self.mode = CameraMode::Drones;
+        self.glide = target.map(|(x, y)| self.make_glide(GlideTarget::Point(x, y)));
     }
 
-    /// Переводит камеру в режим `Drones` по клику-приказу; подлёт запускается только если цель
-    /// лежит за пределами центральной спокойной зоны экрана (`ORDER_CALM_ZONE_RATIO`).
-    pub fn focus_drones_on_order(&mut self, tx: f32, ty: f32) {
-        let dx_screen = (tx - self.x).abs() * self.zoom;
-        let dy_screen = (ty - self.y).abs() * self.zoom;
-        let inside_calm = dx_screen <= self.view_w * ORDER_CALM_ZONE_RATIO
-            && dy_screen <= self.view_h * ORDER_CALM_ZONE_RATIO;
-        self.mode = CameraMode::Drones {
-            glide: (!inside_calm).then_some(CameraGlide {
-                start_x: self.x,
-                start_y: self.y,
-                elapsed_sec: 0.0,
-                duration_sec: 0.0,
-            }),
-        };
+    /// Плавно перелетает к точке назначения `BaseMove` в контексте `Base`.
+    pub fn focus_base_target(&mut self, x: f32, y: f32) {
+        self.mode = CameraMode::Base;
+        self.glide = Some(self.make_glide(GlideTarget::Point(x, y)));
     }
 
-    /// Единый плавный шаг автоследования камеры (`TransferToBase` после прыжка и `smoothstep` в `Drones`).
+    /// Единый покадровый шаг камеры: `smoothstep`-перелёт или сопровождение базы при гравитации колец.
     pub fn step_follow(
         &mut self,
         dt_sec: f32,
-        squad_target: Option<(f32, f32)>,
-        allow_squad_follow: bool,
+        render_origin: (f32, f32),
+        follow_base_delta: bool,
+        allow_follow: bool,
     ) {
-        let alpha = 1.0 - (-FOLLOW_SPEED * dt_sec).exp();
-        match &mut self.mode {
-            CameraMode::Base => {}
-            CameraMode::TransferToBase => {
-                let dx = self.base_origin.0 - self.x;
-                let dy = self.base_origin.1 - self.y;
-                if dx.hypot(dy) <= 2.0 {
-                    self.x = self.base_origin.0;
-                    self.y = self.base_origin.1;
-                    self.mode = CameraMode::Base;
-                } else {
-                    self.x += dx * alpha;
-                    self.y += dy * alpha;
-                }
+        let base_dx = render_origin.0 - self.base_origin.0;
+        let base_dy = render_origin.1 - self.base_origin.1;
+        self.base_origin = render_origin;
+
+        if let Some(mut g) = self.glide {
+            if !allow_follow {
+                return;
             }
-            CameraMode::Drones { glide } => {
-                let Some(g) = glide.as_mut() else {
-                    return;
-                };
-                if !allow_squad_follow {
+            let (tx, ty) = match g.target {
+                GlideTarget::Point(x, y) => (x, y),
+                GlideTarget::Base => self.base_origin,
+            };
+            if g.duration_sec <= 0.0 {
+                let dist = (tx - g.start_x).hypot(ty - g.start_y);
+                if dist <= 2.0 {
+                    self.glide = None;
                     return;
                 }
-                let Some((tx, ty)) = squad_target else {
-                    *glide = None;
-                    return;
-                };
-                if g.duration_sec <= 0.0 {
-                    let dist = (tx - g.start_x).hypot(ty - g.start_y);
-                    if dist <= 2.0 {
-                        *glide = None;
-                        return;
-                    }
-                    g.duration_sec = (dist / GLIDE_SPEED_PX_SEC).clamp(GLIDE_MIN_SEC, GLIDE_MAX_SEC);
-                }
-                g.elapsed_sec += dt_sec;
-                let t = (g.elapsed_sec / g.duration_sec).clamp(0.0, 1.0);
-                // Кубический smoothstep: разгон с нулевой скорости и мягкая остановка на цели.
-                let s = t * t * (3.0 - 2.0 * t);
-                self.x = g.start_x + (tx - g.start_x) * s;
-                self.y = g.start_y + (ty - g.start_y) * s;
-                if t >= 1.0 {
-                    *glide = None;
-                }
-                self.clamp_to_arena();
+                g.duration_sec = (dist / GLIDE_SPEED_PX_SEC).clamp(GLIDE_MIN_SEC, GLIDE_MAX_SEC);
             }
+            g.elapsed_sec += dt_sec;
+            let t = (g.elapsed_sec / g.duration_sec).clamp(0.0, 1.0);
+            // Кубический smoothstep: разгон с нулевой скорости и мягкая остановка на цели.
+            let s = t * t * (3.0 - 2.0 * t);
+            self.x = g.start_x + (tx - g.start_x) * s;
+            self.y = g.start_y + (ty - g.start_y) * s;
+            self.glide = if t >= 1.0 { None } else { Some(g) };
+            self.clamp_to_arena();
+        } else if self.mode == CameraMode::Base
+            && follow_base_delta
+            && allow_follow
+            && (base_dx != 0.0 || base_dy != 0.0)
+            && base_dx.hypot(base_dy) <= BASE_DELTA_MAX_PX
+        {
+            // При апгрейде Ядра и гравитации колец база плавно везёт камеру с собой.
+            self.x += base_dx;
+            self.y += base_dy;
+            self.clamp_to_arena();
         }
     }
 
-    /// Обновляет мировую позицию своей базы; при `recenter == true` сразу переносит туда камеру.
+    /// Обновляет позицию базы; при `recenter == true` (первый спавн) мгновенно переносит туда камеру.
     pub fn set_base_origin(&mut self, origin: (f32, f32), recenter: bool) {
-        self.base_origin = origin;
         if recenter {
             self.mode = CameraMode::Base;
+            self.glide = None;
+            self.base_origin = origin;
             self.x = origin.0;
             self.y = origin.1;
         }
@@ -191,22 +174,17 @@ impl Camera {
 
     /// Сдвигает камеру на экранное смещение перетаскивания `(dx_screen, dy_screen)` в пределах арены.
     pub fn pan_by_screen(&mut self, dx_screen: f32, dy_screen: f32) {
-        // Ручной пан прерывает автоматический перелёт (`TransferToBase` и автоподлёт в `Drones`).
-        match &mut self.mode {
-            CameraMode::TransferToBase => self.mode = CameraMode::Base,
-            CameraMode::Drones { glide } => *glide = None,
-            CameraMode::Base => {}
-        }
+        // Любой ручной пан прерывает активный автоперелёт камеры.
+        self.glide = None;
         self.x -= dx_screen / self.zoom;
         self.y -= dy_screen / self.zoom;
         self.clamp_to_arena();
     }
 
-    /// Возвращает камеру ровно на Ядро своей базы и переводит её в режим `Base`.
+    /// Плавно возвращает камеру на Ядро своей базы и переводит её в режим `Base`.
     pub fn reset_to_base(&mut self) {
         self.mode = CameraMode::Base;
-        self.x = self.base_origin.0;
-        self.y = self.base_origin.1;
+        self.glide = Some(self.make_glide(GlideTarget::Base));
     }
 
     /// Переводит экранные CSS-пиксели в мировые координаты.
@@ -221,6 +199,16 @@ impl Camera {
         let offset_x = self.view_w * 0.5 - self.x * self.zoom;
         let offset_y = self.view_h * 0.5 - self.y * self.zoom;
         (offset_x, offset_y)
+    }
+
+    fn make_glide(&self, target: GlideTarget) -> CameraGlide {
+        CameraGlide {
+            start_x: self.x,
+            start_y: self.y,
+            target,
+            elapsed_sec: 0.0,
+            duration_sec: 0.0,
+        }
     }
 
     /// Ограничивает центр камеры кругом арены `arena_radius`.

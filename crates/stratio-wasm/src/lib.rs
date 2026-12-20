@@ -146,13 +146,16 @@ impl ClientApp {
         self.s.smoother.step(dt);
         tactics::rebuild_vision_cache(&mut self.s);
 
+        let render_origin = self.s.my_render_origin();
         if let Some((dx, dy)) = self.s.controls.move_direction() {
             let step = self.s.balance.world.camera_wasd_speed * dt;
             self.s.camera.pan_by_screen(-dx * step, -dy * step);
+            self.s.camera.step_follow(dt, render_origin, false, false);
         } else {
             self.s.camera.step_follow(
                 dt,
-                self.s.squad_target,
+                render_origin,
+                self.s.base_route_target.is_none(),
                 !self.s.gesture.has_active(),
             );
         }
@@ -174,7 +177,7 @@ impl ClientApp {
 
     pub fn btn_drones(&mut self) {
         self.s.mode = InteractionMode::neutral();
-        self.s.camera.focus_drones();
+        self.s.camera.focus_drones(self.s.squad_target);
     }
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
@@ -377,6 +380,9 @@ impl ClientApp {
             &self.s.balance,
         );
         if ok {
+            if tool == EditTool::Upgrade && slot == tactics::hq_slot() {
+                tactics::on_hq_upgraded(&mut self.s);
+            }
             tactics::rebuild_vision_cache(&mut self.s);
         }
         ok
