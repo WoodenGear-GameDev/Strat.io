@@ -8,7 +8,10 @@ use stratio_core::BalanceConfig;
 use stratio_core::building::{self, BaseGrid, Building, ModuleState, RepairProgress};
 use stratio_core::economy::EconomyState;
 use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
+use stratio_core::arena;
+use stratio_core::types::{
+    BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TurretMode,
+};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, ClientMsg, CrystalSnapshot, DroneSnapshot, ErrorCode,
     HitscanShot, LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetSlot, NetTurretMode,
@@ -86,10 +89,7 @@ pub struct MatchData {
 /// Команда управления отрядом для отправки с `seq` и клиентским предиктом цели.
 #[derive(Clone, Copy)]
 pub enum SquadCmd {
-    Point { x: f32, y: f32 },
-    Entity { target_player_id: u32, slot: SlotId },
-    Attractor { attractor_id: u32 },
-    Crystal { crystal_id: u32 },
+    Order(OrderTarget),
     RecallHome,
 }
 
@@ -121,7 +121,7 @@ pub struct NetClient {
 
 impl NetClient {
     pub fn new(balance: &BalanceConfig) -> Self {
-        let default_zone_radius = balance.world.zone_base_radius;
+        let default_zone_radius = arena::zone_radius(1, balance);
         let data = MatchData { my_zone_radius: default_zone_radius, ..MatchData::default() };
         Self {
             session: NetSession::Disconnected,
@@ -225,14 +225,10 @@ impl NetClient {
         let seq = self.alloc_seq();
         self.pending_squad = Some(PendingSquad { seq, target });
         let msg = match cmd {
-            SquadCmd::Point { x, y } => ClientMsg::SquadOrderPoint { seq, x, y },
-            SquadCmd::Entity { target_player_id, slot } => ClientMsg::SquadOrderEntity {
+            SquadCmd::Order(target) => ClientMsg::SquadOrder {
                 seq,
-                target_player_id,
-                slot: encode_slot(slot),
+                target: encode_order_target(target),
             },
-            SquadCmd::Attractor { attractor_id } => ClientMsg::SquadOrderAttractor { seq, attractor_id },
-            SquadCmd::Crystal { crystal_id } => ClientMsg::SquadOrderCrystal { seq, crystal_id },
             SquadCmd::RecallHome => ClientMsg::SquadRecallHome { seq },
         };
         self.push_raw(&msg);
@@ -282,9 +278,10 @@ impl NetClient {
                 self.data.leaderboard = entries;
                 PacketOutcome::default()
             }
-            ServerMsg::GameOver { score, survival_sec, kills, buildings_destroyed, reason } => {
+            ServerMsg::GameOver { score, survival_sec, kills, buildings_destroyed, killer_name } => {
+                let killer = killer_name.as_deref().unwrap_or("Арена");
                 self.session = NetSession::GameOver(format!(
-                    "{reason}\nОчки: {score} | Убийств: {kills} | Модулей: {buildings_destroyed} | Время: {survival_sec} с"
+                    "Ядро уничтожено ({killer})\nОчки: {score} | Убийств: {kills} | Модулей: {buildings_destroyed} | Время: {survival_sec} с"
                 ));
                 PacketOutcome { changed: true, ..PacketOutcome::default() }
             }
@@ -531,6 +528,24 @@ fn apply_my_base_snapshot(entry: &BaseSnapshot, base: &mut BaseGrid, balance: &B
         .filter_map(|r| Some((decode_slot(r.slot)?, r.remaining_sec)))
         .collect();
     base.apply_snapshot(buildings, ruins, balance);
+}
+
+pub(crate) fn encode_order_target(target: OrderTarget) -> stratio_protocol::NetOrderTarget {
+    match target {
+        OrderTarget::Point { x, y } => stratio_protocol::NetOrderTarget::Point { x, y },
+        OrderTarget::Focus(StaticTargetRef::Building(ts)) => {
+            stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Building {
+                target_player_id: ts.owner_id,
+                slot: encode_slot(ts.slot),
+            })
+        }
+        OrderTarget::Focus(StaticTargetRef::Attractor(id)) => {
+            stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Attractor(id))
+        }
+        OrderTarget::Focus(StaticTargetRef::Crystal(id)) => {
+            stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Crystal(id))
+        }
+    }
 }
 
 fn format_error_code(code: ErrorCode, seq: u32) -> String {

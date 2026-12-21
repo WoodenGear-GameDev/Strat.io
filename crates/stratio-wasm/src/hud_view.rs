@@ -117,7 +117,11 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     let hq_has_upgrade = building::can_upgrade(&s.base, hq_slot);
     let (hq_upgrade_energy, hq_upgrade_essence, hq_can_upgrade) = if hq_has_upgrade {
         let cost = building::upgrade_cost(BuildingKind::Hq, hq_level + 1, &s.balance);
-        (cost.energy, cost.essence, s.economy.can_afford(cost))
+        (
+            cost.energy,
+            cost.essence,
+            !s.net.is_teleport_busy() && s.economy.can_afford(cost),
+        )
     } else {
         (0.0, 0.0, false)
     };

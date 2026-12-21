@@ -15,7 +15,7 @@ pub enum ActionError {
     NotEnoughResources,
 }
 
-/// Тип участника в игровой комнате: живой игрок, PvP-бот или системная база Улья.
+/// Тип участника в игровой комнате: живой игрок или PvP-бот.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParticipantKind {
     Human,
@@ -67,6 +67,45 @@ pub enum SlotId {
 pub struct TargetSlot {
     pub owner_id: u32,
     pub slot: SlotId,
+}
+
+/// Ссылка на статичную цель мира (здание, Аттрактор или кристалл).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StaticTargetRef {
+    Building(TargetSlot),
+    Attractor(u32),
+    Crystal(u32),
+}
+
+/// Единая цель приказа базы или отряда дронов: мировая точка или фокус на статичной цели.
+#[derive(Clone, Copy, PartialEq)]
+pub enum OrderTarget {
+    Point { x: f32, y: f32 },
+    Focus(StaticTargetRef),
+}
+
+/// Тип оружия для события `hitscan`-выстрела (`0..=2` режимы Турели, `3` Стрелок).
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WeaponType {
+    Autocannon = 0,
+    Plasma = 1,
+    Siege = 2,
+    Shooter = 3,
+}
+
+impl WeaponType {
+    pub fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_turret_mode(mode: TurretMode) -> Self {
+        match mode {
+            TurretMode::Autocannon => Self::Autocannon,
+            TurretMode::Plasma => Self::Plasma,
+            TurretMode::Siege => Self::Siege,
+        }
+    }
 }
 
 impl BuildingKind {

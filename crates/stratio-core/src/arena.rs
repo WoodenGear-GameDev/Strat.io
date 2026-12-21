@@ -2,7 +2,7 @@
 //! Не зависит от `world`, `movement`, `drone` и `combat` — служит единым источником формул
 //! для ядра, сервера, ИИ, `stratio-sim` и `stratio-wasm`.
 
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use crate::config::BalanceConfig;
 use crate::grid;
@@ -33,24 +33,33 @@ pub fn ring_index_at(x: f32, y: f32, balance: &BalanceConfig) -> u8 {
     ring_of_point(x, y, balance) - 1
 }
 
-/// Физический радиус диска зоны Ядра (`95` для Lv1, `145` для Lv2+).
+/// Апофема правильного гекса `(√3 / 2) * hex_size` (половина расстояния между центрами соседних гексов).
+pub fn hex_apothem(hex_size: f32) -> f32 {
+    (SQRT_3 * 0.5) * hex_size
+}
+
+/// Физический радиус диска открытых гексов вокруг центра с `rings` кольцами гексов:
+/// `(√3 * rings + 1.0) * hex_size` (`92.89` px при `rings = 1`, `151.78` px при `rings = 2`).
+pub fn hex_disk_radius(rings: i32, hex_size: f32) -> f32 {
+    (SQRT_3 * (rings.max(0) as f32) + 1.0) * hex_size
+}
+
+/// Физический радиус диска зоны Ядра (`92.89` px для Lv1, `151.78` px для Lv2+).
 pub fn zone_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
-    if hq_level >= 2 {
-        balance.world.zone_lv2_radius
-    } else {
-        balance.world.zone_base_radius
-    }
+    hex_disk_radius(core_hex_radius(hq_level), balance.world.hex_size)
 }
 
-/// Физический радиус диска открытых гексов вокруг Узла (`√3 * node_hex_radius * hex_size + hex_size`).
-/// При `node_hex_radius = 1` и `hex_size = 34` даёт `~92.9` px — точно покрывает 7 открытых гексов Узла
-/// (ранее `(node_hex_radius + 0.5) * hex_size = 51` px допускало перекрытие гексов соседних Узлов).
+/// Физический радиус диска открытых гексов вокруг Узла (`92.89` px при `node_hex_radius = 1`).
 pub fn node_disk_radius(balance: &BalanceConfig) -> f32 {
-    let r = balance.buildings.node_hex_radius.max(0) as f32;
-    (SQRT_3 * r + 1.0) * balance.world.hex_size
+    hex_disk_radius(balance.buildings.node_hex_radius, balance.world.hex_size)
 }
 
-/// Минимальный радиус целевого кольца базы по уровню Ядра (без запаса `ring_margin`).
+/// Радиус докинга базы `R_dock = welzl_r + dock_extra_hexes * hex_size`.
+pub fn dock_radius(welzl_r: f32, balance: &BalanceConfig) -> f32 {
+    welzl_r + balance.drones.dock_extra_hexes * balance.world.hex_size
+}
+
+/// Минимальный радиус целевого кольца базы по уровню Ядра.
 pub fn min_ring_border(hq_level: u8, balance: &BalanceConfig) -> f32 {
     match hq_level {
         1 => 0.0,
@@ -59,7 +68,7 @@ pub fn min_ring_border(hq_level: u8, balance: &BalanceConfig) -> f32 {
     }
 }
 
-/// Равновесный радиус `r_eq` кольца (`1025 / 2675 / 3900` при стандартном конфиге).
+/// Равновесный радиус `r_eq` кольца (`1300 / 3200 / 4400` при стандартном конфиге).
 pub fn equilibrium_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
     let w = &balance.world;
     match hq_level {
@@ -70,9 +79,16 @@ pub fn equilibrium_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
 }
 
 /// Мировые координаты центра слота `slot` относительно центра базы `(base_x, base_y)`.
+/// Для `SlotId::Rhombus` возвращает центроид ромба (середину диагонали к внешней вершине).
 pub fn slot_world_pos(base_x: f32, base_y: f32, slot: SlotId, hex_size: f32) -> (f32, f32) {
     let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
-    (base_x + cx, base_y + cy)
+    match slot {
+        SlotId::Full(_) => (base_x + cx, base_y + cy),
+        SlotId::Rhombus(_, sector) => {
+            let (vx, vy) = grid::unit_hex_vertex((sector as usize) * 2 + 1);
+            (base_x + cx + vx * hex_size * 0.5, base_y + cy + vy * hex_size * 0.5)
+        }
+    }
 }
 
 /// Строит плоский список точек `[x0, y0, ...]` полярной дуги от `from` к `to` для маршрута.
@@ -136,6 +152,88 @@ pub(crate) fn clamp_to_radius(x: f32, y: f32, max_r: f32) -> (f32, f32) {
     } else {
         (x, y)
     }
+}
+
+/// Один шаг детерминированного ГПСЧ `SplitMix64`.
+pub fn next_u64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Псевдослучайное число в полуинтервале `[0.0, 1.0)` из старших 24 бит `SplitMix64`.
+pub fn next_unit_f32(state: &mut u64) -> f32 {
+    ((next_u64(state) >> 40) as f32) / ((1u32 << 24) as f32)
+}
+
+/// Квадрат расстояния от `(x, y)` до ближайшей точки из `points` (`f32::MAX` для пустого среза).
+pub(crate) fn nearest_dist_sq(x: f32, y: f32, points: &[(f32, f32)]) -> f32 {
+    let mut best = f32::MAX;
+    for &(px, py) in points {
+        let d_sq = (x - px).powi(2) + (y - py).powi(2);
+        if d_sq < best {
+            best = d_sq;
+        }
+    }
+    best
+}
+
+/// Равномерная случайная точка в кольце `[min_r, max_r]` (при `min_r = 0.0` — в круге).
+pub(crate) fn sample_annulus_point(min_r: f32, max_r: f32, rng: &mut u64) -> (f32, f32) {
+    let min_sq = min_r * min_r;
+    let span_sq = (max_r * max_r - min_sq).max(0.0);
+    let r = (min_sq + next_unit_f32(rng) * span_sq).sqrt();
+    let angle = next_unit_f32(rng) * TAU;
+    (r * angle.cos(), r * angle.sin())
+}
+
+/// Выбирает точку в кольце `[min_r, max_r]` из `k` кандидатов (Best-of-K) с максимальным удалением от `avoid`.
+pub(crate) fn best_of_k_in_annulus(
+    min_r: f32,
+    max_r: f32,
+    k: usize,
+    avoid: &[(f32, f32)],
+    min_avoid_dist_sq: f32,
+    reject: impl Fn(f32, f32) -> bool,
+    rng: &mut u64,
+) -> Option<(f32, f32)> {
+    let mut best: Option<((f32, f32), f32)> = None;
+    for _ in 0..k {
+        let (x, y) = sample_annulus_point(min_r, max_r, rng);
+        if reject(x, y) {
+            continue;
+        }
+        let d_sq = nearest_dist_sq(x, y, avoid);
+        if d_sq < min_avoid_dist_sq {
+            continue;
+        }
+        if best.is_none_or(|(_, best_sq)| d_sq > best_sq) {
+            best = Some(((x, y), d_sq));
+        }
+    }
+    best.map(|(pos, _)| pos)
+}
+
+/// Проверяет пересечение кругов `(ax, ay)` и `(bx, by)` ближе `min_dist`.
+/// Возвращает `Some((nx, ny, overlap))` с единичной нормалью `b -> a`.
+pub(crate) fn circle_overlap(
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    min_dist: f32,
+) -> Option<(f32, f32, f32)> {
+    let dx = ax - bx;
+    let dy = ay - by;
+    let dist_sq = dx * dx + dy * dy;
+    if dist_sq >= min_dist * min_dist {
+        return None;
+    }
+    let dist = dist_sq.sqrt();
+    let (nx, ny) = safe_unit_dir(dx, dy, dist);
+    Some((nx, ny, min_dist - dist))
 }
 
 fn polar_lerp(from_x: f32, from_y: f32, to_x: f32, to_y: f32, t: f32) -> (f32, f32) {

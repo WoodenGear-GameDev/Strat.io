@@ -186,11 +186,13 @@ pub fn apply_edit(
 ) -> bool {
     let (ok, action) = match tool {
         EditTool::Build(kind) => (
-            building::build(base, economy, slot, kind, balance).is_ok(),
+            !(kind == BuildingKind::Node && net.is_teleport_busy())
+                && building::build(base, economy, slot, kind, balance).is_ok(),
             PendingAction::Build(slot, kind),
         ),
         EditTool::Upgrade => (
-            building::upgrade(base, economy, slot, balance).is_ok(),
+            !(slot == SlotId::Full(AxialCoord { q: 0, r: 0 }) && net.is_teleport_busy())
+                && building::upgrade(base, economy, slot, balance).is_ok(),
             PendingAction::Upgrade(slot),
         ),
         EditTool::Repair => (

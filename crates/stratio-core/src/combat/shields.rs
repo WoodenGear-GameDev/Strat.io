@@ -1,6 +1,4 @@
 //! Физическое выталкивание вражеских дронов из активных щитов баз (`zone_radius + 18`).
-//! Опирается на docs/architecture.md §7:
-//! - вектор отдачи отражается корректно (`(-dot).max(0.0)`) с последующим клампом к арене.
 
 use std::collections::BTreeMap;
 
@@ -15,8 +13,6 @@ pub(crate) fn push_drones_out_of_shields(
     balance: &BalanceConfig,
 ) {
     let extra = balance.world.shield_push_extra_radius;
-    let impulse = balance.world.shield_push_impulse;
-    let reflect = balance.world.shield_reflect_mult;
     let map_radius = balance.world.map_radius;
 
     for base in bases.values() {
@@ -32,22 +28,13 @@ pub(crate) fn push_drones_out_of_shields(
 
             let dr = balance.drones.spec(d.kind).radius;
             let min_dist = shield_r + dr;
-            let dx = d.x - base.x;
-            let dy = d.y - base.y;
-            let dist = dx.hypot(dy);
-            if dist >= min_dist {
+            let Some((nx, ny, _)) = arena::circle_overlap(d.x, d.y, base.x, base.y, min_dist)
+            else {
                 continue;
-            }
+            };
 
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
             d.x = base.x + nx * (min_dist + 1.0);
             d.y = base.y + ny * (min_dist + 1.0);
-
-            // Нормаль `(nx, ny)` направлена наружу; составляющая внутрь щита — это `-(v · n)`.
-            let inward = (-(d.recoil_vx * nx + d.recoil_vy * ny)).max(0.0);
-            let push_v = impulse + inward * reflect;
-            d.recoil_vx = nx * push_v;
-            d.recoil_vy = ny * push_v;
 
             // Повторный кламп, чтобы щит у края Кольца 3 не вытолкнул дрона за арену.
             let max_r = (map_radius - dr).max(1.0);

@@ -155,10 +155,9 @@ impl MetricsTracker {
         match cmd {
             GameCommand::Repair { .. } => self.metrics.repair_cmds += 1,
             GameCommand::BaseTeleport { .. } => self.metrics.teleport_cmds += 1,
-            GameCommand::SquadOrderPoint { .. }
-            | GameCommand::SquadOrderEntity { .. }
-            | GameCommand::SquadOrderAttractor { .. }
-            | GameCommand::SquadRecallHome => self.metrics.squad_order_cmds += 1,
+            GameCommand::SquadOrder(_) | GameCommand::SquadRecallHome => {
+                self.metrics.squad_order_cmds += 1
+            }
             _ => {}
         }
     }

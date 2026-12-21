@@ -7,8 +7,9 @@ last_hit_share_ratio = 0.25
 min_damage_share_threshold = 0.15
 
 [attractor]
-# Максимум одновременно активных Аттракторов на арене и таймеры их спавна/телеграфа (в секундах).
-max_active = 2
+# Квота одновременно активных Аттракторов по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`, отступ от границы кольца и таймеры.
+max_by_ring = [0, 1, 2]
+border_margin = 200.0
 initial_delay_sec = 18.0
 spawn_interval_sec = 45.0
 telegraph_sec = 20.0

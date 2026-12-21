@@ -306,45 +306,23 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>
         ClientMsg::BaseTeleport { seq, x, y } => {
             (Some(seq), Ok(Some(GameCommand::BaseTeleport { x, y })))
         }
-        ClientMsg::SquadOrderPoint { seq, x, y } => {
-            (Some(seq), Ok(Some(GameCommand::SquadOrderPoint { x, y })))
-        }
-        ClientMsg::SquadOrderEntity {
-            seq,
-            target_player_id,
-            slot,
-        } => (
+        ClientMsg::SquadOrder { seq, target } => (
             Some(seq),
-            slot_req(slot).map(|slot| {
-                Some(GameCommand::SquadOrderEntity {
-                    target_player_id,
-                    slot,
-                })
-            }),
-        ),
-        ClientMsg::SquadOrderAttractor { seq, attractor_id } => (
-            Some(seq),
-            Ok(Some(GameCommand::SquadOrderAttractor { attractor_id })),
-        ),
-        ClientMsg::SquadOrderCrystal { seq, crystal_id } => (
-            Some(seq),
-            Ok(Some(GameCommand::SquadOrderCrystal { crystal_id })),
+            visibility::decode_order_target(target)
+                .map(|t| Some(GameCommand::SquadOrder(t)))
+                .ok_or(stratio_core::types::ActionError::InvalidSlot),
         ),
         ClientMsg::SquadSetAutoReinforce { seq, enabled } => (
             Some(seq),
             Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })),
         ),
         ClientMsg::SquadRecallHome { seq } => (Some(seq), Ok(Some(GameCommand::SquadRecallHome))),
-        ClientMsg::BaseMove { x, y } => (None, Ok(Some(GameCommand::BaseMove { x, y }))),
-        ClientMsg::SetFocus {
-            target_player_id,
-            slot,
-        } => (
+        ClientMsg::BaseOrder { target } => (
             None,
-            Ok(visibility::decode_slot(slot).map(|slot| GameCommand::SetFocus {
-                target_player_id,
-                slot,
-            })),
+            match target {
+                None => Ok(Some(GameCommand::BaseOrder(None))),
+                Some(t) => Ok(visibility::decode_order_target(t).map(|o| GameCommand::BaseOrder(Some(o)))),
+            },
         ),
     }
 }
@@ -377,7 +355,7 @@ fn send_game_overs(
                 survival_sec: ev.survival_sec,
                 kills: ev.kills,
                 buildings_destroyed: ev.buildings_destroyed,
-                reason: ev.reason,
+                killer_name: ev.killer_name,
             };
             if let Ok(bytes) = stratio_protocol::encode_server(&msg) {
                 session.sender.send_control(bytes);

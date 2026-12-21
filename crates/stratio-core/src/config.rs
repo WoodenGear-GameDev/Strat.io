@@ -19,7 +19,7 @@ pub struct BalanceConfig {
     pub drones: DronesConfig,
     /// Боевые параметры (3 режима Турели, ближний бой, награды, красный туман) из `balance/combat.toml`.
     pub combat: CombatConfig,
-    /// Параметры PvE (разрушаемые Аттракторы с HP и базы Улья) из `balance/pve.toml`.
+    /// Параметры PvE (разрушаемые Аттракторы с HP и энергетические кристаллы) из `balance/pve.toml`.
     pub pve: PveConfig,
     /// Параметры PvP-ботов, архетипов характера и директора комнаты из `balance/ai.toml`.
     pub ai: AiConfig,
@@ -50,8 +50,6 @@ pub struct WorldConfig {
     pub ring2_radius: f32,
     /// Внешняя граница Кольца 3 и всей круглой арены (`balance.json: map_radius`).
     pub map_radius: f32,
-    /// Физический радиус диска зоны Ядра Lv1 в мировых пикселях (`balance.json: zone_base_radius`).
-    pub zone_base_radius: f32,
     /// Дополнительный радиус обзора базы сверх диска зоны (`balance.json: base_vision_extra`).
     pub base_vision_extra: f32,
     /// Скорость пана камеры с клавиатуры (`WASD` / Стрелки) в пикселях/сек (`balance.json: camera_wasd_speed`).
@@ -67,15 +65,8 @@ pub struct WorldConfig {
     pub spawn_protection_sec: f32,
     pub hq_upgrade_shield_sec: f32,
     pub shield_push_extra_radius: f32,
-    pub shield_push_impulse: f32,
-    pub shield_reflect_mult: f32,
-    pub zone_lv2_radius: f32,
-    pub ring_margin: f32,
-    pub gravity_pull_strength: f32,
     pub max_base_speed: f32,
     pub zone_repulsion_strength: f32,
-    pub teleport_zone_clearance: f32,
-    pub teleport_node_clearance: f32,
     pub teleport_base_cost: f32,
     pub teleport_module_cost: f32,
     pub teleport_dist_factor: f32,
@@ -194,9 +185,6 @@ pub struct DroneSpec {
     pub supply_cost: u8,
     pub spawn_interval_mult: f32,
     pub min_barracks_level: u8,
-    pub recoil_unit: f32,
-    pub bounce_building: f32,
-    pub coll_bounce_building: f32,
 }
 
 /// Боевые параметры из `balance/combat.toml`.
@@ -205,16 +193,11 @@ pub struct DroneSpec {
 pub struct CombatConfig {
     pub raider_fortified_dmg_mult: f32,
     pub raider_generator_dmg_mult: f32,
-    pub titan_self_recoil_mult: f32,
-    pub titan_vs_enemy_recoil_mult: f32,
-    pub urgent_defense_range: f32,
     pub unit_kill_energy_refund_ratio: f32,
     pub building_kill_energy_refund_ratio: f32,
     pub hq_kill_energy_min: f32,
     pub drone_kill_score_mult: f32,
-    pub drone_kill_essence_ratio: f32,
     pub module_kill_score_mult: f32,
-    pub module_kill_essence_energy_ratio: f32,
     pub special_module_kill_essence_ratio: f32,
     pub node_kill_score: f32,
     pub cascade_kill_reward_mult: f32,
@@ -290,7 +273,8 @@ pub struct CrystalConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttractorConfig {
-    pub max_active: usize,
+    pub max_by_ring: [usize; 3],
+    pub border_margin: f32,
     pub initial_delay_sec: f32,
     pub spawn_interval_sec: f32,
     pub telegraph_sec: f32,

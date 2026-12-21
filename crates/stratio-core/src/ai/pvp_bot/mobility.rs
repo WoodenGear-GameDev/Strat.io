@@ -10,8 +10,8 @@ use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid::AxialCoord;
 use crate::movement::{self, BaseDisk};
-use crate::types::{BuildingKind, DroneKind, SlotId};
-use crate::world::{self, BaseMotion, PlayerBase};
+use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId};
+use crate::world::{BaseMotion, PlayerBase};
 
 use super::memory::{self, BotMemory, EnergyBudget};
 use super::perception::{self, BotView, Point, VisibleBase};
@@ -114,16 +114,16 @@ pub fn pick_teleport(
             if speed > 1.0 && dist / speed <= tac.tp_vs_move_max_sec {
                 continue;
             }
-            let stand_off = my_zr + vb.zone_radius + balance.world.teleport_zone_clearance + 14.0;
+            let stand_off = my_zr + vb.zone_radius + 14.0;
             let angle = (base.y - vb.pos.y).atan2(base.x - vb.pos.x);
             let jitter = tac.teleport_jitter_px;
             let pt = Point {
                 x: vb.pos.x
                     + angle.cos() * stand_off
-                    + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
+                    + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
                 y: vb.pos.y
                     + angle.sin() * stand_off
-                    + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
+                    + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
             };
             if let Some(cmd) = try_teleport_cmd(view, pt, post_reserve, &known_disks, balance) {
                 return Some(cmd);
@@ -167,18 +167,12 @@ pub fn pick_move(
     let max_r = balance.world.map_radius - my_zr - 40.0;
 
     // 1. Отход и кайт (`speed >= kite_min_speed = 55`).
-    if speed >= tac.kite_min_speed {
-        if let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance) {
-            if base.combat.manual_focus.is_some() {
-                return Some(GameCommand::ClearFocus);
-            }
-            let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
-            let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r, tac.kite_step_px);
-            return issue_move_if_far(base, pt, tac.move_antispam_dist);
-        }
-        if !mem.combat_ready {
-            return base.combat.manual_focus.map(|_| GameCommand::ClearFocus);
-        }
+    if speed >= tac.kite_min_speed
+        && let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance)
+    {
+        let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
+        let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r, tac.kite_step_px);
+        return issue_move_if_far(base, pt, tac.move_antispam_dist);
     }
 
     if speed < tac.attack_move_min_speed || my_turrets < 2 || !mem.combat_ready {
@@ -232,12 +226,7 @@ pub fn pick_move(
         }
     }
     if let Some(enemy) = best_enemy {
-        // Останавливаемся у границы физического скольжения баз (`teleport_zone_clearance + enemy_stop_extra_px`),
-        // чтобы в радиус огня турелей попадали и модули, и Ядро врага.
-        let stop_dist = my_zr
-            + enemy.zone_radius
-            + balance.world.teleport_zone_clearance
-            + tac.enemy_stop_extra_px;
+        let stop_dist = my_zr + enemy.zone_radius + tac.enemy_stop_extra_px;
         if best_dist > stop_dist + 25.0 {
             let angle = (base.y - enemy.pos.y).atan2(base.x - enemy.pos.x);
             let pt = Point {
@@ -313,8 +302,8 @@ fn pick_escape_point(
     let mut best: Option<EscapeCandidate> = None;
     for cand in candidates {
         let pt = Point {
-            x: cand.x + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
-            y: cand.y + (world::next_unit_f32(rng_seed) - 0.5) * jitter,
+            x: cand.x + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
+            y: cand.y + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
         };
         if try_teleport_cmd(view, pt, 0.0, known_disks, balance).is_none() {
             continue;
@@ -347,7 +336,6 @@ fn collect_known_enemy_disks(
             x: vb.pos.x,
             y: vb.pos.y,
             radius: vb.zone_radius,
-            is_node: false,
         });
     }
     for (&id, seen) in &mem.seen_bases {
@@ -359,7 +347,6 @@ fn collect_known_enemy_disks(
             x: seen.pos.x,
             y: seen.pos.y,
             radius: arena::zone_radius(seen.hq_level, balance),
-            is_node: false,
         });
     }
     disks
@@ -445,12 +432,18 @@ fn min_dist_to_known_bases(mem: &BotMemory, pt: Point) -> f32 {
 }
 
 fn issue_move_if_far(base: &PlayerBase, pt: Point, antispam_dist: f32) -> Option<GameCommand> {
-    if let BaseMotion::MoveTo { x: mx, y: my } = base.motion
+    if let BaseMotion::Order {
+        target: OrderTarget::Point { x: mx, y: my },
+        ..
+    } = base.motion
         && (mx - pt.x).hypot(my - pt.y) < antispam_dist
     {
         return None;
     }
-    Some(GameCommand::BaseMove { x: pt.x, y: pt.y })
+    Some(GameCommand::BaseOrder(Some(OrderTarget::Point {
+        x: pt.x,
+        y: pt.y,
+    })))
 }
 
 fn hq_hp_ratio(base: &PlayerBase) -> f32 {

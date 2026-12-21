@@ -4,24 +4,42 @@
 
 use std::collections::BTreeMap;
 
+use crate::arena;
 use crate::config::BalanceConfig;
-use crate::types::{BuildingKind, DroneKind, SlotId, TargetSlot};
+use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, WeaponType};
 
 // ─── Движение базы ────────────────────────────────────────────────────────────
 
-/// Конечный автомат движения базы (исключает конфликт `BaseMove` во время зарядки телепорта).
+/// Конечный автомат движения и фокуса базы (исключает конфликт во время зарядки телепорта).
 #[derive(Clone, Copy, PartialEq)]
 pub enum BaseMotion {
     Idle,
-    MoveTo {
-        x: f32,
-        y: f32,
+    Order {
+        target: OrderTarget,
+        last_x: f32,
+        last_y: f32,
     },
     Teleporting {
         target_x: f32,
         target_y: f32,
         remaining_sec: f32,
     },
+}
+
+impl BaseMotion {
+    pub fn is_teleporting(self) -> bool {
+        matches!(self, Self::Teleporting { .. })
+    }
+
+    pub fn focus(self) -> Option<StaticTargetRef> {
+        match self {
+            Self::Order {
+                target: OrderTarget::Focus(target_ref),
+                ..
+            } => Some(target_ref),
+            _ => None,
+        }
+    }
 }
 
 // ─── Дроны и отряд ────────────────────────────────────────────────────────────
@@ -41,36 +59,15 @@ impl DroneState {
     }
 }
 
-/// Цель активного приказа отряда: точка арены, вражеский модуль или PvE-Аттрактор.
-#[derive(Clone, Copy, PartialEq)]
-pub enum SquadTarget {
-    Point { x: f32, y: f32 },
-    Entity {
-        target_player_id: u32,
-        slot: SlotId,
-        last_x: f32,
-        last_y: f32,
-    },
-    Attractor {
-        attractor_id: u32,
-        last_x: f32,
-        last_y: f32,
-    },
-    Crystal {
-        crystal_id: u32,
-        last_x: f32,
-        last_y: f32,
-    },
-}
-
-/// Приказ отряда владельца (`had_drones` защищает свежевыданный приказ от немедленного сброса).
+/// Приказ отряда владельца (`OrderTarget` + кэшированные последние координаты цели `last_x, last_y`).
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum SquadOrder {
     #[default]
     None,
     Active {
-        target: SquadTarget,
-        had_drones: bool,
+        target: OrderTarget,
+        last_x: f32,
+        last_y: f32,
     },
 }
 
@@ -79,7 +76,7 @@ impl SquadOrder {
         matches!(self, Self::Active { .. })
     }
 
-    pub fn target(self) -> Option<SquadTarget> {
+    pub fn target(self) -> Option<OrderTarget> {
         match self {
             Self::None => None,
             Self::Active { target, .. } => Some(target),
@@ -87,11 +84,13 @@ impl SquadOrder {
     }
 
     pub fn snapshot_xy(self) -> Option<(f32, f32)> {
-        match self.target()? {
-            SquadTarget::Point { x, y } => Some((x, y)),
-            SquadTarget::Entity { last_x, last_y, .. }
-            | SquadTarget::Attractor { last_x, last_y, .. }
-            | SquadTarget::Crystal { last_x, last_y, .. } => Some((last_x, last_y)),
+        match self {
+            Self::None => None,
+            Self::Active {
+                target: OrderTarget::Point { x, y },
+                ..
+            } => Some((x, y)),
+            Self::Active { last_x, last_y, .. } => Some((last_x, last_y)),
         }
     }
 
@@ -100,13 +99,9 @@ impl SquadOrder {
         matches!(
             self,
             Self::Active {
-                target: SquadTarget::Entity {
-                    target_player_id,
-                    slot: cur_slot,
-                    ..
-                },
+                target: OrderTarget::Focus(StaticTargetRef::Building(ts)),
                 ..
-            } if target_player_id == target_id && slot.is_none_or(|s| s == cur_slot)
+            } if ts.owner_id == target_id && slot.is_none_or(|s| s == ts.slot)
         )
     }
 
@@ -115,7 +110,7 @@ impl SquadOrder {
         matches!(
             self,
             Self::Active {
-                target: SquadTarget::Attractor { attractor_id, .. },
+                target: OrderTarget::Focus(StaticTargetRef::Attractor(attractor_id)),
                 ..
             } if attractor_id == id
         )
@@ -126,7 +121,7 @@ impl SquadOrder {
         matches!(
             self,
             Self::Active {
-                target: SquadTarget::Crystal { crystal_id, .. },
+                target: OrderTarget::Focus(StaticTargetRef::Crystal(crystal_id)),
                 ..
             } if crystal_id == id
         )
@@ -142,11 +137,9 @@ pub struct Drone {
     pub barracks_slot: SlotId,
     pub kind: DroneKind,
     pub state: DroneState,
+    pub point_ready: bool,
     pub x: f32,
     pub y: f32,
-    /// Вектор затухающей отдачи после контактного удара или отталкивания от щита (px/с).
-    pub recoil_vx: f32,
-    pub recoil_vy: f32,
     pub hp: f32,
     pub max_hp: f32,
     pub attack_cooldown_sec: f32,
@@ -232,14 +225,14 @@ pub enum CoreEvent {
     },
 }
 
-/// Одноразовое событие `hitscan`-выстрела (`weapon_type`: `0` Автопушка, `1` Плазма, `2` Осадная, `3` Стрелок).
+/// Одноразовое событие `hitscan`-выстрела (`Autocannon`, `Plasma`, `Siege`, `Shooter`).
 #[derive(Clone, Copy)]
 pub struct HitscanShotEvent {
     pub from_x: f32,
     pub from_y: f32,
     pub to_x: f32,
     pub to_y: f32,
-    pub weapon_type: u8,
+    pub weapon_type: WeaponType,
     pub owner_color: u8,
 }
 
@@ -260,7 +253,7 @@ pub struct GameOverEvent {
     pub survival_sec: u32,
     pub kills: u32,
     pub buildings_destroyed: u32,
-    pub reason: String,
+    pub killer_name: Option<String>,
 }
 
 /// Пятно «красного тумана» (зона активного боя, передаётся поверх тумана войны на миникарту).
@@ -275,9 +268,9 @@ pub struct RedFogSpot {
 #[derive(Clone, Copy, PartialEq)]
 pub enum BaseShield {
     None,
-    /// Спавн-щит (`40` с при входе в комнату).
+    /// Спавн-щит (`18` с при входе в комнату).
     Spawn { remaining_sec: f32 },
-    /// Щит апа Ядра (`15` с) — также отключает давление колец для своих дронов.
+    /// Щит апа Ядра (`15` с) — также отключает давление колец для гарнизона.
     HqUpgrade { remaining_sec: f32 },
 }
 
@@ -311,7 +304,6 @@ impl BaseShield {
 /// Боевые данные одного игрока (хранятся прямо в `PlayerBase`).
 pub struct PlayerCombat {
     pub shield: BaseShield,
-    pub manual_focus: Option<TargetSlot>,
     pub last_attacked_sec: f32,
 }
 
@@ -321,7 +313,6 @@ impl PlayerCombat {
             shield: BaseShield::Spawn {
                 remaining_sec: spawn_protection_sec,
             },
-            manual_focus: None,
             last_attacked_sec: 999.0,
         }
     }
@@ -385,7 +376,6 @@ pub struct Attractor {
     pub max_hp: f32,
     pub telegraph_remaining_sec: f32,
     pub damage_by_player: BTreeMap<u32, f32>,
-    pub last_hitter_id: Option<u32>,
 }
 
 impl Attractor {
@@ -403,7 +393,6 @@ impl Attractor {
             max_hp,
             telegraph_remaining_sec: cfg.telegraph_sec,
             damage_by_player: BTreeMap::new(),
-            last_hitter_id: None,
         }
     }
 
@@ -423,16 +412,14 @@ pub struct AttractorState {
     pub items: Vec<Attractor>,
     pub(crate) next_id: u32,
     pub(crate) spawn_timer_sec: f32,
-    pub(crate) world_seed: u64,
 }
 
 impl AttractorState {
-    pub fn new(balance: &BalanceConfig, world_seed: u64) -> Self {
+    pub fn new(balance: &BalanceConfig) -> Self {
         Self {
             items: Vec::new(),
             next_id: 1,
             spawn_timer_sec: balance.pve.attractor.initial_delay_sec,
-            world_seed,
         }
     }
 }
@@ -449,7 +436,6 @@ pub struct Crystal {
     pub hp: f32,
     pub max_hp: f32,
     pub is_large: bool,
-    pub last_hitter_id: Option<u32>,
 }
 
 impl Crystal {
@@ -468,7 +454,6 @@ impl Crystal {
             hp: max_hp,
             max_hp,
             is_large,
-            last_hitter_id: None,
         }
     }
 }
@@ -478,49 +463,43 @@ pub struct CrystalState {
     pub items: Vec<Crystal>,
     pub(crate) next_id: u32,
     pub(crate) spawn_timer_sec: f32,
-    pub(crate) world_seed: u64,
 }
 
 impl CrystalState {
     /// Создаёт и сразу предзаполняет поле кристаллов равномерно по всей площади арены.
-    pub fn new(balance: &BalanceConfig, world_seed: u64) -> Self {
+    pub fn new(balance: &BalanceConfig, rng: &mut u64) -> Self {
         let cfg = &balance.pve.crystal;
         let mut state = Self {
             items: Vec::with_capacity(cfg.max_active),
             next_id: 1,
             spawn_timer_sec: cfg.spawn_interval_sec,
-            world_seed,
         };
-        state.prefill(balance);
+        state.prefill(balance, rng);
         state
     }
 
-    fn prefill(&mut self, balance: &BalanceConfig) {
+    fn prefill(&mut self, balance: &BalanceConfig, rng: &mut u64) {
         let cfg = &balance.pve.crystal;
         let max_r = (balance.world.map_radius - cfg.large_radius - 20.0).max(100.0);
         let min_spacing_sq = cfg.min_spacing * cfg.min_spacing;
-        let mut seed = super::state::mix_seed(self.world_seed ^ 0x4528_21E6_38D0_1377);
-        let max_attempts = cfg.max_active * 8;
+        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(cfg.max_active);
 
-        for _ in 0..max_attempts {
-            if self.items.len() >= cfg.max_active {
+        for _ in 0..cfg.max_active {
+            let Some((x, y)) = arena::best_of_k_in_annulus(
+                0.0,
+                max_r,
+                16,
+                &pts,
+                min_spacing_sq,
+                |_, _| false,
+                rng,
+            ) else {
                 break;
-            }
-            // Равномерное распределение по площади круга: `r = sqrt(u) * max_r`.
-            let r = super::state::next_unit_f32(&mut seed).sqrt() * max_r;
-            let angle = super::state::next_unit_f32(&mut seed) * std::f32::consts::TAU;
-            let x = r * angle.cos();
-            let y = r * angle.sin();
-            if self
-                .items
-                .iter()
-                .any(|c| (c.x - x).powi(2) + (c.y - y).powi(2) < min_spacing_sq)
-            {
-                continue;
-            }
-            let is_large = super::state::next_unit_f32(&mut seed) < cfg.large_chance;
+            };
+            let is_large = arena::next_unit_f32(rng) < cfg.large_chance;
             let id = self.next_id;
             self.next_id += 1;
+            pts.push((x, y));
             self.items.push(Crystal::new(id, x, y, is_large, balance));
         }
     }

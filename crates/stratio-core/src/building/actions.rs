@@ -27,7 +27,7 @@ pub fn build(
     let lv1_hp = balance.buildings.level(kind, 1).hp;
     grid.buildings_mut().insert(
         slot,
-        Building::new_lv1(kind, lv1_hp, cost.energy, cost.essence),
+        Building::new_lv1(kind, lv1_hp, cost.energy, cost.essence, balance),
     );
     if kind == BuildingKind::Node {
         grid.rebuild_open_hexes(balance);
@@ -179,7 +179,9 @@ pub fn set_barracks_mode(
     };
     if *b_drone != drone_kind {
         *b_drone = drone_kind;
-        *timer = 0.0;
+        let interval = balance.buildings.level(BuildingKind::Barracks, building.level).spawn_interval_sec
+            * balance.drones.spec(drone_kind).spawn_interval_mult;
+        *timer = interval;
     }
     Ok(())
 }

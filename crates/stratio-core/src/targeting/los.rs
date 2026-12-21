@@ -53,7 +53,10 @@ pub(crate) fn first_hit_building_on_ray(
             continue;
         }
         let (bx, by) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
-        let radius = balance.buildings.spec(b.kind).radius * 0.85;
+        let radius = match slot {
+            SlotId::Full(_) => arena::hex_apothem(hex_size) + 0.05,
+            SlotId::Rhombus(..) => balance.buildings.spec(b.kind).radius,
+        };
         if segment_hits_circle(from_x, from_y, tx, ty, bx, by, radius) {
             let d_sq = (bx - from_x).powi(2) + (by - from_y).powi(2);
             if d_sq < best_dist_sq {

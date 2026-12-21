@@ -9,8 +9,8 @@ use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone;
-use crate::types::{BuildingKind, DroneKind, SlotId};
-use crate::world::{PlayerBase, SquadOrder, SquadTarget};
+use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use crate::world::{PlayerBase, SquadOrder};
 
 use super::memory::BotMemory;
 use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
@@ -300,7 +300,9 @@ fn execute_mission(
                 return None;
             }
             mem.last_order_age_sec = 0.0;
-            Some(GameCommand::SquadOrderAttractor { attractor_id })
+            Some(GameCommand::SquadOrder(OrderTarget::Focus(
+                StaticTargetRef::Attractor(attractor_id),
+            )))
         }
         SquadMission::SiegeBase { target_id } => {
             // Выбираем модуль **строго** из видимых прямо сейчас `visible_modules`!
@@ -312,10 +314,12 @@ fn execute_mission(
                     return None;
                 }
                 mem.last_order_age_sec = 0.0;
-                return Some(GameCommand::SquadOrderEntity {
-                    target_player_id: target_id,
-                    slot,
-                });
+                return Some(GameCommand::SquadOrder(OrderTarget::Focus(
+                    StaticTargetRef::Building(TargetSlot {
+                        owner_id: target_id,
+                        slot,
+                    }),
+                )));
             }
             // Цель в тумане: летим в последнюю известную точку из `seen_bases` без подглядывания модулей.
             let seen = mem.seen_bases.get(&target_id)?;
@@ -330,7 +334,9 @@ fn execute_mission(
                 return None;
             }
             mem.last_order_age_sec = 0.0;
-            Some(GameCommand::SquadOrderCrystal { crystal_id })
+            Some(GameCommand::SquadOrder(OrderTarget::Focus(
+                StaticTargetRef::Crystal(crystal_id),
+            )))
         }
         SquadMission::Scout => {
             let pt = pick_scout_point(view, mem, arch, balance);
@@ -376,7 +382,7 @@ fn issue_point_order(
 ) -> Option<GameCommand> {
     if !force_resend
         && let SquadOrder::Active {
-            target: SquadTarget::Point { x: cx, y: cy },
+            target: OrderTarget::Point { x: cx, y: cy },
             ..
         } = base.squad.order
         && (cx - pos.x).hypot(cy - pos.y) < tac.order_antispam_dist
@@ -385,7 +391,10 @@ fn issue_point_order(
         return None;
     }
     mem.last_order_age_sec = 0.0;
-    Some(GameCommand::SquadOrderPoint { x: pos.x, y: pos.y })
+    Some(GameCommand::SquadOrder(OrderTarget::Point {
+        x: pos.x,
+        y: pos.y,
+    }))
 }
 
 /// Приоритеты модулей внутри видимой базы `vb` (только по `vb.visible_modules`).

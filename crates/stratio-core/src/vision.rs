@@ -1,13 +1,14 @@
-//! Единая система обзора, тумана войны и деградации скрытых целей (`docs/network_and_meta.md` §3).
+//! Read-only система обзора и тумана войны (`docs/network_and_meta.md` §3).
 //! Используется одинаково сервером (`stratio-game`), симулятором (`stratio-sim`),
-//! восприятием PvP-ботов (`ai/pvp_bot/perception.rs`), телепортом (`movement/teleport.rs`) и `stratio-wasm`.
+//! восприятием PvP-ботов (`ai/pvp_bot/perception.rs`), телепортом (`movement/teleport.rs`),
+//! приказами (`orders.rs`) и `stratio-wasm`.
 
 use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
 use crate::types::BuildingKind;
-use crate::world::{Drone, SquadOrder, SquadTarget, WorldState};
+use crate::world::Drone;
 
 /// Один круг обзора игрока (Ядро с бонусом Турелей, Узел или живой дрон).
 #[derive(Clone, Copy)]
@@ -83,139 +84,4 @@ pub fn is_circle_visible(x: f32, y: f32, radius: f32, vision: &[VisionArea]) -> 
     vision
         .iter()
         .any(|v| (x - v.x).hypot(y - v.y) <= v.radius + radius)
-}
-
-/// Деградирует `SquadTarget::Entity` в `SquadTarget::Point(last_x, last_y)`, если целевой враг
-/// исчез или ушёл в туман войны (системные базы Улья видят весь мир и пропускаются).
-/// Вызывается из `tick.rs`, чтобы `stratio-game` и `stratio-sim` работали идентично.
-pub(crate) fn degrade_hidden_squad_targets(world: &mut WorldState, balance: &BalanceConfig) {
-    let pad = balance.world.server_fog_pad;
-    let hex_size = balance.world.hex_size;
-    let mut updates: Vec<(u32, SquadOrder)> = Vec::new();
-
-    for (&player_id, base) in &world.bases {
-        match base.squad.order {
-            SquadOrder::Active {
-                target:
-                    SquadTarget::Attractor {
-                        attractor_id,
-                        last_x,
-                        last_y,
-                    },
-                had_drones,
-            } => {
-                if !world
-                    .attractors
-                    .items
-                    .iter()
-                    .any(|a| a.id == attractor_id && a.hp > 0.0)
-                {
-                    updates.push((
-                        player_id,
-                        SquadOrder::Active {
-                            target: SquadTarget::Point {
-                                x: last_x,
-                                y: last_y,
-                            },
-                            had_drones,
-                        },
-                    ));
-                }
-            }
-            SquadOrder::Active {
-                target:
-                    SquadTarget::Crystal {
-                        crystal_id,
-                        last_x,
-                        last_y,
-                    },
-                had_drones,
-            } => {
-                let visible = world
-                    .crystals
-                    .items
-                    .iter()
-                    .find(|c| c.id == crystal_id && c.hp > 0.0)
-                    .is_some_and(|c| {
-                        let vision = collect_player_vision(
-                            player_id,
-                            base.x,
-                            base.y,
-                            &base.grid,
-                            &world.drones.items,
-                            balance,
-                        );
-                        is_circle_visible(c.x, c.y, c.radius + pad, &vision)
-                    });
-                if !visible {
-                    updates.push((
-                        player_id,
-                        SquadOrder::Active {
-                            target: SquadTarget::Point {
-                                x: last_x,
-                                y: last_y,
-                            },
-                            had_drones,
-                        },
-                    ));
-                }
-            }
-            SquadOrder::Active {
-                target:
-                    SquadTarget::Entity {
-                        target_player_id,
-                        slot,
-                        last_x,
-                        last_y,
-                    },
-                had_drones,
-            } => {
-                let new_target = if let Some(target_base) = world.bases.get(&target_player_id)
-                    && target_base.grid.has_building(slot)
-                {
-                    let vision = collect_player_vision(
-                        player_id,
-                        base.x,
-                        base.y,
-                        &base.grid,
-                        &world.drones.items,
-                        balance,
-                    );
-                    let (tx, ty) = arena::slot_world_pos(target_base.x, target_base.y, slot, hex_size);
-                    if is_circle_visible(tx, ty, pad, &vision) {
-                        SquadTarget::Entity {
-                            target_player_id,
-                            slot,
-                            last_x: tx,
-                            last_y: ty,
-                        }
-                    } else {
-                        SquadTarget::Point {
-                            x: last_x,
-                            y: last_y,
-                        }
-                    }
-                } else {
-                    SquadTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    }
-                };
-                updates.push((
-                    player_id,
-                    SquadOrder::Active {
-                        target: new_target,
-                        had_drones,
-                    },
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    for (player_id, new_order) in updates {
-        if let Some(base) = world.bases.get_mut(&player_id) {
-            base.squad.order = new_order;
-        }
-    }
 }

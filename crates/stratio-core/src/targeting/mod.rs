@@ -7,9 +7,8 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::grid;
-use crate::types::{BuildingKind, DroneKind, SlotId, TargetSlot};
-use crate::world::{Attractor, Crystal, Drone, PlayerBase, SquadTarget};
+use crate::types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
 pub(crate) use los::{first_hit_building_on_ray, segment_hits_circle};
 
@@ -21,20 +20,12 @@ pub(crate) enum ArmorClass {
     Light,
 }
 
-/// Ссылка на исходную статичную сущность мира для возврата нанесённого урона после боя.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StaticTargetRef {
-    Building(TargetSlot),
-    Attractor(u32),
-    Crystal(u32),
-}
-
 /// Единая плоская проекция живой статичной цели (здание или активный PvE-объект).
 /// Бой работает только с этими полями и локально списывает `hp` для защиты от оверкилла в одном тике.
 #[derive(Clone, Copy)]
 pub(crate) struct StaticTarget {
     pub target_ref: StaticTargetRef,
-    /// `Some(id)` для модулей базы игрока/Улья, `None` для нейтральных PvE-объектов.
+    /// `Some(id)` для модулей базы игрока, `None` для нейтральных PvE-объектов.
     pub owner_id: Option<u32>,
     pub x: f32,
     pub y: f32,
@@ -64,7 +55,7 @@ pub(crate) struct PointZoneGoal {
     pub building: Option<TargetSlot>,
 }
 
-/// Единое правило боя дрона для всех систем (`hitscan`, `melee`, `attractor_combat`).
+/// Единое правило боя дрона для всех систем (`hitscan`, `melee`).
 #[derive(Clone, Copy)]
 pub(crate) enum DroneCombatMode {
     /// Гарнизон: бьёт вражеских дронов (высший приоритет) и ближайшие кристаллы (здания/Аттракторы игнорируются).
@@ -73,12 +64,8 @@ pub(crate) enum DroneCombatMode {
     PointTransit,
     /// Отряд прибыл на `Point`: бьёт любого врага, вошедшего в радиус.
     PointReady,
-    /// Абсолютный фокус на конкретном вражеском модуле (и его базе при пробитии преграды).
-    Entity(TargetSlot),
-    /// Абсолютный фокус на конкретном Аттракторе.
-    Attractor(u32),
-    /// Абсолютный фокус на конкретном кристалле.
-    Crystal(u32),
+    /// Абсолютный фокус на статичной цели (`Building` разрешает пробивать любые модули той же базы).
+    Focus(StaticTargetRef),
 }
 
 impl DroneCombatMode {
@@ -90,15 +77,10 @@ impl DroneCombatMode {
     pub(crate) fn allows_static_hit(self, target_ref: StaticTargetRef) -> bool {
         match self {
             Self::PointReady => true,
-            Self::Entity(ts) => {
+            Self::Focus(StaticTargetRef::Building(ts)) => {
                 matches!(target_ref, StaticTargetRef::Building(b) if b.owner_id == ts.owner_id)
             }
-            Self::Attractor(id) => {
-                matches!(target_ref, StaticTargetRef::Attractor(a) if a == id)
-            }
-            Self::Crystal(id) => {
-                matches!(target_ref, StaticTargetRef::Crystal(c) if c == id)
-            }
+            Self::Focus(focus) => target_ref == focus,
             Self::Garrison => matches!(target_ref, StaticTargetRef::Crystal(_)),
             Self::PointTransit => false,
         }
@@ -118,20 +100,11 @@ pub(crate) fn drone_combat_mode(
         return DroneCombatMode::Garrison;
     };
     match owner.squad.order.target() {
-        Some(SquadTarget::Entity {
-            target_player_id,
-            slot,
-            ..
-        }) => DroneCombatMode::Entity(TargetSlot {
-            owner_id: target_player_id,
-            slot,
-        }),
-        Some(SquadTarget::Attractor { attractor_id, .. }) => {
-            DroneCombatMode::Attractor(attractor_id)
-        }
-        Some(SquadTarget::Crystal { crystal_id, .. }) => DroneCombatMode::Crystal(crystal_id),
-        Some(SquadTarget::Point { x, y }) => {
-            if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius {
+        Some(OrderTarget::Focus(target_ref)) => DroneCombatMode::Focus(target_ref),
+        Some(OrderTarget::Point { x, y }) => {
+            if drone.point_ready
+                || (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius
+            {
                 DroneCombatMode::PointReady
             } else {
                 DroneCombatMode::PointTransit
@@ -148,7 +121,7 @@ pub(crate) fn find_next_focus_toward_hq(
     destroyed_slot: SlotId,
     hex_size: f32,
 ) -> Option<SlotId> {
-    let (dx, dy) = grid::axial_to_pixel(destroyed_slot.coord(), hex_size);
+    let (dx, dy) = arena::slot_world_pos(0.0, 0.0, destroyed_slot, hex_size);
     let mut best_slot: Option<SlotId> = None;
     let mut best_score = f32::INFINITY;
 
@@ -156,7 +129,7 @@ pub(crate) fn find_next_focus_toward_hq(
         if b.hp <= 0.0 || slot == destroyed_slot {
             continue;
         }
-        let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+        let (cx, cy) = arena::slot_world_pos(0.0, 0.0, slot, hex_size);
         let score = cx.hypot(cy) * 1.2 + (cx - dx).hypot(cy - dy);
         if score < best_score {
             best_score = score;
@@ -243,139 +216,64 @@ fn building_armor_class(kind: BuildingKind) -> ArmorClass {
     }
 }
 
-/// Выбирает цель для Турели по приоритетам:
-/// 1. Ручной фокус (с подстановкой преграждающего модуля на луче LoS).
-/// 2. Срочная самооборона (`<= 65` px от края зоны или самой турели).
-/// 3. Ближайший вражеский дрон в `range`.
-/// 4. Ближайшее вражеское здание без щита в `range + radius` (с проверкой LoS).
-/// 5. Ближайшая активная нейтральная цель (`owner_id == None`) в `range + radius`.
+/// Единый выбор цели для `hitscan` (Турели и дроны-Стрелки):
+/// 1. При `focus = Some(..)` проверяет фокусную цель (для зданий — с лучом LoS); при `!allow_auto` не падает на автовыбор.
+/// 2. Ближайший вражеский дрон в `range`.
+/// 3. Если `allow_buildings_and_attractors`: ближайшее вражеское здание без щита (LoS) → ближайший нейтрал.
+///    Иначе (`Garrison`): ближайший кристалл.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn pick_turret_target(
-    owner_base: &PlayerBase,
-    turret_x: f32,
-    turret_y: f32,
+pub(crate) fn pick_hitscan_target(
+    owner_id: u32,
+    from_x: f32,
+    from_y: f32,
     range: f32,
+    focus: Option<StaticTargetRef>,
+    allow_auto: bool,
+    allow_buildings_and_attractors: bool,
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     static_targets: &[StaticTarget],
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
-    let owner_id = owner_base.id;
-
-    if let Some(focus) = owner_base.combat.manual_focus
-        && let Some(idx) = resolve_focused_static(
-            owner_id,
-            focus,
-            turret_x,
-            turret_y,
-            range,
-            bases,
-            static_targets,
-            balance,
-        )
-    {
-        return Some(CombatTarget::StaticIndex(idx));
-    }
-
-    let zr = arena::zone_radius(owner_base.grid.hq_level(), balance);
-    let urgent_zone_r = zr + balance.combat.urgent_defense_range;
-    let urgent_turret_r = balance.combat.urgent_defense_range;
-    let mut best_urgent: Option<(usize, f32)> = None;
-    let mut best_any: Option<(usize, f32)> = None;
-
-    for (idx, d) in drones.iter().enumerate() {
-        if d.owner_id == owner_id || d.hp <= 0.0 {
-            continue;
-        }
-        let dist_turret = (d.x - turret_x).hypot(d.y - turret_y);
-        if dist_turret > range {
-            continue;
-        }
-        if best_any.is_none_or(|(_, best_d)| dist_turret < best_d) {
-            best_any = Some((idx, dist_turret));
-        }
-        let dist_zone = (d.x - owner_base.x).hypot(d.y - owner_base.y);
-        if (dist_turret <= urgent_turret_r || dist_zone <= urgent_zone_r)
-            && best_urgent.is_none_or(|(_, best_d)| dist_turret < best_d)
-        {
-            best_urgent = Some((idx, dist_turret));
-        }
-    }
-    if let Some((idx, _)) = best_urgent.or(best_any) {
-        return Some(CombatTarget::DroneIndex(idx));
-    }
-
-    pick_nearest_enemy_building(owner_id, turret_x, turret_y, range, bases, static_targets, balance)
-        .or_else(|| find_nearest_neutral_static(turret_x, turret_y, range, static_targets))
-        .map(CombatTarget::StaticIndex)
-}
-
-/// Выбирает цель для дрона-Стрелка (`hitscan`) строго по режиму `mode`.
-pub(crate) fn pick_shooter_target(
-    drone: &Drone,
-    mode: DroneCombatMode,
-    bases: &BTreeMap<u32, PlayerBase>,
-    drones: &[Drone],
-    static_targets: &[StaticTarget],
-    balance: &BalanceConfig,
-) -> Option<CombatTarget> {
-    let range = balance.drones.spec(DroneKind::Shooter).range;
-
-    match mode {
-        DroneCombatMode::Entity(focus) => resolve_focused_static(
-            drone.owner_id,
-            focus,
-            drone.x,
-            drone.y,
-            range,
-            bases,
-            static_targets,
-            balance,
-        )
-        .map(CombatTarget::StaticIndex),
-        DroneCombatMode::Attractor(id) => find_specific_static(
-            StaticTargetRef::Attractor(id),
-            drone.x,
-            drone.y,
-            range,
-            static_targets,
-        )
-        .map(CombatTarget::StaticIndex),
-        DroneCombatMode::Crystal(id) => find_specific_static(
-            StaticTargetRef::Crystal(id),
-            drone.x,
-            drone.y,
-            range,
-            static_targets,
-        )
-        .map(CombatTarget::StaticIndex),
-        DroneCombatMode::Garrison => {
-            find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones)
-                .map(CombatTarget::DroneIndex)
-                .or_else(|| {
-                    find_nearest_crystal_static(drone.x, drone.y, range, static_targets)
-                        .map(CombatTarget::StaticIndex)
-                })
-        }
-        DroneCombatMode::PointReady => {
-            if let Some(idx) =
-                find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, range, drones)
-            {
-                return Some(CombatTarget::DroneIndex(idx));
-            }
-            pick_nearest_enemy_building(
-                drone.owner_id,
-                drone.x,
-                drone.y,
+    if let Some(target_ref) = focus {
+        let idx = match target_ref {
+            StaticTargetRef::Building(ts) => resolve_focused_static(
+                owner_id,
+                ts,
+                from_x,
+                from_y,
                 range,
                 bases,
                 static_targets,
                 balance,
-            )
-            .or_else(|| find_nearest_neutral_static(drone.x, drone.y, range, static_targets))
-            .map(CombatTarget::StaticIndex)
+            ),
+            StaticTargetRef::Attractor(_) | StaticTargetRef::Crystal(_) => {
+                find_specific_static(target_ref, from_x, from_y, range, static_targets)
+            }
+        };
+        if let Some(idx) = idx {
+            return Some(CombatTarget::StaticIndex(idx));
         }
-        DroneCombatMode::PointTransit => None,
+        if !allow_auto {
+            return None;
+        }
+    }
+
+    if !allow_auto {
+        return None;
+    }
+
+    if let Some(idx) = find_nearest_enemy_drone(owner_id, from_x, from_y, range, drones) {
+        return Some(CombatTarget::DroneIndex(idx));
+    }
+
+    if allow_buildings_and_attractors {
+        pick_nearest_enemy_building(owner_id, from_x, from_y, range, bases, static_targets, balance)
+            .or_else(|| find_nearest_neutral_static(from_x, from_y, range, static_targets))
+            .map(CombatTarget::StaticIndex)
+    } else {
+        find_nearest_crystal_static(from_x, from_y, range, static_targets)
+            .map(CombatTarget::StaticIndex)
     }
 }
 
@@ -615,6 +513,69 @@ pub(crate) fn find_point_zone_goal(
         }
     }
     best_neutral.map(|(goal, _)| goal)
+}
+
+/// Гарнизон (Фаза 3): ближайший вражеский дрон в `search_r` (строго внутри поводка `leash` от центра Вельцля),
+/// иначе ближайший живой кристалл в `welzl_r + manual_arrive_radius`.
+pub(crate) fn find_garrison_goal(
+    drone: &Drone,
+    base: &PlayerBase,
+    drones: &[Drone],
+    crystals: &[Crystal],
+    balance: &BalanceConfig,
+) -> Option<PointZoneGoal> {
+    let spec = balance.drones.spec(drone.kind);
+    let welzl = base.grid.welzl();
+    let (wcx, wcy) = (base.x + welzl.x, base.y + welzl.y);
+    let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
+    let leash = welzl.radius + balance.drones.garrison_alarm_extra_radius;
+    let search_r = if alarm { leash } else { spec.aggro_range };
+
+    let mut best_enemy: Option<(PointZoneGoal, f32)> = None;
+    for d in drones {
+        if d.owner_id == drone.owner_id || d.hp <= 0.0 {
+            continue;
+        }
+        if (d.x - wcx).hypot(d.y - wcy) > leash {
+            continue;
+        }
+        let dist = (d.x - drone.x).hypot(d.y - drone.y);
+        if dist <= search_r && best_enemy.is_none_or(|(_, bd)| dist < bd) {
+            best_enemy = Some((
+                PointZoneGoal {
+                    x: d.x,
+                    y: d.y,
+                    radius: 0.0,
+                    building: None,
+                },
+                dist,
+            ));
+        }
+    }
+    if let Some((goal, _)) = best_enemy {
+        return Some(goal);
+    }
+
+    let crystal_leash = welzl.radius + balance.drones.manual_arrive_radius;
+    let mut best_crystal: Option<(PointZoneGoal, f32)> = None;
+    for c in crystals {
+        if c.hp <= 0.0 || (c.x - wcx).hypot(c.y - wcy) > crystal_leash {
+            continue;
+        }
+        let dist_sq = (c.x - drone.x).powi(2) + (c.y - drone.y).powi(2);
+        if best_crystal.is_none_or(|(_, best_sq)| dist_sq < best_sq) {
+            best_crystal = Some((
+                PointZoneGoal {
+                    x: c.x,
+                    y: c.y,
+                    radius: c.radius,
+                    building: None,
+                },
+                dist_sq,
+            ));
+        }
+    }
+    best_crystal.map(|(goal, _)| goal)
 }
 
 /// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range`.

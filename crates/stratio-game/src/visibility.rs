@@ -6,7 +6,10 @@
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
 use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
+use stratio_core::types::{
+    BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot, TurretMode,
+    WeaponType,
+};
 use stratio_core::vision;
 use stratio_core::world::{BaseMotion, PlayerBase, RewardKind, WorldState};
 use stratio_protocol::{
@@ -298,7 +301,7 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
             },
             remaining_sec,
         }),
-        BaseMotion::Idle | BaseMotion::MoveTo { .. } => None,
+        BaseMotion::Idle | BaseMotion::Order { .. } => None,
     };
 
     BaseSnapshot {
@@ -341,6 +344,32 @@ fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
     NetTurretMode::from_u8(mode.to_u8()).unwrap_or(NetTurretMode::Autocannon)
 }
 
-fn encode_weapon_type(weapon_type: u8) -> NetWeaponType {
-    NetWeaponType::from_u8(weapon_type).unwrap_or(NetWeaponType::Shooter)
+fn encode_weapon_type(weapon_type: WeaponType) -> NetWeaponType {
+    match weapon_type {
+        WeaponType::Autocannon => NetWeaponType::Autocannon,
+        WeaponType::Plasma => NetWeaponType::Plasma,
+        WeaponType::Siege => NetWeaponType::Siege,
+        WeaponType::Shooter => NetWeaponType::Shooter,
+    }
+}
+
+pub(crate) fn decode_order_target(target: stratio_protocol::NetOrderTarget) -> Option<OrderTarget> {
+    match target {
+        stratio_protocol::NetOrderTarget::Point { x, y } => Some(OrderTarget::Point { x, y }),
+        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Building {
+            target_player_id,
+            slot,
+        }) => decode_slot(slot).map(|slot| {
+            OrderTarget::Focus(StaticTargetRef::Building(TargetSlot {
+                owner_id: target_player_id,
+                slot,
+            }))
+        }),
+        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Attractor(id)) => {
+            Some(OrderTarget::Focus(StaticTargetRef::Attractor(id)))
+        }
+        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Crystal(id)) => {
+            Some(OrderTarget::Focus(StaticTargetRef::Crystal(id)))
+        }
+    }
 }

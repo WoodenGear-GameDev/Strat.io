@@ -6,7 +6,22 @@ use serde::{Deserialize, Serialize};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
+
+/// Дискретный адрес статичной цели на проводе для единого `NetOrderTarget`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum NetStaticTargetRef {
+    Building { target_player_id: u32, slot: NetSlot },
+    Attractor(u32),
+    Crystal(u32),
+}
+
+/// Единая цель приказа базы или отряда дронов на проводе.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum NetOrderTarget {
+    Point { x: f32, y: f32 },
+    Focus(NetStaticTargetRef),
+}
 
 /// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -165,31 +180,16 @@ pub enum ClientMsg {
         slot: NetSlot,
         mode: NetTurretMode,
     },
-    /// Приказ отряду дронов лететь в точку `(x, y)` (если точка внутри `R_dock` — отзыв домой).
-    SquadOrderPoint { seq: u32, x: f32, y: f32 },
-    /// Приказ отряду дронов атаковать конкретный вражеский модуль.
-    SquadOrderEntity {
-        seq: u32,
-        target_player_id: u32,
-        slot: NetSlot,
-    },
-    /// Приказ отряду дронов атаковать конкретный PvE-Аттрактор.
-    SquadOrderAttractor { seq: u32, attractor_id: u32 },
-    /// Приказ отряду дронов разрушить видимый энергетический кристалл.
-    SquadOrderCrystal { seq: u32, crystal_id: u32 },
+    /// Единый приказ отряду дронов (`Point` внутри `R_dock` отзывает домой).
+    SquadOrder { seq: u32, target: NetOrderTarget },
     /// Переключение тумблера «Автоподкрепление».
     SquadSetAutoReinforce { seq: u32, enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
     SquadRecallHome { seq: u32 },
-    /// Движение базы на Движках в точку `(x, y)`.
-    BaseMove { x: f32, y: f32 },
+    /// Единый приказ базе (`Point` — движение на Движках, `Focus` — фокус турелей и подтягивание, `None` — стоп).
+    BaseOrder { target: Option<NetOrderTarget> },
     /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.
     BaseTeleport { seq: u32, x: f32, y: f32 },
-    /// Ручной фокус огня турелей и гарнизона на вражеском модуле.
-    SetFocus {
-        target_player_id: u32,
-        slot: NetSlot,
-    },
     /// Замер задержки (RTT) до сервера.
     Ping { client_ts_ms: u32 },
 }
@@ -212,7 +212,7 @@ pub enum ServerMsg {
         survival_sec: u32,
         kills: u32,
         buildings_destroyed: u32,
-        reason: String,
+        killer_name: Option<String>,
     },
     /// Ответ на `Ping` с эхом клиентской метки времени, номером тика и фактическим TPS сервера.
     Pong {

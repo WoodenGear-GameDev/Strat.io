@@ -17,7 +17,7 @@ use crate::arena;
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::world::{self, SquadOrder, WorldState};
+use crate::world::{SquadOrder, WorldState};
 
 use memory::{BotMemory, BuildTool, FocusArea};
 use missions::SquadMission;
@@ -34,9 +34,11 @@ pub struct PvpBotState {
 
 impl PvpBotState {
     pub fn with_seed(match_seed: u64) -> Self {
+        let mut rng_seed = match_seed ^ PVP_BOT_SALT;
+        arena::next_u64(&mut rng_seed);
         Self {
             memories: HashMap::new(),
-            rng_seed: world::mix_seed(match_seed ^ PVP_BOT_SALT),
+            rng_seed,
         }
     }
 
@@ -78,7 +80,7 @@ pub fn step(
         };
         let mem = state.memories.entry(bot_id).or_insert_with(|| BotMemory {
             archetype_idx: pick_archetype_index(balance, &mut state.rng_seed),
-            decision_timer_sec: world::next_unit_f32(&mut state.rng_seed) * pacing.decision_interval_sec,
+            decision_timer_sec: arena::next_unit_f32(&mut state.rng_seed) * pacing.decision_interval_sec,
             barracks_adapt_timer_sec: balance.ai.base_build.barracks_adapt_interval_sec,
             turret_mode_cooldown_sec: 0.0,
             teleport_cooldown_sec: 0.0,
@@ -96,7 +98,7 @@ pub fn step(
             mission_score: 0.0,
             mission_hold_sec: 0.0,
             last_order_age_sec: balance.ai.tactics.order_antispam_sec,
-            scout_angle: world::next_unit_f32(&mut state.rng_seed) * TAU,
+            scout_angle: arena::next_unit_f32(&mut state.rng_seed) * TAU,
         });
 
         let view = perception::build_view(world, base, &mut mem.seen_bases, dt_sec, balance);
@@ -225,7 +227,7 @@ fn pick_archetype_index(balance: &BalanceConfig, seed: &mut u64) -> usize {
     if total_weight <= 0.0 {
         return 0;
     }
-    let mut roll = world::next_unit_f32(seed) * total_weight;
+    let mut roll = arena::next_unit_f32(seed) * total_weight;
     for (idx, arch) in balance.ai.archetypes.iter().enumerate() {
         roll -= arch.weight.max(0.0);
         if roll <= 0.0 {

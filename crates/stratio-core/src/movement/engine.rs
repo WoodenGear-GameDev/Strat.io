@@ -2,47 +2,52 @@
 //! Опирается на docs/architecture.md §4, §7 и §8.
 //!
 //! Порядок шагов внутри тика гарантирует пространственные инварианты:
-//! 1) `Teleporting` / `MoveTo` (полярная дуга);
-//! 2) мягкое выталкивание дисками (Ульи и заряжающие телепорт базы заякорены);
+//! 1) `Teleporting` / `Order` (полярная дуга; при `Focus` — без заезда глубже касания дисков);
+//! 2) мягкое выталкивание дисками без зазоров (заряжающие телепорт базы заякорены);
 //! 3) гравитация колец и финальный кламп к `map_radius`;
-//! 4) один проход переноса гарнизонных дронов на итоговый сдвиг `(dx, dy)` базы.
+//! 4) один проход переноса гарнизонных дронов в `R_dock` и выталкивания кристаллов.
 
 use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
-use crate::types::BuildingKind;
-use crate::world::{BaseMotion, Drone, DroneState, PlayerBase};
+use crate::grid::Circle;
+use crate::types::{BuildingKind, OrderTarget, StaticTargetRef};
+use crate::world::{Attractor, BaseMotion, Crystal, Drone, DroneState, PlayerBase};
 
 use super::{push, teleport};
 
-/// Порог прибытия базы к цели `BaseMove` (px).
+/// Порог прибытия базы к цели `Point` (px).
 const BASE_ARRIVE_EPS_PX: f32 = 2.0;
-/// Радиус захвата гарнизонных дронов сверх `zone_radius` при переносе базы (`docs/architecture.md` §8).
-const PATROL_CARRY_EXTRA_PX: f32 = 120.0;
-/// Запас сверх `welzl_r`, чтобы орбита гарнизона (`welzl_r + 14`) базы с Узлами не залезала в нижнее кольцо.
+/// Запас сверх `welzl_r`, чтобы орбита гарнизона (`welzl_r + 14`) не залезала в нижнее кольцо.
 const GARRISON_BORDER_PAD_PX: f32 = 30.0;
 
-/// Задаёт точку движения базы на Движках (`BaseMove`), игнорируется во время зарядки телепорта.
-pub(crate) fn set_base_move(base: &mut PlayerBase, x: f32, y: f32, balance: &BalanceConfig) {
-    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
-        return;
+/// Зажимает целевую точку движения базы в допустимых границах её кольца и арены.
+pub(crate) fn clamp_base_target(
+    x: f32,
+    y: f32,
+    hq_level: u8,
+    welzl: Circle,
+    balance: &BalanceConfig,
+) -> (f32, f32) {
+    let min_r = min_ring_target_radius(hq_level, welzl, balance);
+    let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(min_r + 1.0);
+    let r = x.hypot(y);
+    if r < min_r {
+        let (dx, dy) = arena::safe_unit_dir(x, y, r);
+        (dx * min_r, dy * min_r)
+    } else {
+        arena::clamp_to_radius(x, y, max_r)
     }
-    let (cx, cy) = clamp_base_target(
-        x,
-        y,
-        base.grid.hq_level(),
-        base.grid.welzl().radius,
-        balance,
-    );
-    base.motion = BaseMotion::MoveTo { x: cx, y: cy };
 }
 
-/// Двигает все базы комнаты (Гиперпрыжок, Движки, выталкивание дисками, гравитация и перенос патруля).
+/// Двигает все базы комнаты (Гиперпрыжок, Движки, выталкивание дисками, гравитация, перенос патруля и кристаллов).
 pub(crate) fn step_base_movements(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
+    attractors: &[Attractor],
+    crystals: &mut [Crystal],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -50,10 +55,26 @@ pub(crate) fn step_base_movements(
         return;
     }
 
-    // Запоминаем стартовые координаты каждой базы, чтобы перенести патруль ровно один раз в конце.
-    let old_positions: Vec<(f32, f32)> = bases.values().map(|b| (b.x, b.y)).collect();
+    let old_positions: Vec<(u32, f32, f32, Circle)> = bases
+        .iter()
+        .map(|(&id, b)| (id, b.x, b.y, b.grid.welzl()))
+        .collect();
 
-    // 1. Автомат `Teleporting` / `MoveTo` (по полярной дуге).
+    // Предварительно разрешаем `(tx, ty, target_r)` для `BaseMotion::Order { target: Focus(..), .. }`,
+    // чтобы не заимствовать `bases` одновременно с мутацией.
+    let mut focus_goals: BTreeMap<u32, (f32, f32, f32)> = BTreeMap::new();
+    for (&id, base) in bases.iter() {
+        if let BaseMotion::Order {
+            target: OrderTarget::Focus(target_ref),
+            ..
+        } = base.motion
+            && let Some(goal) = resolve_focus_stop_goal(target_ref, bases, attractors, crystals, balance)
+        {
+            focus_goals.insert(id, goal);
+        }
+    }
+
+    // 1. Автомат `Teleporting` / `Order` (по полярной дуге).
     for (&id, base) in bases.iter_mut() {
         match base.motion {
             BaseMotion::Teleporting {
@@ -61,13 +82,24 @@ pub(crate) fn step_base_movements(
                 target_y,
                 remaining_sec,
             } => {
-                teleport::pull_patrol_for_teleport(id, base.x, base.y, drones, dt_sec, balance);
+                let welzl = base.grid.welzl();
+                let r_dock = arena::dock_radius(welzl.radius, balance);
+                teleport::pull_patrol_for_teleport(
+                    id,
+                    base.x,
+                    base.y,
+                    base.x + welzl.x,
+                    base.y + welzl.y,
+                    r_dock,
+                    drones,
+                    dt_sec,
+                    balance,
+                );
                 let next_sec = remaining_sec - dt_sec;
                 if next_sec <= 0.0 {
                     base.x = target_x;
                     base.y = target_y;
                     base.motion = BaseMotion::Idle;
-                    base.combat.manual_focus = None;
                 } else {
                     base.motion = BaseMotion::Teleporting {
                         target_x,
@@ -76,22 +108,41 @@ pub(crate) fn step_base_movements(
                     };
                 }
             }
-            BaseMotion::MoveTo { x: tx, y: ty } => {
+            BaseMotion::Order {
+                target: OrderTarget::Point { x: tx, y: ty },
+                ..
+            } => {
                 let speed = base_move_speed(&base.grid, balance);
                 if speed <= 0.0
-                    || step_base_move(&mut base.x, &mut base.y, tx, ty, speed, dt_sec)
+                    || step_base_move(&mut base.x, &mut base.y, tx, ty, 0.0, speed, dt_sec)
                 {
                     base.motion = BaseMotion::Idle;
+                }
+            }
+            BaseMotion::Order {
+                target: OrderTarget::Focus(_),
+                ..
+            } => {
+                let speed = base_move_speed(&base.grid, balance);
+                if speed > 0.0
+                    && let Some(&(gx, gy, target_r)) = focus_goals.get(&id)
+                {
+                    let (tx, ty) =
+                        clamp_base_target(gx, gy, base.grid.hq_level(), base.grid.welzl(), balance);
+                    let stop_dist = arena::zone_radius(base.grid.hq_level(), balance) + target_r;
+                    let _ = step_base_move(&mut base.x, &mut base.y, tx, ty, stop_dist, speed, dt_sec);
                 }
             }
             BaseMotion::Idle => {}
         }
     }
 
-    // 2. Мягкое выталкивание пересекающихся баз по дискам Ядра (`40`) и Узлов (`50`).
-    // Стационарные Ульи и заряжающие телепорт базы не сдвигаются чужим давлением.
+    // 2. Мягкое выталкивание пересекающихся баз по дискам Ядра и Узлов без зазоров.
+    // Заряжающие телепорт базы не сдвигаются чужим давлением.
     let mut all_disks: Vec<push::BaseDisk> = Vec::with_capacity(bases.len() * 2);
+    let mut step1_pos: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
     for (&id, base) in bases.iter() {
+        step1_pos.insert(id, (base.x, base.y));
         all_disks.extend(push::collect_base_disks(
             id,
             base.x,
@@ -102,25 +153,74 @@ pub(crate) fn step_base_movements(
     }
     for (id, dx, dy) in push::compute_base_push_deltas(&all_disks, dt_sec, balance) {
         if let Some(base) = bases.get_mut(&id)
-            && !matches!(base.motion, BaseMotion::Teleporting { .. })
+            && !base.motion.is_teleporting()
         {
             base.x += dx;
             base.y += dy;
         }
     }
 
-    // 3. Гравитация 3 колец + финальный зажим внутри арены (после пуша!) + один перенос патруля.
-    for ((&id, base), (old_x, old_y)) in bases.iter_mut().zip(old_positions) {
+    // 3. Гравитация колец + финальный зажим внутри арены + один перенос патруля.
+    for (id, old_x, old_y, welzl) in old_positions {
+        let Some(base) = bases.get_mut(&id) else {
+            continue;
+        };
         let hq_level = base.grid.hq_level();
-        let welzl_r = base.grid.welzl().radius;
-        if !matches!(base.motion, BaseMotion::Teleporting { .. }) {
-            step_mass_gravity(&mut base.x, &mut base.y, hq_level, welzl_r, dt_sec, balance);
+        if !base.motion.is_teleporting() {
+            step_mass_gravity(&mut base.x, &mut base.y, hq_level, welzl, dt_sec, balance);
         }
         let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(1.0);
         (base.x, base.y) = arena::clamp_to_radius(base.x, base.y, max_r);
 
-        let zr = arena::zone_radius(hq_level, balance);
-        carry_patrol_drones(id, old_x, old_y, base.x - old_x, base.y - old_y, zr, drones);
+        let r_dock = arena::dock_radius(welzl.radius, balance);
+        carry_patrol_drones(
+            id,
+            old_x + welzl.x,
+            old_y + welzl.y,
+            r_dock,
+            base.x - old_x,
+            base.y - old_y,
+            drones,
+        );
+    }
+
+    for disk in &mut all_disks {
+        if let (Some(&(sx, sy)), Some(base)) =
+            (step1_pos.get(&disk.owner_id), bases.get(&disk.owner_id))
+        {
+            disk.x += base.x - sx;
+            disk.y += base.y - sy;
+        }
+    }
+    push::push_crystals_out_of_bases(&all_disks, crystals, dt_sec, balance);
+}
+
+fn resolve_focus_stop_goal(
+    target_ref: StaticTargetRef,
+    bases: &BTreeMap<u32, PlayerBase>,
+    attractors: &[Attractor],
+    crystals: &[Crystal],
+    balance: &BalanceConfig,
+) -> Option<(f32, f32, f32)> {
+    match target_ref {
+        StaticTargetRef::Building(ts) => {
+            let tb = bases.get(&ts.owner_id)?;
+            tb.grid.has_building(ts.slot).then(|| {
+                (
+                    tb.x,
+                    tb.y,
+                    arena::zone_radius(tb.grid.hq_level(), balance),
+                )
+            })
+        }
+        StaticTargetRef::Attractor(id) => attractors
+            .iter()
+            .find(|a| a.id == id && a.hp > 0.0)
+            .map(|a| (a.x, a.y, a.radius)),
+        StaticTargetRef::Crystal(id) => crystals
+            .iter()
+            .find(|c| c.id == id && c.hp > 0.0)
+            .map(|c| (c.x, c.y, c.radius)),
     }
 }
 
@@ -147,57 +247,38 @@ fn step_mass_gravity(
     x: &mut f32,
     y: &mut f32,
     hq_level: u8,
-    welzl_r: f32,
+    welzl: Circle,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
     let r = x.hypot(*y);
-    let target_min_r = min_ring_target_radius(hq_level, welzl_r, balance);
+    let target_min_r = min_ring_target_radius(hq_level, welzl, balance);
 
     if r < target_min_r {
-        let step = (balance.world.gravity_pull_strength * dt_sec)
-            .min(balance.world.max_base_speed * dt_sec)
-            .min(target_min_r - r);
+        let step = (balance.world.max_base_speed * dt_sec).min(target_min_r - r);
         let (dir_x, dir_y) = arena::safe_unit_dir(*x, *y, r);
         *x += dir_x * step;
         *y += dir_y * step;
     }
 }
 
-fn min_ring_target_radius(hq_level: u8, welzl_r: f32, balance: &BalanceConfig) -> f32 {
+fn min_ring_target_radius(hq_level: u8, welzl: Circle, balance: &BalanceConfig) -> f32 {
     let min_border = arena::min_ring_border(hq_level, balance);
     if min_border > 0.0 {
-        let margin = balance.world.ring_margin.max(welzl_r + GARRISON_BORDER_PAD_PX);
-        min_border + margin
+        min_border + welzl.radius + welzl.x.hypot(welzl.y) + GARRISON_BORDER_PAD_PX
     } else {
         0.0
     }
 }
 
-fn clamp_base_target(
-    x: f32,
-    y: f32,
-    hq_level: u8,
-    welzl_r: f32,
-    balance: &BalanceConfig,
-) -> (f32, f32) {
-    let min_r = min_ring_target_radius(hq_level, welzl_r, balance);
-    let max_r = (balance.world.map_radius - arena::zone_radius(hq_level, balance)).max(min_r + 1.0);
-    let r = x.hypot(y);
-    if r < min_r {
-        let (dx, dy) = arena::safe_unit_dir(x, y, r);
-        (dx * min_r, dy * min_r)
-    } else {
-        arena::clamp_to_radius(x, y, max_r)
-    }
-}
-
-/// Двигает базу `(x, y)` к точке `(tx, ty)` по полярной дуге; возвращает `true` при достижении цели.
+/// Двигает базу `(x, y)` к точке `(tx, ty)` по полярной дуге с остановкой на `stop_dist`;
+/// возвращает `true` при достижении цели.
 fn step_base_move(
     x: &mut f32,
     y: &mut f32,
     tx: f32,
     ty: f32,
+    stop_dist: f32,
     speed: f32,
     dt_sec: f32,
 ) -> bool {
@@ -208,34 +289,35 @@ fn step_base_move(
     let dx = tx - *x;
     let dy = ty - *y;
     let dist = dx.hypot(dy);
-    if dist <= BASE_ARRIVE_EPS_PX {
+    if dist <= stop_dist + BASE_ARRIVE_EPS_PX {
         return true;
     }
 
-    let step = (speed * dt_sec).min(dist);
+    let remaining = dist - stop_dist;
+    let step = (speed * dt_sec).min(remaining);
     let (dir_x, dir_y) = arena::polar_step_direction(*x, *y, tx, ty);
     *x += dir_x * step;
     *y += dir_y * step;
-    step >= dist - 1e-3
+    step >= remaining - 1e-3
 }
 
 fn carry_patrol_drones(
     owner_id: u32,
-    old_base_x: f32,
-    old_base_y: f32,
+    old_welzl_x: f32,
+    old_welzl_y: f32,
+    r_dock: f32,
     dx: f32,
     dy: f32,
-    zone_r: f32,
     drones: &mut [Drone],
 ) {
     if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
         return;
     }
-    let carry_r = zone_r + PATROL_CARRY_EXTRA_PX;
+    let r_dock_sq = r_dock * r_dock;
     for d in drones {
         if d.owner_id == owner_id
             && d.state == DroneState::Garrison
-            && (d.x - old_base_x).hypot(d.y - old_base_y) <= carry_r
+            && (d.x - old_welzl_x).powi(2) + (d.y - old_welzl_y).powi(2) <= r_dock_sq
         {
             d.x += dx;
             d.y += dy;

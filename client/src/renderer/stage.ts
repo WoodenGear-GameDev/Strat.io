@@ -421,7 +421,7 @@ function buildArenaStaticLayer(arena: ArenaConfigView): Container {
 
   // 3 статические подписи колец сверху.
   const labels: Array<[number, string]> = [
-    [arena.ring1_radius, "Кольцо 1 · Старт (Ядро 1 / Ульи)"],
+    [arena.ring1_radius, "Кольцо 1 · Старт (Ядро 1)"],
     [arena.ring2_radius, "Кольцо 2 · Мидгейм (Ядро 2)"],
     [arena.map_radius, "Кольцо 3 · Эндгейм (Ядро 3+ / Узлы)"],
   ];

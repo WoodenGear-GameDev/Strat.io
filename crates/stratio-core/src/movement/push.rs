@@ -1,4 +1,4 @@
-//! Выталкивание пересекающихся баз по дискам Ядра (`40`) и Узлов (`50`, `docs/architecture.md` §8).
+//! Выталкивание пересекающихся баз по дискам Ядра и Узлов без зазоров (`docs/architecture.md` §8).
 
 use std::collections::BTreeMap;
 
@@ -7,21 +7,20 @@ use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
 use crate::types::BuildingKind;
-use crate::world::{Crystal, PlayerBase};
+use crate::world::Crystal;
 
 /// Небольшой зазор сверх радиуса диска базы при выталкивании кристаллов наружу (px).
 const CRYSTAL_BASE_PAD_PX: f32 = 4.0;
 /// Максимальная скорость плавного выталкивания кристалла из-под диска базы (px/с; быстрее `max_base_speed`).
 const CRYSTAL_PUSH_SPEED_PX_PER_SEC: f32 = 240.0;
 
-/// Один физический диск базы (Ядро или живой Узел) для мягкого скольжения и проверок клиренса.
+/// Один физический диск базы (Ядро или живой Узел) для мягкого скольжения и проверок касания.
 #[derive(Clone, Copy)]
 pub struct BaseDisk {
     pub owner_id: u32,
     pub x: f32,
     pub y: f32,
     pub radius: f32,
-    pub is_node: bool,
 }
 
 /// Собирает физические диски одной базы: диск Ядра (`zone_radius`) и диски всех живых Узлов.
@@ -37,7 +36,6 @@ pub fn collect_base_disks(
         x: base_x,
         y: base_y,
         radius: arena::zone_radius(grid_data.hq_level(), balance),
-        is_node: false,
     }];
 
     let node_r = arena::node_disk_radius(balance);
@@ -49,7 +47,6 @@ pub fn collect_base_disks(
                 x: base_x + cx,
                 y: base_y + cy,
                 radius: node_r,
-                is_node: true,
             });
         }
     }
@@ -57,39 +54,28 @@ pub fn collect_base_disks(
 }
 
 /// Плавно выталкивает кристаллы, попавшие под диски баз (Ядра или Узлов), на внешнюю границу диска.
-/// База при этом не тормозится: при езде на Движках кристалл плавно скользит вдоль края базы,
-/// а после Гиперпрыжка мягко разъезжается из-под приземлившейся базы без резких рывков.
-pub(crate) fn push_crystals_out_of_bases(
-    bases: &BTreeMap<u32, PlayerBase>,
+pub(super) fn push_crystals_out_of_bases(
+    all_disks: &[BaseDisk],
     crystals: &mut [Crystal],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
-    if dt_sec <= 0.0 || bases.is_empty() || crystals.is_empty() {
+    if dt_sec <= 0.0 || all_disks.is_empty() || crystals.is_empty() {
         return;
-    }
-
-    let mut all_disks: Vec<BaseDisk> = Vec::with_capacity(bases.len() * 2);
-    for (&id, base) in bases.iter() {
-        all_disks.extend(collect_base_disks(id, base.x, base.y, &base.grid, balance));
     }
 
     let max_step = CRYSTAL_PUSH_SPEED_PX_PER_SEC * dt_sec;
     let map_radius = balance.world.map_radius;
     for crystal in crystals.iter_mut() {
         let (mut push_x, mut push_y) = (0.0_f32, 0.0_f32);
-        for disk in &all_disks {
+        for disk in all_disks {
             let min_dist = disk.radius + crystal.radius + CRYSTAL_BASE_PAD_PX;
-            let dx = crystal.x - disk.x;
-            let dy = crystal.y - disk.y;
-            let dist = dx.hypot(dy);
-            if dist >= min_dist {
-                continue;
+            if let Some((nx, ny, overlap)) =
+                arena::circle_overlap(crystal.x, crystal.y, disk.x, disk.y, min_dist)
+            {
+                push_x += nx * overlap;
+                push_y += ny * overlap;
             }
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
-            let overlap = min_dist - dist;
-            push_x += nx * overlap;
-            push_y += ny * overlap;
         }
         let push_len = push_x.hypot(push_y);
         if push_len > 1e-4 {
@@ -99,15 +85,6 @@ pub(crate) fn push_crystals_out_of_bases(
             let max_r = (map_radius - crystal.radius).max(1.0);
             (crystal.x, crystal.y) = arena::clamp_to_radius(crystal.x, crystal.y, max_r);
         }
-    }
-}
-
-/// Минимальный зазор между двумя дисками баз (`50` если хотя бы один Узел, иначе `40`).
-pub(super) fn disk_clearance(a_is_node: bool, b_is_node: bool, balance: &BalanceConfig) -> f32 {
-    if a_is_node || b_is_node {
-        balance.world.teleport_node_clearance
-    } else {
-        balance.world.teleport_zone_clearance
     }
 }
 
@@ -126,16 +103,12 @@ pub(super) fn compute_base_push_deltas(
             if a.owner_id == b.owner_id {
                 continue;
             }
-            let min_dist = a.radius + b.radius + disk_clearance(a.is_node, b.is_node, balance);
-            let dx = b.x - a.x;
-            let dy = b.y - a.y;
-            let dist = dx.hypot(dy);
-            if dist >= min_dist {
+            let min_dist = a.radius + b.radius;
+            let Some((nx, ny, overlap)) = arena::circle_overlap(b.x, b.y, a.x, a.y, min_dist) else {
                 continue;
-            }
+            };
 
-            let push = ((min_dist - dist) * 0.5).min(strength);
-            let (nx, ny) = arena::safe_unit_dir(dx, dy, dist);
+            let push = (overlap * 0.5).min(strength);
             let entry_a = deltas.entry(a.owner_id).or_default();
             entry_a.0 -= nx * push;
             entry_a.1 -= ny * push;

@@ -1,41 +1,34 @@
-//! Фаза 5 тика: разрушения, руины, BFS-каскад, PvP-награды, авто-перевод фокуса к Ядру,
-//! смерть Ядра (`GameOver`) и пятна красного тумана (`docs/architecture.md` §6–§8).
+//! Фаза 5 тика: единый конвейер разрушений (дроны, модули + каскад, Ядра, Аттракторы, кристаллы),
+//! награды, ретаргет приказов через `orders.rs` и `GameOverEvent` (`docs/architecture.md` §6–§9).
 
 use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::building;
 use crate::config::BalanceConfig;
-use crate::drone;
+use crate::orders;
 use crate::targeting;
-use crate::types::{BuildingKind, SlotId, TargetSlot};
+use crate::types::{BuildingKind, SlotId, StaticTargetRef, TargetSlot};
 use crate::world::{
-    CoreEvent, DronesState, GameOverEvent, PlayerBase, RedFogSpot, RewardBurstEvent,
+    Attractor, CoreEvent, Crystal, DronesState, GameOverEvent, PlayerBase, RewardBurstEvent,
 };
 
-use super::hitscan::{HitAttribution, HitTarget};
+use super::hitscan::{HitAttribution, HitTarget, StaticDamageHit};
 
-/// Обрабатывает все смертельные попадания тика, удаляет мёртвых дронов, рушит модули,
-/// начисляет PvP-награды, ретаргетит все разрушенные (вкл. каскадные!) слоты и обновляет красный туман.
+/// Обрабатывает все смертельные попадания тика в строгом порядке:
+/// `dead_drones -> dead_modules -> dead_hqs -> dead_attractors -> dead_crystals`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn resolve_destructions(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut DronesState,
-    red_fog: &mut Vec<RedFogSpot>,
+    attractors: &mut Vec<Attractor>,
+    crystals: &mut Vec<Crystal>,
     bursts: &mut Vec<RewardBurstEvent>,
     hits: &[HitAttribution],
-    dt_sec: f32,
+    static_hits: &[StaticDamageHit],
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> Vec<GameOverEvent> {
-    red_fog.retain_mut(|spot| {
-        spot.ttl_sec -= dt_sec;
-        spot.ttl_sec > 0.0
-    });
-    for hit in hits {
-        record_red_fog(red_fog, hit.x, hit.y, balance);
-    }
-
     let (drone_killers, building_killers) = collect_hit_killers(hits);
     resolve_dead_drones(
         bases,
@@ -55,14 +48,42 @@ pub(crate) fn resolve_destructions(
         balance,
         core_events.as_deref_mut(),
     );
-    resolve_dead_hqs(
+    let game_overs = resolve_dead_hqs(
         bases,
         drones,
         &dead_hq_players,
         bursts,
         balance,
-        core_events.as_deref_mut(),
-    )
+        core_events,
+    );
+
+    let (attractor_killers, crystal_killers) = collect_pve_killers(static_hits);
+    resolve_destroyed_attractors(bases, bursts, attractors, &attractor_killers, balance);
+    resolve_destroyed_crystals(bases, bursts, crystals, &crystal_killers, balance);
+
+    game_overs
+}
+
+fn collect_pve_killers(
+    static_hits: &[StaticDamageHit],
+) -> (BTreeMap<u32, u32>, BTreeMap<u32, u32>) {
+    let mut attractor_killers = BTreeMap::new();
+    let mut crystal_killers = BTreeMap::new();
+    for hit in static_hits {
+        if hit.damage <= 0.0 {
+            continue;
+        }
+        match hit.target {
+            StaticTargetRef::Attractor(id) => {
+                attractor_killers.insert(id, hit.attacker_id);
+            }
+            StaticTargetRef::Crystal(id) => {
+                crystal_killers.insert(id, hit.attacker_id);
+            }
+            StaticTargetRef::Building(_) => {}
+        }
+    }
+    (attractor_killers, crystal_killers)
 }
 
 fn collect_hit_killers(
@@ -90,9 +111,9 @@ fn resolve_dead_drones(
     drone_killers: &BTreeMap<usize, u32>,
     bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
-    mut core_events: Option<&mut Vec<CoreEvent>>,
+    core_events: Option<&mut Vec<CoreEvent>>,
 ) {
-    if let Some(ev) = core_events.as_deref_mut() {
+    if let Some(ev) = core_events {
         for (idx, d) in drones.items.iter().enumerate() {
             if d.hp <= 0.0 {
                 ev.push(CoreEvent::DroneKilled {
@@ -114,7 +135,7 @@ fn resolve_dead_drones(
             d.x,
             d.y,
             spec.cost * balance.combat.unit_kill_energy_refund_ratio,
-            spec.cost * balance.combat.drone_kill_essence_ratio * ring_mult,
+            0.0,
             (spec.hp * balance.combat.drone_kill_score_mult * ring_mult).round(),
             bursts,
         );
@@ -122,10 +143,12 @@ fn resolve_dead_drones(
     drones.items.retain(|d| d.hp > 0.0);
 }
 
+type DeadBuildings = (Vec<(u32, Option<u32>)>, Vec<(TargetSlot, Option<u32>)>);
+
 fn collect_dead_buildings(
     bases: &BTreeMap<u32, PlayerBase>,
     building_killers: &BTreeMap<(u32, SlotId), u32>,
-) -> (Vec<(u32, Option<u32>)>, Vec<(TargetSlot, Option<u32>)>) {
+) -> DeadBuildings {
     let mut dead_hq_players = Vec::new();
     let mut destroyed_modules = Vec::new();
     for (&owner_id, base) in bases {
@@ -197,7 +220,13 @@ fn resolve_destroyed_modules(
 
         for &(lost_slot, _, _) in &all_lost {
             let lost_pos = arena::slot_world_pos(victim_x, victim_y, lost_slot, balance.world.hex_size);
-            retarget_attackers(bases, ts.owner_id, Some(lost_slot), next_focus, Some(lost_pos));
+            orders::retarget_building_attackers(
+                bases,
+                ts.owner_id,
+                Some(lost_slot),
+                next_focus,
+                Some(lost_pos),
+            );
         }
     }
 }
@@ -265,7 +294,7 @@ fn resolve_dead_hqs(
 
         let killer_name = award_pvp_hq_kill(bases, &victim, killer_id, bursts, balance);
 
-        retarget_attackers(bases, victim_id, None, None, None);
+        orders::retarget_building_attackers(bases, victim_id, None, None, None);
 
         game_overs.push(GameOverEvent {
             player_id: victim_id,
@@ -273,7 +302,7 @@ fn resolve_dead_hqs(
             survival_sec: victim.survival_sec.floor() as u32,
             kills: victim.kills,
             buildings_destroyed: victim.buildings_destroyed,
-            reason: format!("Ядро уничтожено ({killer_name})"),
+            killer_name,
         });
     }
     game_overs
@@ -285,10 +314,8 @@ fn award_pvp_hq_kill(
     killer_id: Option<u32>,
     bursts: &mut Vec<RewardBurstEvent>,
     balance: &BalanceConfig,
-) -> String {
-    let Some(killer) = killer_id.and_then(|kid| bases.get_mut(&kid)) else {
-        return "Арена".to_string();
-    };
+) -> Option<String> {
+    let killer = killer_id.and_then(|kid| bases.get_mut(&kid))?;
     let hq_idx = (victim.grid.hq_level().clamp(1, 3) - 1) as usize;
     let ring_mult = ring_bonus_mult(victim.x, victim.y, balance);
     let energy_reward = balance.combat.hq_kill_energy_min.max(
@@ -307,33 +334,7 @@ fn award_pvp_hq_kill(
     );
     killer.kills += 1;
     killer.buildings_destroyed += 1;
-    killer.nickname.clone()
-}
-
-/// Переводит `manual_focus` (в `combat`) и `SquadTarget::Entity` (через `drone::retarget_squads`)
-/// всех атакующих после исчезновения слота (`Some(slot)`) или всей базы (`None`).
-pub(crate) fn retarget_attackers(
-    bases: &mut BTreeMap<u32, PlayerBase>,
-    victim_id: u32,
-    slot_filter: Option<SlotId>,
-    next_slot: Option<SlotId>,
-    fallback_xy: Option<(f32, f32)>,
-) {
-    let matches_slot = |slot: SlotId| slot_filter.is_none_or(|target| target == slot);
-
-    for base in bases.values_mut() {
-        if let Some(focus) = base.combat.manual_focus
-            && focus.owner_id == victim_id
-            && matches_slot(focus.slot)
-        {
-            base.combat.manual_focus = next_slot.map(|slot| TargetSlot {
-                owner_id: victim_id,
-                slot,
-            });
-        }
-    }
-
-    drone::retarget_squads(bases, victim_id, slot_filter, next_slot, fallback_xy);
+    Some(killer.nickname.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -351,7 +352,6 @@ fn award_module_kill(
 ) {
     let c = &balance.combat;
     let energy_back = energy_invested * c.building_kill_energy_refund_ratio * cascade_mult;
-    let essence_from_energy = energy_invested * c.module_kill_essence_energy_ratio;
     let essence_from_special = essence_invested * c.special_module_kill_essence_ratio;
     let base_score = if kind == BuildingKind::Node {
         c.node_kill_score
@@ -362,7 +362,7 @@ fn award_module_kill(
         x,
         y,
         energy_back,
-        (essence_from_energy + essence_from_special) * cascade_mult * ring_mult,
+        essence_from_special * cascade_mult * ring_mult,
         base_score * cascade_mult * ring_mult,
         bursts,
     );
@@ -377,18 +377,124 @@ fn ring_bonus_mult(x: f32, y: f32, balance: &BalanceConfig) -> f32 {
     }
 }
 
-fn record_red_fog(spots: &mut Vec<RedFogSpot>, x: f32, y: f32, balance: &BalanceConfig) {
-    let cluster_r = balance.combat.combat_heat_cluster_radius;
-    let ttl = balance.combat.combat_heat_ttl_sec;
-    for spot in spots.iter_mut() {
-        if (spot.x - x).hypot(spot.y - y) <= cluster_r {
-            spot.x = spot.x * 0.7 + x * 0.3;
-            spot.y = spot.y * 0.7 + y * 0.3;
-            spot.ttl_sec = ttl;
-            return;
+fn resolve_destroyed_attractors(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
+    attractors: &mut Vec<Attractor>,
+    killers: &BTreeMap<u32, u32>,
+    balance: &BalanceConfig,
+) {
+    let cfg = &balance.pve.attractor;
+    for attr in attractors.iter() {
+        if attr.hp > 0.0 {
+            continue;
         }
+        let ring_idx = (attr.ring.min(2)) as usize;
+        distribute_pve_reward(
+            bases,
+            bursts,
+            attr.x,
+            attr.y,
+            &attr.damage_by_player,
+            killers.get(&attr.id).copied(),
+            attr.max_hp,
+            cfg.energy_by_ring[ring_idx],
+            cfg.essence_by_ring[ring_idx],
+            cfg.score_by_ring[ring_idx],
+            balance,
+        );
+        orders::on_static_destroyed(bases, StaticTargetRef::Attractor(attr.id), attr.x, attr.y);
     }
-    if spots.len() < balance.combat.combat_heat_max_spots {
-        spots.push(RedFogSpot { x, y, ttl_sec: ttl });
+    attractors.retain(|a| a.hp > 0.0);
+}
+
+fn resolve_destroyed_crystals(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
+    crystals: &mut Vec<Crystal>,
+    killers: &BTreeMap<u32, u32>,
+    balance: &BalanceConfig,
+) {
+    let cfg = &balance.pve.crystal;
+    for crystal in crystals.iter() {
+        if crystal.hp > 0.0 {
+            continue;
+        }
+        if let Some(&killer_id) = killers.get(&crystal.id)
+            && let Some(killer) = bases.get_mut(&killer_id)
+        {
+            let (energy, score) = if crystal.is_large {
+                (cfg.large_energy, cfg.large_score)
+            } else {
+                (cfg.small_energy, cfg.small_score)
+            };
+            killer.grant_reward(crystal.x, crystal.y, energy, 0.0, score, bursts);
+        }
+        orders::on_static_destroyed(
+            bases,
+            StaticTargetRef::Crystal(crystal.id),
+            crystal.x,
+            crystal.y,
+        );
+    }
+    crystals.retain(|c| c.hp > 0.0);
+}
+
+/// Распределяет награду за Аттрактор: `75%` по урону среди нанёсших `>= 15% max_hp` + `25%` добившему.
+#[allow(clippy::too_many_arguments)]
+fn distribute_pve_reward(
+    bases: &mut BTreeMap<u32, PlayerBase>,
+    bursts: &mut Vec<RewardBurstEvent>,
+    x: f32,
+    y: f32,
+    damage_by_player: &BTreeMap<u32, f32>,
+    last_hitter_id: Option<u32>,
+    max_hp: f32,
+    total_energy: f32,
+    total_essence: f32,
+    total_score: f32,
+    balance: &BalanceConfig,
+) {
+    let pve = &balance.pve;
+    let min_dmg = max_hp * pve.min_damage_share_threshold;
+    let qualified: Vec<(u32, f32)> = damage_by_player
+        .iter()
+        .filter(|&(pid, &dmg)| dmg >= min_dmg && bases.contains_key(pid))
+        .map(|(&pid, &dmg)| (pid, dmg))
+        .collect();
+    let qualified_sum: f32 = qualified.iter().map(|(_, d)| *d).sum();
+
+    if qualified_sum > 0.0 {
+        let share_ratio = pve.damage_share_ratio;
+        for &(pid, dmg) in &qualified {
+            let ratio = share_ratio * (dmg / qualified_sum);
+            if let Some(base) = bases.get_mut(&pid) {
+                base.grant_reward(
+                    x,
+                    y,
+                    total_energy * ratio,
+                    total_essence * ratio,
+                    total_score * ratio,
+                    bursts,
+                );
+            }
+        }
+        if let Some(last_id) = last_hitter_id
+            && let Some(base) = bases.get_mut(&last_id)
+        {
+            let last_ratio = pve.last_hit_share_ratio;
+            base.grant_reward(
+                x,
+                y,
+                total_energy * last_ratio,
+                total_essence * last_ratio,
+                total_score * last_ratio,
+                bursts,
+            );
+        }
+    } else if let Some(last_id) = last_hitter_id
+        && let Some(base) = bases.get_mut(&last_id)
+    {
+        base.grant_reward(x, y, total_energy, total_essence, total_score, bursts);
     }
 }

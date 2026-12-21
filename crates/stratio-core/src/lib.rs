@@ -13,6 +13,7 @@ pub mod drone;
 pub mod economy;
 pub mod grid;
 pub mod movement;
+pub(crate) mod orders;
 pub mod pve;
 pub mod targeting;
 pub mod tick;

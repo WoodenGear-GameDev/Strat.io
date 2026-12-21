@@ -1,24 +1,21 @@
 //! Руление дронов: 2 роли (`Garrison` / `Squad`), абсолютные приказы, обход препятствий,
-//! тревога гарнизона (только по дронам), затухание `recoil_vel`, расталкивание и давление колец (`docs/architecture.md` §4, §8).
+//! тревога гарнизона (только по дронам), расталкивание и давление колец (`docs/architecture.md` §4, §8).
 
 use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting;
-use crate::types::{DroneKind, TargetSlot};
-use crate::world::{Attractor, Crystal, Drone, DroneState, PlayerBase, SquadTarget};
+use crate::types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
+use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
-use super::navigation;
+use super::navigation::{self, FlowCache};
 
 const GARRISON_ORBIT_EXTRA: f32 = 14.0;
 const GARRISON_ORBIT_RAD_PER_SEC: f32 = 0.85;
 const SQUAD_ORBIT_SINGLE_R: f32 = 52.0;
-const SQUAD_ORBIT_INNER_R: f32 = 44.0;
-const SQUAD_ORBIT_OUTER_R: f32 = 76.0;
 const SQUAD_ORBIT_RAD_PER_SEC: f32 = 1.15;
 const SEPARATION_PUSH_PER_SEC: f32 = 6.0;
-const RECOIL_DAMPING_PER_SEC: f32 = 11.0;
 
 /// Единая цель движения одного дрона на текущем тике (либо орбита, либо сближение к цели).
 enum MoveGoal {
@@ -36,14 +33,7 @@ enum MoveGoal {
     },
 }
 
-/// Возвращает радиус докинга базы `R_dock = welzl_r + dock_extra_hexes * hex_size`.
-pub fn dock_radius(welzl_r: f32, balance: &BalanceConfig) -> f32 {
-    welzl_r + balance.drones.dock_extra_hexes * balance.world.hex_size
-}
-
 /// Продвигает всех живых дронов комнаты на шаг `dt_sec`.
-/// Умершие от давления колец дроны помечаются `hp = 0.0` и удаляются единым проходом в Фазе 5
-/// (`combat::resolve_destructions`), чтобы `CoreEvent::DroneKilled` честно фиксировал их гибель.
 pub(crate) fn step_drones(
     drones: &mut [Drone],
     bases: &BTreeMap<u32, PlayerBase>,
@@ -56,71 +46,41 @@ pub(crate) fn step_drones(
         return;
     }
 
-    let recoil_decay = (1.0 - RECOIL_DAMPING_PER_SEC * dt_sec).clamp(0.0, 1.0);
-
-    let mut squad_counts: BTreeMap<u32, usize> = BTreeMap::new();
-    for d in drones.iter() {
-        if d.hp > 0.0 && d.state.is_squad() {
-            *squad_counts.entry(d.owner_id).or_insert(0) += 1;
-        }
-    }
-
+    let mut flow_cache = FlowCache::new();
     let mut next_positions: Vec<(f32, f32)> = Vec::with_capacity(drones.len());
     for idx in 0..drones.len() {
-        let drone_copy = drones[idx];
+        let mut drone_copy = drones[idx];
         if drone_copy.hp <= 0.0 {
             next_positions.push((drone_copy.x, drone_copy.y));
             continue;
         }
         let Some(base) = bases.get(&drone_copy.owner_id) else {
-            drones[idx].hp = 0.0;
             next_positions.push((drone_copy.x, drone_copy.y));
             continue;
         };
 
-        let welzl_r = base.grid.welzl().radius;
         let spec = balance.drones.spec(drone_copy.kind);
-        let current_ring = arena::ring_of_point(drone_copy.x, drone_copy.y, balance);
-        let intruder_tiers = if base.combat.shield.is_ring_pressure_immune() {
-            0
-        } else {
-            base.grid.hq_level().saturating_sub(current_ring)
-        };
-        let speed_mult = if intruder_tiers > 0 {
-            (1.0 - balance.drones.cross_ring_speed_step * (intruder_tiers as f32))
+        let tiers = ring_intruder_tiers(&drone_copy, base, balance);
+        let speed_mult = if tiers > 0 {
+            (1.0 - balance.drones.cross_ring_speed_step * (tiers as f32))
                 .max(balance.drones.cross_ring_speed_floor)
         } else {
             1.0
         };
         let step = spec.speed * speed_mult * dt_sec;
 
-        // Автовозврат в гарнизон, если приказ сброшен или цель и дрон оба внутри `R_dock`.
-        let squad_target = if drone_copy.state.is_squad() {
-            resolve_active_squad_target(
-                &drone_copy,
-                base,
-                welzl_r,
-                bases,
-                attractors,
-                crystals,
-                balance,
-            )
-        } else {
-            None
-        };
-        let next_state = if squad_target.is_some() {
-            DroneState::Squad
-        } else {
-            DroneState::Garrison
-        };
+        if drone_copy.state.is_squad()
+            && !drone_copy.point_ready
+            && let Some(OrderTarget::Point { x, y }) = base.squad.order.target()
+            && (x - drone_copy.x).hypot(y - drone_copy.y) <= balance.drones.manual_arrive_radius
+        {
+            drone_copy.point_ready = true;
+            drones[idx].point_ready = true;
+        }
 
-        let squad_count = squad_counts.get(&drone_copy.owner_id).copied().unwrap_or(1);
         let move_goal = pick_move_goal(
             &drone_copy,
             base,
-            welzl_r,
-            squad_target,
-            squad_count,
             drones,
             bases,
             attractors,
@@ -129,9 +89,7 @@ pub(crate) fn step_drones(
         );
 
         let drone = &mut drones[idx];
-        drone.state = next_state;
-
-        let (mut nx, mut ny) = match move_goal {
+        let (nx, ny) = match move_goal {
             MoveGoal::Orbit {
                 cx,
                 cy,
@@ -150,21 +108,10 @@ pub(crate) fn step_drones(
                 target_building,
                 step,
                 bases,
+                &mut flow_cache,
                 balance,
             ),
         };
-
-        nx += drone.recoil_vx * dt_sec;
-        ny += drone.recoil_vy * dt_sec;
-        drone.recoil_vx *= recoil_decay;
-        drone.recoil_vy *= recoil_decay;
-
-        if intruder_tiers > 0 {
-            let dps =
-                drone.max_hp * balance.drones.cross_ring_dps_per_tier * (intruder_tiers as f32);
-            drone.hp = (drone.hp - dps * dt_sec).max(0.0);
-        }
-
         next_positions.push((nx, ny));
     }
 
@@ -183,14 +130,49 @@ pub(crate) fn step_drones(
     }
 }
 
+/// Наносит урон от давления колец живым дронам вне иммунной зоны базы.
+/// Вынесено из `step_drones`, чтобы мутация `hp` не зависела от порядка обхода дронов.
+pub(crate) fn step_ring_pressure(
+    drones: &mut [Drone],
+    bases: &BTreeMap<u32, PlayerBase>,
+    dt_sec: f32,
+    balance: &BalanceConfig,
+) {
+    if dt_sec <= 0.0 {
+        return;
+    }
+    for d in drones.iter_mut() {
+        if d.hp <= 0.0 {
+            continue;
+        }
+        let Some(base) = bases.get(&d.owner_id) else {
+            continue;
+        };
+        let tiers = ring_intruder_tiers(d, base, balance);
+        if tiers > 0 {
+            let dps = d.max_hp * balance.drones.cross_ring_dps_per_tier * (tiers as f32);
+            d.hp = (d.hp - dps * dt_sec).max(0.0);
+        }
+    }
+}
+
+fn ring_intruder_tiers(drone: &Drone, base: &PlayerBase, balance: &BalanceConfig) -> u8 {
+    let welzl = base.grid.welzl();
+    let r_dock = arena::dock_radius(welzl.radius, balance);
+    let in_dock = !drone.state.is_squad()
+        || (drone.x - (base.x + welzl.x)).hypot(drone.y - (base.y + welzl.y)) <= r_dock;
+    if base.combat.shield.is_ring_pressure_immune() && in_dock {
+        0
+    } else {
+        let current_ring = arena::ring_of_point(drone.x, drone.y, balance);
+        base.grid.hq_level().saturating_sub(current_ring)
+    }
+}
+
 /// Выбирает единую цель движения `MoveGoal` для дрона по его текущему приказу или роли гарнизона.
-#[allow(clippy::too_many_arguments)]
 fn pick_move_goal(
     drone: &Drone,
     base: &PlayerBase,
-    welzl_r: f32,
-    squad_target: Option<SquadTarget>,
-    squad_count: usize,
     drones: &[Drone],
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
@@ -198,10 +180,16 @@ fn pick_move_goal(
     balance: &BalanceConfig,
 ) -> MoveGoal {
     let spec = balance.drones.spec(drone.kind);
+    let squad_target = if drone.state.is_squad() {
+        base.squad.order.target()
+    } else {
+        None
+    };
 
     match squad_target {
-        Some(SquadTarget::Point { x, y })
-            if (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius =>
+        Some(OrderTarget::Point { x, y })
+            if drone.point_ready
+                || (x - drone.x).hypot(y - drone.y) <= balance.drones.manual_arrive_radius =>
         {
             if let Some(goal) = targeting::find_point_zone_goal(
                 drone.owner_id,
@@ -223,198 +211,94 @@ fn pick_move_goal(
                     target_building: goal.building,
                 }
             } else {
-                let orbit_r = if squad_count <= 8 {
-                    SQUAD_ORBIT_SINGLE_R
-                } else if drone.id % 2 == 0 {
-                    SQUAD_ORBIT_INNER_R
-                } else {
-                    SQUAD_ORBIT_OUTER_R
-                };
                 MoveGoal::Orbit {
                     cx: x,
                     cy: y,
-                    radius: orbit_r,
+                    radius: SQUAD_ORBIT_SINGLE_R,
                     angular_speed: SQUAD_ORBIT_RAD_PER_SEC,
                 }
             }
         }
-        Some(SquadTarget::Point { x, y }) => MoveGoal::Approach {
+        Some(OrderTarget::Point { x, y }) => MoveGoal::Approach {
             x,
             y,
             stop_dist: 0.0,
             target_building: None,
         },
-        Some(SquadTarget::Entity {
-            target_player_id,
-            slot,
-            last_x,
-            last_y,
-        }) => {
-            if let Some(tb) = bases.get(&target_player_id)
-                && let Some(b) = tb.grid.buildings().get(&slot)
+        Some(OrderTarget::Focus(StaticTargetRef::Building(ts))) => {
+            if let Some(tb) = bases.get(&ts.owner_id)
+                && let Some(b) = tb.grid.buildings().get(&ts.slot)
                 && b.hp > 0.0
             {
-                let (bx, by) = arena::slot_world_pos(tb.x, tb.y, slot, balance.world.hex_size);
+                let (bx, by) = arena::slot_world_pos(tb.x, tb.y, ts.slot, balance.world.hex_size);
                 let br = balance.buildings.spec(b.kind).radius;
                 MoveGoal::Approach {
                     x: bx,
                     y: by,
                     stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, br),
-                    target_building: Some(TargetSlot {
-                        owner_id: target_player_id,
-                        slot,
-                    }),
+                    target_building: Some(ts),
                 }
             } else {
                 MoveGoal::Approach {
-                    x: last_x,
-                    y: last_y,
+                    x: drone.x,
+                    y: drone.y,
                     stop_dist: 0.0,
                     target_building: None,
                 }
             }
         }
-        Some(SquadTarget::Attractor {
-            attractor_id,
-            last_x,
-            last_y,
-        }) => {
-            let ((gx, gy), ar) = attractors
-                .iter()
-                .find(|a| a.id == attractor_id && a.hp > 0.0)
-                .map_or(((last_x, last_y), 0.0), |a| ((a.x, a.y), a.radius));
-            MoveGoal::Approach {
-                x: gx,
-                y: gy,
-                stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, ar),
-                target_building: None,
+        Some(OrderTarget::Focus(StaticTargetRef::Attractor(id))) => {
+            if let Some(a) = attractors.iter().find(|a| a.id == id && a.hp > 0.0) {
+                MoveGoal::Approach {
+                    x: a.x,
+                    y: a.y,
+                    stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, a.radius),
+                    target_building: None,
+                }
+            } else {
+                MoveGoal::Approach {
+                    x: drone.x,
+                    y: drone.y,
+                    stop_dist: 0.0,
+                    target_building: None,
+                }
             }
         }
-        Some(SquadTarget::Crystal {
-            crystal_id,
-            last_x,
-            last_y,
-        }) => {
-            let ((gx, gy), cr) = crystals
-                .iter()
-                .find(|c| c.id == crystal_id && c.hp > 0.0)
-                .map_or(((last_x, last_y), 0.0), |c| ((c.x, c.y), c.radius));
-            MoveGoal::Approach {
-                x: gx,
-                y: gy,
-                stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, cr),
-                target_building: None,
+        Some(OrderTarget::Focus(StaticTargetRef::Crystal(id))) => {
+            if let Some(c) = crystals.iter().find(|c| c.id == id && c.hp > 0.0) {
+                MoveGoal::Approach {
+                    x: c.x,
+                    y: c.y,
+                    stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, c.radius),
+                    target_building: None,
+                }
+            } else {
+                MoveGoal::Approach {
+                    x: drone.x,
+                    y: drone.y,
+                    stop_dist: 0.0,
+                    target_building: None,
+                }
             }
         }
-        None => pick_garrison_goal(drone, base, welzl_r, drones, crystals, balance),
-    }
-}
-
-/// Гарнизон: приоритет — вражеский дрон в радиусе агра/тревоги (внутри поводка),
-/// затем ближайший кристалл у базы, иначе спокойная орбита вокруг своей базы.
-fn pick_garrison_goal(
-    drone: &Drone,
-    base: &PlayerBase,
-    welzl_r: f32,
-    drones: &[Drone],
-    crystals: &[Crystal],
-    balance: &BalanceConfig,
-) -> MoveGoal {
-    let spec = balance.drones.spec(drone.kind);
-    let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
-    let leash = welzl_r + balance.drones.garrison_alarm_extra_radius;
-    let search_r = if alarm { leash } else { spec.aggro_range };
-
-    if let Some(enemy_idx) =
-        targeting::find_nearest_enemy_drone(drone.owner_id, drone.x, drone.y, search_r, drones)
-    {
-        let enemy = &drones[enemy_idx];
-        if (enemy.x - base.x).hypot(enemy.y - base.y) <= leash {
-            return MoveGoal::Approach {
-                x: enemy.x,
-                y: enemy.y,
-                stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, 0.0),
-                target_building: None,
-            };
+        None => {
+            if let Some(goal) = targeting::find_garrison_goal(drone, base, drones, crystals, balance) {
+                MoveGoal::Approach {
+                    x: goal.x,
+                    y: goal.y,
+                    stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, goal.radius),
+                    target_building: None,
+                }
+            } else {
+                let welzl = base.grid.welzl();
+                MoveGoal::Orbit {
+                    cx: base.x + welzl.x,
+                    cy: base.y + welzl.y,
+                    radius: welzl.radius + GARRISON_ORBIT_EXTRA,
+                    angular_speed: GARRISON_ORBIT_RAD_PER_SEC,
+                }
+            }
         }
-    }
-
-    let crystal_leash = welzl_r + balance.drones.manual_arrive_radius;
-    let mut best_crystal: Option<(&Crystal, f32)> = None;
-    for c in crystals {
-        if c.hp <= 0.0 || (c.x - base.x).hypot(c.y - base.y) > crystal_leash {
-            continue;
-        }
-        let dist_sq = (c.x - drone.x).powi(2) + (c.y - drone.y).powi(2);
-        if best_crystal.is_none_or(|(_, best_sq)| dist_sq < best_sq) {
-            best_crystal = Some((c, dist_sq));
-        }
-    }
-    if let Some((c, _)) = best_crystal {
-        return MoveGoal::Approach {
-            x: c.x,
-            y: c.y,
-            stop_dist: approach_stop_dist(drone.kind, spec.range, spec.radius, c.radius),
-            target_building: None,
-        };
-    }
-
-    MoveGoal::Orbit {
-        cx: base.x,
-        cy: base.y,
-        radius: welzl_r + GARRISON_ORBIT_EXTRA,
-        angular_speed: GARRISON_ORBIT_RAD_PER_SEC,
-    }
-}
-
-fn resolve_active_squad_target(
-    drone: &Drone,
-    base: &PlayerBase,
-    welzl_r: f32,
-    bases: &BTreeMap<u32, PlayerBase>,
-    attractors: &[Attractor],
-    crystals: &[Crystal],
-    balance: &BalanceConfig,
-) -> Option<SquadTarget> {
-    let target = base.squad.order.target()?;
-    let (tx, ty) = match target {
-        SquadTarget::Point { x, y } => (x, y),
-        SquadTarget::Entity {
-            target_player_id,
-            slot,
-            last_x,
-            last_y,
-        } => bases
-            .get(&target_player_id)
-            .filter(|tb| tb.grid.has_building(slot))
-            .map_or((last_x, last_y), |tb| {
-                arena::slot_world_pos(tb.x, tb.y, slot, balance.world.hex_size)
-            }),
-        SquadTarget::Attractor {
-            attractor_id,
-            last_x,
-            last_y,
-        } => attractors
-            .iter()
-            .find(|a| a.id == attractor_id && a.hp > 0.0)
-            .map_or((last_x, last_y), |a| (a.x, a.y)),
-        SquadTarget::Crystal {
-            crystal_id,
-            last_x,
-            last_y,
-        } => crystals
-            .iter()
-            .find(|c| c.id == crystal_id && c.hp > 0.0)
-            .map_or((last_x, last_y), |c| (c.x, c.y)),
-    };
-
-    let r_dock = dock_radius(welzl_r, balance);
-    let target_in_dock = (tx - base.x).hypot(ty - base.y) <= r_dock;
-    let drone_in_dock = (drone.x - base.x).hypot(drone.y - base.y) <= r_dock;
-    if target_in_dock && drone_in_dock {
-        None
-    } else {
-        Some(target)
     }
 }
 
@@ -460,7 +344,7 @@ fn apply_neighbor_separation(drones: &mut [Drone], dt_sec: f32, balance: &Balanc
                 continue;
             }
             let r_j = balance.drones.spec(drones[j].kind).radius;
-            let min_dist = r_i + r_j + 2.0;
+            let min_dist = r_i + r_j;
             let dx = drones[j].x - drones[i].x;
             let dy = drones[j].y - drones[i].y;
             let dist_sq = dx * dx + dy * dy;
@@ -490,7 +374,7 @@ fn apply_neighbor_separation(drones: &mut [Drone], dt_sec: f32, balance: &Balanc
     }
 }
 
-/// Мягкое выталкивание дронов от живых модулей баз (`br + my_r + 2.0`, `docs/architecture.md` §10).
+/// Выталкивание дронов от живых модулей баз вплотную (`br + my_r`, `docs/architecture.md` §10).
 /// Broad-phase по кэшированному кругу Вельцля пропускает далёкие базы за O(1).
 fn apply_building_pushout(
     drones: &mut [Drone],
@@ -520,14 +404,9 @@ fn apply_building_pushout(
                 if b.hp <= 0.0 {
                     continue;
                 }
-                let br = balance.buildings.spec(b.kind).radius;
-                let min_dist = br + my_r + 2.0;
+                let min_dist = balance.buildings.spec(b.kind).radius + my_r;
                 let (bx, by) = arena::slot_world_pos(base.x, base.y, slot, hex_size);
-                let dx = d.x - bx;
-                let dy = d.y - by;
-                let dist_sq = dx * dx + dy * dy;
-                if dist_sq < min_dist * min_dist {
-                    let (nx, ny) = arena::safe_unit_dir(dx, dy, dist_sq.sqrt());
+                if let Some((nx, ny, _)) = arena::circle_overlap(d.x, d.y, bx, by, min_dist) {
                     d.x = bx + nx * min_dist;
                     d.y = by + ny * min_dist;
                 }

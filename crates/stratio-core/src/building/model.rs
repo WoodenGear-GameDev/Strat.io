@@ -59,12 +59,17 @@ impl Building {
         hp: f32,
         energy_invested: f32,
         essence_invested: f32,
+        balance: &BalanceConfig,
     ) -> Self {
         let state = match kind {
-            BuildingKind::Barracks => ModuleState::Barracks {
-                drone: DroneKind::Raider,
-                spawn_timer_sec: 0.0,
-            },
+            BuildingKind::Barracks => {
+                let b_spec = balance.buildings.level(BuildingKind::Barracks, 1);
+                let d_spec = balance.drones.spec(DroneKind::Raider);
+                ModuleState::Barracks {
+                    drone: DroneKind::Raider,
+                    spawn_timer_sec: b_spec.spawn_interval_sec * d_spec.spawn_interval_mult,
+                }
+            }
             BuildingKind::Turret => ModuleState::Turret {
                 mode: TurretMode::Autocannon,
                 cooldown_sec: 0.0,
@@ -109,7 +114,7 @@ impl BaseGrid {
         let mut buildings = BTreeMap::new();
         buildings.insert(
             SlotId::Full(center),
-            Building::new_lv1(BuildingKind::Hq, hq_hp, 0.0, 0.0),
+            Building::new_lv1(BuildingKind::Hq, hq_hp, 0.0, 0.0, balance),
         );
 
         let mut grid_data = Self {
@@ -178,27 +183,27 @@ impl BaseGrid {
         (applied, b.kind == BuildingKind::Hq)
     }
 
-    /// Уменьшает КД Турели в `slot` на `dt_sec`; при готовности возвращает `Some((mode, level))`.
-    pub(crate) fn tick_turret_cooldown(
+    /// Тикает КД всех живых Турелей за один проход без промежуточных аллокаций и добавляет готовые в `out`.
+    pub(crate) fn tick_turret_cooldowns(
         &mut self,
-        slot: SlotId,
         dt_sec: f32,
-    ) -> Option<(TurretMode, u8)> {
-        let b = self.buildings.get_mut(&slot)?;
-        if b.hp <= 0.0 {
-            return None;
-        }
-        if let ModuleState::Turret {
-            mode,
-            ref mut cooldown_sec,
-        } = b.state
-        {
-            *cooldown_sec = (*cooldown_sec - dt_sec).max(0.0);
-            if *cooldown_sec <= 0.0 {
-                return Some((mode, b.level));
+        out: &mut Vec<(SlotId, TurretMode, u8)>,
+    ) {
+        for (&slot, b) in self.buildings.iter_mut() {
+            if b.hp <= 0.0 {
+                continue;
+            }
+            if let ModuleState::Turret {
+                mode,
+                ref mut cooldown_sec,
+            } = b.state
+            {
+                *cooldown_sec = (*cooldown_sec - dt_sec).max(0.0);
+                if *cooldown_sec <= 0.0 {
+                    out.push((slot, mode, b.level));
+                }
             }
         }
-        None
     }
 
     /// Устанавливает оставшийся КД выстрела Турели в `slot`.

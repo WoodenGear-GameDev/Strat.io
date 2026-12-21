@@ -12,8 +12,6 @@ use crate::world::{BaseMotion, BaseShield, Drone, DroneState, PlayerBase};
 
 use super::push::{self, BaseDisk};
 
-/// Дополнительный отступ диска Узла от внутренней границы кольца при телепорте (`docs/architecture.md` §8).
-const NODE_RING_BORDER_PAD_PX: f32 = 20.0;
 /// Минимальная дистанция стягивания патрульного дрона к центру Ядра во время зарядки.
 const TELEPORT_PULL_STOP_PX: f32 = 6.0;
 
@@ -98,7 +96,7 @@ pub fn teleport_cost(
 }
 
 /// Проверяет, допустим ли Гиперпрыжок в точку `(to_x, to_y)`:
-/// 1) точка раскрыта обзором; 2) диски Ядра и Узлов в границах кольца и арены; 3) клиренсы `40/50`.
+/// 1) точка раскрыта обзором; 2) диски Ядра и Узлов в границах кольца и арены; 3) отсутствие наложения дисков.
 pub fn can_teleport_to(
     owner_id: u32,
     grid_data: &BaseGrid,
@@ -116,7 +114,6 @@ pub fn can_teleport_to(
     }
 
     let hq_level = grid_data.hq_level();
-    let my_zr = arena::zone_radius(hq_level, balance);
     let min_border = arena::min_ring_border(hq_level, balance);
     let max_r = balance.world.map_radius;
 
@@ -126,23 +123,15 @@ pub fn can_teleport_to(
         if dist_from_center + disk.radius > max_r {
             return false;
         }
-        if min_border > 0.0 {
-            let extra = if disk.is_node {
-                disk.radius + NODE_RING_BORDER_PAD_PX
-            } else {
-                my_zr
-            };
-            if dist_from_center < min_border + extra {
-                return false;
-            }
+        if min_border > 0.0 && dist_from_center < min_border + disk.radius {
+            return false;
         }
 
         for other in all_other_disks {
             if other.owner_id == owner_id {
                 continue;
             }
-            let clearance = push::disk_clearance(disk.is_node, other.is_node, balance);
-            if (disk.x - other.x).hypot(disk.y - other.y) < disk.radius + other.radius + clearance {
+            if (disk.x - other.x).hypot(disk.y - other.y) < disk.radius + other.radius {
                 return false;
             }
         }
@@ -151,18 +140,26 @@ pub fn can_teleport_to(
     true
 }
 
-/// Во время зарядки Гиперпрыжка (`1.05` с) стягивает гарнизонных дронов к Ядру (`320` px/s).
+/// Во время зарядки Гиперпрыжка (`1.05` с) стягивает гарнизонных дронов внутри `R_dock` к Ядру (`320` px/s).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pull_patrol_for_teleport(
     owner_id: u32,
     base_x: f32,
     base_y: f32,
+    welzl_cx: f32,
+    welzl_cy: f32,
+    r_dock: f32,
     drones: &mut [Drone],
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
     let step = balance.world.teleport_patrol_pull_speed * dt_sec;
+    let r_dock_sq = r_dock * r_dock;
     for d in drones {
         if d.owner_id != owner_id || d.state != DroneState::Garrison {
+            continue;
+        }
+        if (d.x - welzl_cx).powi(2) + (d.y - welzl_cy).powi(2) > r_dock_sq {
             continue;
         }
         let dx = base_x - d.x;

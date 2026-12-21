@@ -4,10 +4,8 @@
 
 use stratio_core::arena;
 use stratio_core::building;
-use stratio_core::drone;
-use stratio_core::grid;
 use stratio_core::movement::{self, BaseDisk};
-use stratio_core::types::{BuildingKind, DroneKind, SlotId, TurretMode};
+use stratio_core::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot, TurretMode};
 use stratio_core::vision::{self, VisionArea};
 use stratio_protocol::{ClientMsg, NetDroneRole};
 
@@ -54,19 +52,17 @@ pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
             x: other.x,
             y: other.y,
             radius: other.zone_radius,
-            is_node: false,
         });
         for b in &other.buildings {
             if net::decode_building_kind(b.kind) == BuildingKind::Node
                 && let Some(slot) = net::decode_slot(b.slot)
             {
-                let (cx, cy) = grid::axial_to_pixel(slot.coord(), s.balance.world.hex_size);
+                let (cx, cy) = stratio_core::grid::axial_to_pixel(slot.coord(), s.balance.world.hex_size);
                 other_disks.push(BaseDisk {
                     owner_id: other.player_id,
                     x: other.x + cx,
                     y: other.y + cy,
                     radius: node_r,
-                    is_node: true,
                 });
             }
         }
@@ -79,18 +75,19 @@ pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
 /// Обрабатывает короткий клик/тап в нейтральном режиме (`ПКМ`, `ЛКМ`, тач-дабл-тап, фокус/движение).
 pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms: f64) -> bool {
     if tap.button == 2 {
-        if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
+        if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
             s.base_route_target = Some((wx, wy));
-            s.net.send(&ClientMsg::SetFocus {
-                target_player_id: enemy_id,
-                slot: net::encode_slot(slot),
+            s.net.send(&ClientMsg::BaseOrder {
+                target: Some(net::encode_order_target(OrderTarget::Focus(target_ref))),
             });
         } else {
             if s.base.count_kind(BuildingKind::Engine) > 0 {
                 s.base_route_target = Some((wx, wy));
                 s.camera.focus_base_target(wx, wy);
             }
-            s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
+            s.net.send(&ClientMsg::BaseOrder {
+                target: Some(net::encode_order_target(OrderTarget::Point { x: wx, y: wy })),
+            });
         }
         return true;
     }
@@ -119,16 +116,17 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
             return changed;
         }
         s.mode = InteractionMode::neutral();
-        if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
+        if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
             s.base_route_target = Some((wx, wy));
-            s.net.send(&ClientMsg::SetFocus {
-                target_player_id: enemy_id,
-                slot: net::encode_slot(slot),
+            s.net.send(&ClientMsg::BaseOrder {
+                target: Some(net::encode_order_target(OrderTarget::Focus(target_ref))),
             });
         } else if s.base.count_kind(BuildingKind::Engine) > 0 {
             s.base_route_target = Some((wx, wy));
             s.camera.focus_base_target(wx, wy);
-            s.net.send(&ClientMsg::BaseMove { x: wx, y: wy });
+            s.net.send(&ClientMsg::BaseOrder {
+                target: Some(net::encode_order_target(OrderTarget::Point { x: wx, y: wy })),
+            });
         }
         return true;
     }
@@ -180,26 +178,39 @@ pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
 
 pub fn is_inside_dock(s: &ClientState, wx: f32, wy: f32) -> bool {
     let origin = s.my_render_origin();
-    let r_dock = drone::dock_radius(s.base.welzl().radius, &s.balance);
-    (wx - origin.0).hypot(wy - origin.1) <= r_dock
+    let welzl = s.base.welzl();
+    let r_dock = arena::dock_radius(welzl.radius, &s.balance);
+    (wx - (origin.0 + welzl.x)).hypot(wy - (origin.1 + welzl.y)) <= r_dock
 }
 
 pub fn find_enemy_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<(u32, SlotId)> {
     let hex_size = s.balance.world.hex_size;
+    let mut best: Option<((u32, SlotId), f32)> = None;
     for other in &s.net.data.other_bases {
         let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
         for b in &other.buildings {
             let Some(slot) = net::decode_slot(b.slot) else {
                 continue;
             };
-            let (cx, cy) = grid::axial_to_pixel(slot.coord(), hex_size);
+            let (bx, by) = arena::slot_world_pos(origin.0, origin.1, slot, hex_size);
             let r = s.balance.buildings.spec(net::decode_building_kind(b.kind)).radius;
-            if (origin.0 + cx - wx).hypot(origin.1 + cy - wy) <= r + 4.0 {
-                return Some((other.player_id, slot));
+            let dist = (bx - wx).hypot(by - wy);
+            if dist <= r + 4.0 && best.is_none_or(|(_, bd)| dist < bd) {
+                best = Some(((other.player_id, slot), dist));
             }
         }
     }
-    None
+    best.map(|(hit, _)| hit)
+}
+
+fn find_focus_target_at(s: &ClientState, wx: f32, wy: f32) -> Option<StaticTargetRef> {
+    if let Some((owner_id, slot)) = find_enemy_building_at(s, wx, wy) {
+        Some(StaticTargetRef::Building(TargetSlot { owner_id, slot }))
+    } else if let Some(attr_id) = find_attractor_at(s, wx, wy) {
+        Some(StaticTargetRef::Attractor(attr_id))
+    } else {
+        find_crystal_at(s, wx, wy).map(StaticTargetRef::Crystal)
+    }
 }
 
 pub fn find_attractor_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
@@ -225,21 +236,16 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
     s.squad_target = Some((wx, wy));
     s.camera.focus_drones(Some((wx, wy)));
-    let cmd = if let Some((enemy_id, slot)) = find_enemy_building_at(s, wx, wy) {
-        SquadCmd::Entity { target_player_id: enemy_id, slot }
-    } else if let Some(attractor_id) = find_attractor_at(s, wx, wy) {
-        SquadCmd::Attractor { attractor_id }
-    } else if let Some(crystal_id) = find_crystal_at(s, wx, wy) {
-        SquadCmd::Crystal { crystal_id }
-    } else {
-        SquadCmd::Point { x: wx, y: wy }
+    let target = match find_focus_target_at(s, wx, wy) {
+        Some(target_ref) => OrderTarget::Focus(target_ref),
+        None => OrderTarget::Point { x: wx, y: wy },
     };
-    s.net.send_squad_order(Some((wx, wy)), cmd);
+    s.net.send_squad_order(Some((wx, wy)), SquadCmd::Order(target));
 }
 
 /// Фиксированный слот Ядра своей базы (`(0, 0)`).
 pub fn hq_slot() -> SlotId {
-    SlotId::Full(grid::AxialCoord { q: 0, r: 0 })
+    SlotId::Full(stratio_core::grid::AxialCoord { q: 0, r: 0 })
 }
 
 /// Показывает короткий тост в HUD на `TOAST_DURATION_SEC` секунд.
@@ -283,14 +289,15 @@ pub fn count_supply(s: &ClientState) -> (u32, u32) {
 /// Ищет свой модуль в мировой точке `(wx, wy)` (сначала полный слот, затем ближайший ромб).
 pub fn find_my_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<SlotId> {
     let origin = s.my_render_origin();
-    let (lx, ly) = (wx - origin.0, wy - origin.1);
+    let local_x = wx - origin.0;
+    let local_y = wy - origin.1;
     let hex_size = s.balance.world.hex_size;
-    let coord = grid::pixel_to_axial(lx, ly, hex_size);
+    let coord = stratio_core::grid::pixel_to_axial(local_x, local_y, hex_size);
     let full = SlotId::Full(coord);
     if s.base.has_building(full) {
         return Some(full);
     }
-    let rh = SlotId::Rhombus(coord, grid::nearest_rhombus(lx, ly, coord, hex_size));
+    let rh = SlotId::Rhombus(coord, stratio_core::grid::nearest_rhombus(local_x, local_y, coord, hex_size));
     s.base.has_building(rh).then_some(rh)
 }
 

@@ -90,7 +90,7 @@ pub struct WorldSnapshot {
     pub red_fog: Vec<RedFogMarker>,
 }
 
-/// Активный щит базы в сетевом снимке (спавн-щит `40` с или щит апа Ядра `15` с).
+/// Активный щит базы в сетевом снимке (спавн-щит `18` с или щит апа Ядра `15` с).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ShieldSnapshot {
     pub remaining_sec: f32,

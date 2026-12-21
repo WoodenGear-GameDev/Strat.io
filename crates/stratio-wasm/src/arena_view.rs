@@ -8,7 +8,7 @@ use stratio_core::arena;
 use stratio_core::building;
 use stratio_core::grid::{self, AxialCoord};
 use stratio_core::types::BuildingKind;
-use stratio_protocol::DroneSnapshot;
+use stratio_protocol::{DroneSnapshot, NetDroneRole};
 use tsify_next::Tsify;
 
 use crate::net;
@@ -142,20 +142,38 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
         return 0;
     }
 
-    let (owner_hq_level, has_upgrade_shield) = if Some(d.owner_id) == s.net.my_player_id() {
-        (s.base.hq_level(), s.net.data.my_shield.is_some_and(|sh| sh.is_upgrade))
-    } else if let Some(base) = s.net.data.other_bases.iter().find(|b| b.player_id == d.owner_id) {
-        let lvl = base
-            .buildings
-            .iter()
-            .find(|b| net::decode_building_kind(b.kind) == BuildingKind::Hq)
-            .map_or(1, |b| b.level);
-        (lvl, base.shield.is_some_and(|sh| sh.is_upgrade))
-    } else {
-        return 0;
-    };
+    let (owner_hq_level, has_upgrade_shield, wcx, wcy, welzl_r) =
+        if Some(d.owner_id) == s.net.my_player_id() {
+            let origin = s.my_render_origin();
+            let welzl = s.base.welzl();
+            (
+                s.base.hq_level(),
+                s.net.data.my_shield.is_some_and(|sh| sh.is_upgrade),
+                origin.0 + welzl.x,
+                origin.1 + welzl.y,
+                welzl.radius,
+            )
+        } else if let Some(base) = s.net.data.other_bases.iter().find(|b| b.player_id == d.owner_id)
+        {
+            let lvl = base
+                .buildings
+                .iter()
+                .find(|b| net::decode_building_kind(b.kind) == BuildingKind::Hq)
+                .map_or(1, |b| b.level);
+            (
+                lvl,
+                base.shield.is_some_and(|sh| sh.is_upgrade),
+                base.x + base.welzl_x,
+                base.y + base.welzl_y,
+                base.welzl_radius,
+            )
+        } else {
+            return 0;
+        };
 
-    if has_upgrade_shield {
+    let in_dock = d.role == NetDroneRole::Garrison
+        || (d.x - wcx).hypot(d.y - wcy) <= arena::dock_radius(welzl_r, &s.balance);
+    if has_upgrade_shield && in_dock {
         0
     } else {
         owner_hq_level.saturating_sub(ring)

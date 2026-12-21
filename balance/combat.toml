@@ -5,23 +5,14 @@
 raider_fortified_dmg_mult = 0.45
 raider_generator_dmg_mult = 1.70
 
-# Множители отдачи при контакте с участием Титана (сам Титан тяжелее, враги отлетают сильнее).
-titan_self_recoil_mult = 0.45
-titan_vs_enemy_recoil_mult = 1.45
-
-# Срочная самооборона турелей: враги в пределах `65` px от края зоны/турели бьются сразу после ручного фокуса.
-urgent_defense_range = 65.0
-
-# Возврат Энергии за убийство дрона (`60%`) и разрушение здания (`60%`, до потолка `energy_cap`).
+# Возврат Энергии за убийство дрона (`60%`) и разрушение здания (`60%`, начисляется сверх `energy_cap`).
 unit_kill_energy_refund_ratio = 0.60
 building_kill_energy_refund_ratio = 0.60
 hq_kill_energy_min = 140.0
 
 # Награды в Эссенции и очках (включая каскад `0.5x` и бонус 3-го кольца `1.2x`).
 drone_kill_score_mult = 0.04
-drone_kill_essence_ratio = 0.0
 module_kill_score_mult = 0.20
-module_kill_essence_energy_ratio = 0.0
 special_module_kill_essence_ratio = 0.20
 node_kill_score = 220.0
 cascade_kill_reward_mult = 0.5

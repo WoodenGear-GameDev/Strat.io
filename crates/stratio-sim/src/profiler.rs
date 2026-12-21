@@ -72,11 +72,11 @@ pub fn run_profiled_seed(
         let movement_ns = t2.elapsed().as_nanos() as u64;
 
         let t3 = Instant::now();
-        let hits = tick::phase_combat(&mut world, dt_sec, balance, None);
+        let (hits, static_hits) = tick::phase_combat(&mut world, dt_sec, balance, None);
         let combat_ns = t3.elapsed().as_nanos() as u64;
 
         let t4 = Instant::now();
-        tick::phase_destructions(&mut world, &hits, dt_sec, balance, None);
+        tick::phase_destructions(&mut world, &hits, &static_hits, dt_sec, balance, None);
         let destructions_ns = t4.elapsed().as_nanos() as u64;
 
         let sample = TickTimings {

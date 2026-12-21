@@ -1,5 +1,6 @@
 //! Спавн дронов из активных Казарм с проверкой локального `supply` и Энергии (`docs/architecture.md` §6, §8).
 
+use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
 use crate::types::{BuildingKind, SlotId};
@@ -7,6 +8,15 @@ use crate::world::{Drone, DroneState, DronesState, PlayerBase};
 
 /// Золотой угол в радианах — равномерно распределяет стартовые углы орбиты новых дронов.
 const GOLDEN_ANGLE_RAD: f32 = 2.3999632;
+
+/// Суммарный лимит снабжения `supply_cap` по всем живым Казармам базы (для HUD и ИИ).
+pub fn total_supply_cap(grid: &BaseGrid, balance: &BalanceConfig) -> usize {
+    grid.buildings()
+        .values()
+        .filter(|b| b.kind == BuildingKind::Barracks)
+        .map(|b| balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap as usize)
+        .sum()
+}
 
 /// Продвигает таймеры спавна всех Казарм одной базы `base` на шаг `dt_sec`.
 pub(crate) fn step_barracks_for_base(
@@ -36,24 +46,23 @@ pub(crate) fn step_barracks_for_base(
         let drone_spec = balance.drones.spec(drone_kind);
         let level_spec = balance.buildings.level(BuildingKind::Barracks, level);
 
+        let spawn_interval = level_spec.spawn_interval_sec * drone_spec.spawn_interval_mult;
         if barracks_used_supply(base.id, slot, &drones.items, balance) + drone_spec.supply_cost
             > level_spec.supply_cap
         {
-            *spawn_timer_sec = 0.0;
-            continue;
-        }
-
-        let spawn_interval = level_spec.spawn_interval_sec * drone_spec.spawn_interval_mult;
-        *spawn_timer_sec += dt_sec;
-        if *spawn_timer_sec < spawn_interval {
-            continue;
-        }
-        if !base.economy.spend_energy(drone_spec.cost) {
             *spawn_timer_sec = spawn_interval;
             continue;
         }
 
-        *spawn_timer_sec = 0.0;
+        *spawn_timer_sec = (*spawn_timer_sec - dt_sec).max(0.0);
+        if *spawn_timer_sec > 0.0 {
+            continue;
+        }
+        if !base.economy.spend_energy(drone_spec.cost) {
+            continue;
+        }
+
+        *spawn_timer_sec = spawn_interval;
         let id = drones.next_id;
         drones.next_id = drones.next_id.wrapping_add(1);
 
@@ -70,10 +79,9 @@ pub(crate) fn step_barracks_for_base(
             barracks_slot: slot,
             kind: drone_kind,
             state,
+            point_ready: false,
             x: base.x + local_x,
             y: base.y + local_y,
-            recoil_vx: 0.0,
-            recoil_vy: 0.0,
             hp: drone_spec.hp,
             max_hp: drone_spec.hp,
             attack_cooldown_sec: 0.0,

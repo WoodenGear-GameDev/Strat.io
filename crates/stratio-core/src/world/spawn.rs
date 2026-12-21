@@ -3,6 +3,8 @@
 //! - при старте комнаты предвычисляется `N` якорных точек в `[R_min, R_max]` с золотым углом `φ ≈ 137.508°`;
 //! - для нового игрока выбирается одна из Топ-3 самых удалённых от живых баз точек + лёгкий сдвиг.
 
+use crate::arena;
+
 /// Золотой угол в радианах: `π * (3 - √5) ≈ 2.3999632` рад (`≈ 137.508°`).
 /// Даёт максимально равномерное заполнение круга без лучей и скоплений.
 const GOLDEN_ANGLE_RAD: f32 = 2.399_963_2;
@@ -41,13 +43,11 @@ pub fn generate_sunflower_points(count: usize, r_min: f32, r_max: f32) -> Vec<Sp
 
 /// Выбирает точку спавна из Топ-3 самых свободных якорных точек (по максимальному минимальному
 /// расстоянию до всех существующих баз) и добавляет лёгкий сдвиг `jitter` (1–1.5 гекса).
-///
-/// Параметр `seed` задаёт детерминированный выбор без системного времени и `rand` в `stratio-core`.
 pub fn pick_spawn_point(
     anchors: &[SpawnPoint],
     existing_centers: &[(f32, f32)],
     hex_size: f32,
-    seed: u64,
+    rng: &mut u64,
 ) -> (f32, f32) {
     if anchors.is_empty() {
         return (0.0, 0.0);
@@ -56,7 +56,7 @@ pub fn pick_spawn_point(
     // Считаем для каждой якорной точки квадрат расстояния до ближайшей существующей базы.
     let mut scored: Vec<(SpawnPoint, f32)> = Vec::with_capacity(anchors.len());
     for &anchor in anchors {
-        let min_dist_sq = nearest_dist_sq(anchor, existing_centers);
+        let min_dist_sq = arena::nearest_dist_sq(anchor.x, anchor.y, existing_centers);
         scored.push((anchor, min_dist_sq));
     }
 
@@ -64,29 +64,15 @@ pub fn pick_spawn_point(
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
 
     let top_count = scored.len().min(3);
-    let chosen = scored[(seed as usize) % top_count].0;
+    let roll = arena::next_u64(rng);
+    let chosen = scored[(roll as usize) % top_count].0;
 
-    // Лёгкий сдвиг ~1.2 гекса по детерминированному углу (ограничиваем `seed % 1024`,
+    // Лёгкий сдвиг ~1.2 гекса по детерминированному углу (ограничиваем `roll % 1024`,
     // чтобы при касте в `f32` не терять точность фазы `cos`/`sin` на больших `u64`).
-    let jitter_angle = ((seed % 1024) as f32) * GOLDEN_ANGLE_RAD;
+    let jitter_angle = ((roll % 1024) as f32) * GOLDEN_ANGLE_RAD;
     let jitter_dist = hex_size * 1.2;
     (
         chosen.x + jitter_dist * jitter_angle.cos(),
         chosen.y + jitter_dist * jitter_angle.sin(),
     )
-}
-
-/// Возвращает квадрат расстояния от точки `p` до ближайшего центра из `existing_centers`
-/// (или `f32::MAX`, если на арене ещё нет ни одной базы).
-fn nearest_dist_sq(p: SpawnPoint, existing_centers: &[(f32, f32)]) -> f32 {
-    let mut best = f32::MAX;
-    for &(bx, by) in existing_centers {
-        let dx = p.x - bx;
-        let dy = p.y - by;
-        let dist_sq = dx * dx + dy * dy;
-        if dist_sq < best {
-            best = dist_sq;
-        }
-    }
-    best
 }

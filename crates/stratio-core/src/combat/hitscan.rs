@@ -5,18 +5,18 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::targeting::{self, CombatTarget, StaticTarget, StaticTargetRef};
-use crate::types::{DroneKind, SlotId, TargetSlot, TurretMode};
+use crate::targeting::{self, CombatTarget, DroneCombatMode, StaticTarget};
+use crate::types::{DroneKind, SlotId, StaticTargetRef, TargetSlot, TurretMode, WeaponType};
 use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
 
 /// Попадание `hitscan`-оружия по статичной цели (передаётся в `tick.rs` для списания HP по домену).
 #[derive(Clone, Copy)]
-pub(crate) struct StaticDamageHit {
-    pub attacker_id: u32,
-    pub target: StaticTargetRef,
-    pub x: f32,
-    pub y: f32,
-    pub damage: f32,
+pub struct StaticDamageHit {
+    pub(crate) attacker_id: u32,
+    pub(crate) target: StaticTargetRef,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) damage: f32,
 }
 
 /// Что именно было поражено в `HitAttribution`.
@@ -68,19 +68,19 @@ pub(crate) fn step_hitscan(
     let mut hits = Vec::new();
     let mut static_hits = Vec::new();
 
-    // 1. За один проход тикаем перезарядку Турелей и собираем готовые к выстрелу.
+    // 1. За один проход тикаем перезарядку Турелей без промежуточных аллокаций.
     let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
+    let mut turret_buf: Vec<(SlotId, TurretMode, u8)> = Vec::new();
     for (&owner_id, base) in bases.iter_mut() {
-        let slots: Vec<SlotId> = base.grid.buildings().keys().copied().collect();
-        for slot in slots {
-            if let Some((mode, level)) = base.grid.tick_turret_cooldown(slot, dt_sec) {
-                ready_turrets.push(ReadyTurret {
-                    owner_id,
-                    slot,
-                    mode,
-                    level,
-                });
-            }
+        turret_buf.clear();
+        base.grid.tick_turret_cooldowns(dt_sec, &mut turret_buf);
+        for &(slot, mode, level) in &turret_buf {
+            ready_turrets.push(ReadyTurret {
+                owner_id,
+                slot,
+                mode,
+                level,
+            });
         }
     }
 
@@ -96,11 +96,14 @@ pub(crate) fn step_hitscan(
             turret.slot,
             balance.world.hex_size,
         );
-        let Some(target) = targeting::pick_turret_target(
-            owner_base,
+        let Some(target) = targeting::pick_hitscan_target(
+            owner_base.id,
             tx,
             ty,
             stats.range,
+            owner_base.motion.focus(),
+            true,
+            true,
             bases,
             drones,
             static_targets,
@@ -108,18 +111,15 @@ pub(crate) fn step_hitscan(
         ) else {
             continue;
         };
-        if owner_base.economy.energy() < stats.shot_cost {
-            if let Some(ev) = events.as_deref_mut() {
-                ev.push(CoreEvent::TurretStarved {
-                    owner_id: turret.owner_id,
-                });
-            }
-            continue;
-        }
         let owner_color = owner_base.color_id;
 
         if let Some(base) = bases.get_mut(&turret.owner_id) {
             if !base.economy.spend_energy(stats.shot_cost) {
+                if let Some(ev) = events.as_deref_mut() {
+                    ev.push(CoreEvent::TurretStarved {
+                        owner_id: turret.owner_id,
+                    });
+                }
                 continue;
             }
             base.grid
@@ -148,7 +148,7 @@ pub(crate) fn step_hitscan(
             from_y: ty,
             to_x,
             to_y,
-            weapon_type: turret.mode.to_u8(),
+            weapon_type: WeaponType::from_turret_mode(turret.mode),
             owner_color,
         });
     }
@@ -156,21 +156,36 @@ pub(crate) fn step_hitscan(
     // 3. Выстрелы дронов-Стрелков (`DroneKind::Shooter`) строго по правилам роли и приказа.
     let shooter_spec = balance.drones.spec(DroneKind::Shooter);
     for idx in 0..drones.len() {
-        if drones[idx].kind != DroneKind::Shooter || drones[idx].hp <= 0.0 {
-            continue;
-        }
-        drones[idx].attack_cooldown_sec = (drones[idx].attack_cooldown_sec - dt_sec).max(0.0);
-        if drones[idx].attack_cooldown_sec > 0.0 {
+        if drones[idx].kind != DroneKind::Shooter
+            || drones[idx].hp <= 0.0
+            || drones[idx].attack_cooldown_sec > 0.0
+        {
             continue;
         }
 
         let drone = drones[idx];
         let owner_color = bases.get(&drone.owner_id).map_or(0, |b| b.color_id);
         let mode = targeting::drone_combat_mode(&drone, bases, balance);
+        let (focus, allow_auto, allow_buildings_and_attractors) = match mode {
+            DroneCombatMode::Focus(f) => (Some(f), false, false),
+            DroneCombatMode::PointTransit => (None, false, false),
+            DroneCombatMode::PointReady => (None, true, true),
+            DroneCombatMode::Garrison => (None, true, false),
+        };
 
-        let Some(target) =
-            targeting::pick_shooter_target(&drone, mode, bases, drones, static_targets, balance)
-        else {
+        let Some(target) = targeting::pick_hitscan_target(
+            drone.owner_id,
+            drone.x,
+            drone.y,
+            shooter_spec.range,
+            focus,
+            allow_auto,
+            allow_buildings_and_attractors,
+            bases,
+            drones,
+            static_targets,
+            balance,
+        ) else {
             continue;
         };
 
@@ -196,7 +211,7 @@ pub(crate) fn step_hitscan(
             from_y: drone.y,
             to_x,
             to_y,
-            weapon_type: 3,
+            weapon_type: WeaponType::Shooter,
             owner_color,
         });
     }
@@ -303,6 +318,35 @@ fn turret_damage_source(mode: TurretMode) -> DamageSource {
     }
 }
 
+/// Списывает HP у статичной цели `static_targets[idx]`, пишет `DamageDealt` и `StaticDamageHit`.
+pub(super) fn apply_static_damage(
+    attacker_id: u32,
+    source: DamageSource,
+    raw_damage: f32,
+    target: &mut StaticTarget,
+    static_hits: &mut Vec<StaticDamageHit>,
+    events: Option<&mut Vec<CoreEvent>>,
+) -> (f32, f32) {
+    let dealt = raw_damage.min(target.hp.max(0.0));
+    target.hp = (target.hp - dealt).max(0.0);
+    emit_damage_dealt(
+        events,
+        attacker_id,
+        target.owner_id,
+        source,
+        dealt,
+        target.is_hq,
+    );
+    static_hits.push(StaticDamageHit {
+        attacker_id,
+        target: target.target_ref,
+        x: target.x,
+        y: target.y,
+        damage: dealt,
+    });
+    (target.x, target.y)
+}
+
 fn apply_hitscan_damage(
     shot: HitscanShotSpec,
     drones: &mut [Drone],
@@ -326,28 +370,14 @@ fn apply_hitscan_damage(
                 events.as_deref_mut(),
             )
         }
-        CombatTarget::StaticIndex(idx) => {
-            let target = &mut static_targets[idx];
-            let raw_damage = shot.base_damage * shot.building_dmg_mult;
-            let dealt = raw_damage.min(target.hp.max(0.0));
-            target.hp = (target.hp - dealt).max(0.0);
-            emit_damage_dealt(
-                events.as_deref_mut(),
-                shot.attacker_id,
-                target.owner_id,
-                shot.source,
-                dealt,
-                target.is_hq,
-            );
-            static_hits.push(StaticDamageHit {
-                attacker_id: shot.attacker_id,
-                target: target.target_ref,
-                x: target.x,
-                y: target.y,
-                damage: dealt,
-            });
-            (target.x, target.y)
-        }
+        CombatTarget::StaticIndex(idx) => apply_static_damage(
+            shot.attacker_id,
+            shot.source,
+            shot.base_damage * shot.building_dmg_mult,
+            &mut static_targets[idx],
+            static_hits,
+            events.as_deref_mut(),
+        ),
     };
 
     if shot.splash_radius > 0.0 && shot.splash_dmg_ratio > 0.0 {

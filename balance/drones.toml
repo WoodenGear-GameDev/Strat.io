@@ -31,9 +31,6 @@ aggro_range = 290.0
 supply_cost = 1
 spawn_interval_mult = 1.0
 min_barracks_level = 1
-recoil_unit = 195.0
-bounce_building = 290.0
-coll_bounce_building = 240.0
 
 [shooter]
 cost = 32.0
@@ -47,9 +44,6 @@ aggro_range = 350.0
 supply_cost = 2
 spawn_interval_mult = 1.25
 min_barracks_level = 2
-recoil_unit = 0.0
-bounce_building = 0.0
-coll_bounce_building = 0.0
 
 [titan]
 cost = 75.0
@@ -63,6 +57,3 @@ aggro_range = 290.0
 supply_cost = 3
 spawn_interval_mult = 2.4
 min_barracks_level = 3
-recoil_unit = 110.0
-bounce_building = 175.0
-coll_bounce_building = 155.0
