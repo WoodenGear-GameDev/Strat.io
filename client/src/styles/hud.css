@@ -74,7 +74,6 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
-  -webkit-tap-highlight-color: transparent;
 }
 
 .hud button {
@@ -82,11 +81,6 @@
   position: relative;
   overflow: hidden;
   touch-action: manipulation;
-  outline: none;
-}
-
-.hud button:focus-visible {
-  box-shadow: 0 0 0 2px var(--md-primary);
 }
 
 .hud button::before {
@@ -971,6 +965,22 @@
 
 
 /* --- Базовый фон, канвас и системные оверлеи (миникарта, сеть, тост, телепорт, GameOver) --- */
+*,
+*::before,
+*::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button {
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button:focus-visible {
+  box-shadow: 0 0 0 2px var(--md-primary);
+}
+
 html,
 body {
   margin: 0;
