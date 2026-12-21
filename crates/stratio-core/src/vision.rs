@@ -7,7 +7,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::types::BuildingKind;
+use stratio_types::BuildingKind;
 use crate::world::Drone;
 
 /// Один круг обзора игрока (Ядро с бонусом Турелей, Узел или живой дрон).

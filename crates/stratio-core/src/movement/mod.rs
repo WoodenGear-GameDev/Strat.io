@@ -8,6 +8,6 @@ mod teleport;
 
 pub use engine::base_move_speed;
 pub(crate) use engine::{clamp_base_target, step_base_movements};
-pub use push::{BaseDisk, collect_base_disks};
+pub use push::{BaseDisk, collect_base_disks, collect_disks_from_nodes};
 pub use teleport::{can_teleport_to, teleport_cost};
 pub(crate) use teleport::start_teleport;

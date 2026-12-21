@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::types::SlotId;
+use stratio_types::SlotId;
 
 /// √3 с точностью `f32` — шаг между центрами соседних pointy-top гексов равен `√3 * hex_size`.
 const SQRT_3: f32 = 1.732_050_8;
@@ -25,6 +25,23 @@ pub fn ring_of_point(x: f32, y: f32, balance: &BalanceConfig) -> u8 {
         2
     } else {
         3
+    }
+}
+
+/// Разница уровней перегрева дрона (`tier_diff > 0`) при нахождении во внутреннем кольце.
+/// Дроны в доке под щитом апа Ядра имеют иммунитет (`0`).
+pub fn drone_ring_tier_diff(
+    drone_x: f32,
+    drone_y: f32,
+    owner_hq_level: u8,
+    has_upgrade_shield: bool,
+    in_dock: bool,
+    balance: &BalanceConfig,
+) -> u8 {
+    if has_upgrade_shield && in_dock {
+        0
+    } else {
+        owner_hq_level.saturating_sub(ring_of_point(drone_x, drone_y, balance))
     }
 }
 

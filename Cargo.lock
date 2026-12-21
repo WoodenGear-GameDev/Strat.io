@@ -1939,6 +1939,7 @@ name = "stratio-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "stratio-types",
  "toml",
 ]
 
@@ -1950,6 +1951,7 @@ dependencies = [
  "reqwest",
  "stratio-core",
  "stratio-protocol",
+ "stratio-types",
  "tokio",
 ]
 
@@ -1976,6 +1978,7 @@ dependencies = [
  "jsonwebtoken",
  "postcard",
  "serde",
+ "stratio-types",
 ]
 
 [[package]]
@@ -1985,6 +1988,14 @@ dependencies = [
  "serde",
  "serde_json",
  "stratio-core",
+ "stratio-types",
+]
+
+[[package]]
+name = "stratio-types"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -1995,6 +2006,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "stratio-core",
  "stratio-protocol",
+ "stratio-types",
  "tsify-next",
  "wasm-bindgen",
 ]

@@ -8,9 +8,9 @@ use std::f32::consts::TAU;
 use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::grid::AxialCoord;
+use stratio_types::AxialCoord;
 use crate::movement::{self, BaseDisk};
-use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId};
+use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId};
 use crate::world::{BaseMotion, PlayerBase};
 
 use super::memory::{self, BotMemory, EnergyBudget};

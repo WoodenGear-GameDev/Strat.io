@@ -3,9 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::messages::{
-    NetBuildingKind, NetDroneKind, NetDroneRole, NetRewardKind, NetSlot, NetTurretMode,
-    NetWeaponType,
+use stratio_types::{
+    BuildingKind, DroneKind, DroneRole, RewardKind, SlotId, TurretMode, WeaponType,
 };
 
 /// Одноразовый `hitscan`-выстрел для трассера на клиенте.
@@ -15,7 +14,7 @@ pub struct HitscanShot {
     pub from_y: f32,
     pub to_x: f32,
     pub to_y: f32,
-    pub weapon_type: NetWeaponType,
+    pub weapon_type: WeaponType,
     pub owner_color: u8,
 }
 
@@ -52,7 +51,7 @@ pub struct AttractorSnapshot {
 pub struct RewardBurst {
     pub x: f32,
     pub y: f32,
-    pub kind: NetRewardKind,
+    pub kind: RewardKind,
     pub amount: f32,
 }
 
@@ -78,6 +77,7 @@ pub struct WorldSnapshot {
     pub score: u32,
     pub auto_reinforce: bool,
     pub squad_target: Option<(f32, f32)>,
+    pub base_target: Option<(f32, f32)>,
     /// `true`, если по базе игрока нанесли урон в последнюю секунду (для красной виньетки).
     pub under_attack: bool,
     pub bases: Vec<BaseSnapshot>,
@@ -134,16 +134,16 @@ pub struct RepairSnapshot {
 /// Для чужих баз `energy_invested` и `essence_invested` обнуляются (Anti-MapHack).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct BuildingSnapshot {
-    pub slot: NetSlot,
-    pub kind: NetBuildingKind,
+    pub slot: SlotId,
+    pub kind: BuildingKind,
     pub level: u8,
     pub hp: f32,
     pub max_hp: f32,
     pub energy_invested: f32,
     pub essence_invested: f32,
     pub repair: Option<RepairSnapshot>,
-    pub barracks_drone: NetDroneKind,
-    pub turret_mode: NetTurretMode,
+    pub barracks_drone: DroneKind,
+    pub turret_mode: TurretMode,
 }
 
 /// Один живой дрон на арене внутри `WorldSnapshot`.
@@ -152,8 +152,8 @@ pub struct DroneSnapshot {
     pub id: u32,
     pub owner_id: u32,
     pub color_id: u8,
-    pub kind: NetDroneKind,
-    pub role: NetDroneRole,
+    pub kind: DroneKind,
+    pub role: DroneRole,
     pub x: f32,
     pub y: f32,
     pub hp: f32,
@@ -163,6 +163,6 @@ pub struct DroneSnapshot {
 /// Одна активная руина в сетевом снимке.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct RuinSnapshot {
-    pub slot: NetSlot,
+    pub slot: SlotId,
     pub remaining_sec: f32,
 }

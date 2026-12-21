@@ -2,12 +2,12 @@
 //! Опирается на docs/client_and_controls.md §5 (единые клик/свайп-инструменты и умный ромб).
 
 use stratio_core::BalanceConfig;
-use stratio_core::building::{self, BaseGrid};
+use stratio_core::building::{self, BaseAction, BaseGrid};
 use stratio_core::economy::EconomyState;
-use stratio_core::grid::{self, ALL_RHOMBUSES, AxialCoord};
-use stratio_core::types::{BuildingKind, SlotId};
+use stratio_core::grid::{self, ALL_RHOMBUSES};
+use stratio_types::{AxialCoord, BuildingKind, SlotId};
 
-use crate::net::{NetClient, PendingAction};
+use crate::net::NetClient;
 
 /// Внешний буфер вокруг открытых гексов базы (`+1.5` гекса): радиус гекса (`1.0`) + буфер (`1.5`).
 const BASE_BUFFER_HEX_MULT: f32 = 2.5;
@@ -119,26 +119,20 @@ impl EditTool {
         slot: SlotId,
         base: &BaseGrid,
         economy: &EconomyState,
+        is_teleporting: bool,
         balance: &BalanceConfig,
     ) -> bool {
+        let action = self.to_base_action(slot);
+        building::check_base_action(base, economy, is_teleporting, action, balance)
+            .is_ok_and(|preview| preview.affordable)
+    }
+
+    pub fn to_base_action(self, slot: SlotId) -> BaseAction {
         match self {
-            Self::Build(kind) => {
-                let cost = building::build_cost(base, kind, balance);
-                building::can_place(base, slot, kind) && economy.can_afford(cost)
-            }
-            Self::Upgrade => {
-                if !building::can_upgrade(base, slot) {
-                    return false;
-                }
-                let b = &base.buildings()[&slot];
-                let cost = building::upgrade_cost(b.kind, b.level + 1, balance);
-                economy.can_afford(cost)
-            }
-            Self::Repair => building::can_start_repair(base, economy, slot, balance),
-            Self::Sell => base
-                .buildings()
-                .get(&slot)
-                .is_some_and(|b| b.kind != BuildingKind::Hq),
+            Self::Build(kind) => BaseAction::Build(slot, kind),
+            Self::Upgrade => BaseAction::Upgrade(slot),
+            Self::Repair => BaseAction::Repair(slot),
+            Self::Sell => BaseAction::Sell(slot),
         }
     }
 }
@@ -181,33 +175,17 @@ pub fn apply_edit(
     slot: SlotId,
     base: &mut BaseGrid,
     economy: &mut EconomyState,
+    is_teleporting: bool,
     net: &mut NetClient,
-    balance: &BalanceConfig,
+    balance: &stratio_core::BalanceConfig,
 ) -> bool {
-    let (ok, action) = match tool {
-        EditTool::Build(kind) => (
-            !(kind == BuildingKind::Node && net.is_teleport_busy())
-                && building::build(base, economy, slot, kind, balance).is_ok(),
-            PendingAction::Build(slot, kind),
-        ),
-        EditTool::Upgrade => (
-            !(slot == SlotId::Full(AxialCoord { q: 0, r: 0 }) && net.is_teleport_busy())
-                && building::upgrade(base, economy, slot, balance).is_ok(),
-            PendingAction::Upgrade(slot),
-        ),
-        EditTool::Repair => (
-            building::start_repair(base, economy, slot, balance).is_ok(),
-            PendingAction::Repair(slot),
-        ),
-        EditTool::Sell => (
-            building::sell(base, economy, slot, balance).is_ok(),
-            PendingAction::Sell(slot),
-        ),
-    };
-    if ok {
-        net.queue_predicted(action);
+    let action = tool.to_base_action(slot);
+    if building::apply_base_action(base, economy, is_teleporting, action, balance).is_ok() {
+        net.queue_base_action(action);
+        true
+    } else {
+        false
     }
-    ok
 }
 
 /// Проверяет, лежит ли мировая точка внутри зоны своей базы + буфер `+1.5` гекса.
@@ -216,7 +194,7 @@ pub fn is_inside_base_buffer(
     world_y: f32,
     base_origin: (f32, f32),
     base: &BaseGrid,
-    balance: &BalanceConfig,
+    balance: &stratio_core::BalanceConfig,
 ) -> bool {
     let hex_size = balance.world.hex_size;
     let max_dist = hex_size * BASE_BUFFER_HEX_MULT;

@@ -9,7 +9,7 @@ use stratio_core::arena;
 use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
 use stratio_core::movement;
-use stratio_core::types::BuildingKind;
+use stratio_types::BuildingKind;
 use stratio_core::world::{CoreEvent, DamageSource, WorldState};
 
 /// Окно (в секундах) после последнего получения урона, в течение которого бот считается «в бою».

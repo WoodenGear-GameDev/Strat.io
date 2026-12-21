@@ -8,8 +8,8 @@
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::config::BalanceConfig;
-use crate::grid::AxialCoord;
-use crate::types::{BuildingKind, SlotId};
+use stratio_types::AxialCoord;
+use stratio_types::{BuildingKind, SlotId};
 
 use super::model::{BaseGrid, Building};
 use super::placement;

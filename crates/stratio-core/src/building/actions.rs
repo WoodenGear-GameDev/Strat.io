@@ -3,12 +3,174 @@
 
 use crate::config::BalanceConfig;
 use crate::economy::EconomyState;
-use crate::types::{ActionError, BuildingKind, DroneKind, SlotId, TurretMode};
+use crate::types::{ActionError};
+use stratio_types::{BuildingKind, DroneKind, SlotId, TurretMode};
 
 use super::costs;
 use super::destruction;
 use super::model::{BaseGrid, Building, ModuleState, RepairProgress};
 use super::placement;
+
+/// Унифицированное действие игрока или бота над модулями своей базы (общий контракт сервера и WASM).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BaseAction {
+    Build(SlotId, BuildingKind),
+    Upgrade(SlotId),
+    Repair(SlotId),
+    Sell(SlotId),
+    SetBarracksMode(SlotId, DroneKind),
+    SetTurretMode(SlotId, TurretMode),
+}
+
+/// Результат предварительной проверки `check_base_action` для подсветки, кнопок HUD и бейджей.
+/// Значения `energy_delta` и `essence_delta` знаковые: отрицательные — списание, положительные — возврат.
+#[derive(Clone, Copy, Debug)]
+pub struct ActionPreview {
+    pub energy_delta: f32,
+    pub essence_delta: f32,
+    pub affordable: bool,
+}
+
+/// Побочный эффект применения `apply_base_action` для серверной комнаты (`command.rs`).
+#[derive(Default)]
+pub struct BaseActionOutcome {
+    /// Список всех удалённых слотов при `Sell` (проданный первым + каскадно отвалившиеся).
+    pub removed_slots: Vec<(SlotId, Building)>,
+    /// `true`, если был успешно улучшен уровень Ядра (`Hq`).
+    pub upgraded_hq: bool,
+}
+
+/// Чистая проверка правила и расчёт стоимости/возврата для `BaseAction` без мутации мира.
+/// Во время активной зарядки Гиперпрыжка (`is_teleporting == true`) любые действия над базой запрещены.
+pub fn check_base_action(
+    grid: &BaseGrid,
+    economy: &EconomyState,
+    is_teleporting: bool,
+    action: BaseAction,
+    balance: &BalanceConfig,
+) -> Result<ActionPreview, ActionError> {
+    if is_teleporting {
+        return Err(ActionError::InvalidSlot);
+    }
+    match action {
+        BaseAction::Build(slot, kind) => {
+            if !placement::can_place(grid, slot, kind) {
+                return Err(ActionError::InvalidSlot);
+            }
+            let cost = costs::build_cost(grid, kind, balance);
+            Ok(ActionPreview {
+                energy_delta: -cost.energy,
+                essence_delta: -cost.essence,
+                affordable: economy.can_afford(cost),
+            })
+        }
+        BaseAction::Upgrade(slot) => {
+            let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
+            if building.level >= max_allowed_level(building.kind, grid.hq_level()) {
+                return Err(ActionError::InvalidSlot);
+            }
+            let cost = costs::upgrade_cost(building.kind, building.level + 1, balance);
+            Ok(ActionPreview {
+                energy_delta: -cost.energy,
+                essence_delta: -cost.essence,
+                affordable: economy.can_afford(cost),
+            })
+        }
+        BaseAction::Repair(slot) => {
+            let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
+            if building.repair.is_some() || building.hp >= building.max_hp {
+                return Err(ActionError::InvalidSlot);
+            }
+            let missing_hp = building.max_hp - building.hp;
+            if let Some(heal) = costs::repair_heal_amount(missing_hp, economy.energy(), balance) {
+                let energy = (heal * balance.economy.repair_energy_per_hp).ceil();
+                Ok(ActionPreview {
+                    energy_delta: -energy,
+                    essence_delta: 0.0,
+                    affordable: true,
+                })
+            } else {
+                let full_energy = costs::repair_cost(building, balance).ceil();
+                Ok(ActionPreview {
+                    energy_delta: -full_energy,
+                    essence_delta: 0.0,
+                    affordable: false,
+                })
+            }
+        }
+        BaseAction::Sell(slot) => {
+            let building = grid
+                .buildings()
+                .get(&slot)
+                .filter(|b| b.kind != BuildingKind::Hq)
+                .ok_or(ActionError::InvalidSlot)?;
+            let refund = costs::sell_refund(building, balance);
+            Ok(ActionPreview {
+                energy_delta: refund.energy,
+                essence_delta: refund.essence,
+                affordable: true,
+            })
+        }
+        BaseAction::SetBarracksMode(slot, drone_kind) => {
+            let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
+            if !matches!(building.state, ModuleState::Barracks { .. })
+                || building.level < balance.drones.spec(drone_kind).min_barracks_level
+            {
+                return Err(ActionError::InvalidSlot);
+            }
+            Ok(ActionPreview {
+                energy_delta: 0.0,
+                essence_delta: 0.0,
+                affordable: true,
+            })
+        }
+        BaseAction::SetTurretMode(slot, mode) => {
+            let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
+            if !matches!(building.state, ModuleState::Turret { .. })
+                || building.level < balance.combat.turret_mode(mode).min_level
+            {
+                return Err(ActionError::InvalidSlot);
+            }
+            Ok(ActionPreview {
+                energy_delta: 0.0,
+                essence_delta: 0.0,
+                affordable: true,
+            })
+        }
+    }
+}
+
+/// Единое применение `BaseAction` к сетке и экономике (используется и сервером, и WASM-предиктом).
+pub fn apply_base_action(
+    grid: &mut BaseGrid,
+    economy: &mut EconomyState,
+    is_teleporting: bool,
+    action: BaseAction,
+    balance: &BalanceConfig,
+) -> Result<BaseActionOutcome, ActionError> {
+    if is_teleporting {
+        return Err(ActionError::InvalidSlot);
+    }
+    let mut outcome = BaseActionOutcome::default();
+    match action {
+        BaseAction::Build(slot, kind) => build(grid, economy, slot, kind, balance)?,
+        BaseAction::Upgrade(slot) => {
+            let kind = upgrade(grid, economy, slot, balance)?;
+            outcome.upgraded_hq = kind == BuildingKind::Hq;
+        }
+        BaseAction::Repair(slot) => start_repair(grid, economy, slot, balance)?,
+        BaseAction::Sell(slot) => {
+            outcome.removed_slots = sell(grid, economy, slot, balance)?;
+        }
+        BaseAction::SetBarracksMode(slot, drone_kind) => {
+            set_barracks_mode(grid, slot, drone_kind, balance)?;
+        }
+        BaseAction::SetTurretMode(slot, mode) => {
+            set_turret_mode(grid, slot, mode, balance)?;
+        }
+    }
+    Ok(outcome)
+}
 
 /// Строит новый модуль Lv1 в слот `slot`, списывая стоимость (включая `1.45^N` для Узлов и Движков).
 pub fn build(

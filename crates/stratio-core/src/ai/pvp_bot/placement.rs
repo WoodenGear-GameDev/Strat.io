@@ -4,8 +4,9 @@
 use std::collections::BTreeSet;
 
 use crate::building::{self, BaseGrid};
-use crate::grid::{self, ALL_RHOMBUSES, AxialCoord};
-use crate::types::{BuildingKind, SlotId};
+use crate::grid::{self, ALL_RHOMBUSES};
+use stratio_types::AxialCoord;
+use stratio_types::{BuildingKind, SlotId};
 
 use super::perception::{BotView, Point};
 

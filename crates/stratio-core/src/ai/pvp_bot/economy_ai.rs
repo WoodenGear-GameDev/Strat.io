@@ -5,8 +5,8 @@
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::grid::AxialCoord;
-use crate::types::{BuildingKind, DroneKind, SlotId};
+use stratio_types::AxialCoord;
+use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::world::PlayerBase;
 
 use super::memory::{BotMemory, EnergyBudget};

@@ -8,7 +8,7 @@ use crate::building;
 use crate::config::BalanceConfig;
 use crate::orders;
 use crate::targeting;
-use crate::types::{BuildingKind, SlotId, StaticTargetRef, TargetSlot};
+use stratio_types::{BuildingKind, SlotId, StaticTargetRef, TargetSlot};
 use crate::world::{
     Attractor, CoreEvent, Crystal, DronesState, GameOverEvent, PlayerBase, RewardBurstEvent,
 };

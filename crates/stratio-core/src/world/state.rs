@@ -10,10 +10,11 @@ use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::economy::EconomyState;
 use crate::types::ParticipantKind;
+use stratio_types::RewardKind;
 
 use super::entities::{
     AttractorState, BaseMotion, CombatState, CrystalState, DronesState, PlayerCombat,
-    RewardBurstEvent, RewardKind, SquadState,
+    RewardBurstEvent, SquadState,
 };
 use super::spawn::{self, SpawnPoint};
 

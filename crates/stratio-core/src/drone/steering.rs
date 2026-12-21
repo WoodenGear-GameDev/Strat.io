@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting;
-use crate::types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
+use stratio_types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
 use super::navigation::{self, FlowCache};
@@ -161,12 +161,14 @@ fn ring_intruder_tiers(drone: &Drone, base: &PlayerBase, balance: &BalanceConfig
     let r_dock = arena::dock_radius(welzl.radius, balance);
     let in_dock = !drone.state.is_squad()
         || (drone.x - (base.x + welzl.x)).hypot(drone.y - (base.y + welzl.y)) <= r_dock;
-    if base.combat.shield.is_ring_pressure_immune() && in_dock {
-        0
-    } else {
-        let current_ring = arena::ring_of_point(drone.x, drone.y, balance);
-        base.grid.hq_level().saturating_sub(current_ring)
-    }
+    arena::drone_ring_tier_diff(
+        drone.x,
+        drone.y,
+        base.grid.hq_level(),
+        base.combat.shield.is_ring_pressure_immune(),
+        in_dock,
+        balance,
+    )
 }
 
 /// Выбирает единую цель движения `MoveGoal` для дрона по его текущему приказу или роли гарнизона.

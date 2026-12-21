@@ -9,7 +9,7 @@ use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone;
-use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::world::{PlayerBase, SquadOrder};
 
 use super::memory::BotMemory;

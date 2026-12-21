@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::arena;
 use crate::building;
 use crate::config::BalanceConfig;
-use crate::grid::{self, AxialCoord};
+use crate::grid::{self};
+use stratio_types::AxialCoord;
 use crate::targeting;
-use crate::types::{DroneKind, TargetSlot};
+use stratio_types::{DroneKind, TargetSlot};
 use crate::world::{Drone, PlayerBase};
 
 /// Дистанция проверки препятствий вперёд вдоль траектории (не дальше самой точки остановки).

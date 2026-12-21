@@ -3,14 +3,17 @@
 //! разбор нейтрального клика/тапа, выбор модулей базы и приказы отряду.
 
 use stratio_core::arena;
-use stratio_core::building;
-use stratio_core::movement::{self, BaseDisk};
-use stratio_core::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot, TurretMode};
+use stratio_core::building::{self, BaseAction};
+use stratio_core::drone;
+use stratio_core::movement;
 use stratio_core::vision::{self, VisionArea};
-use stratio_protocol::{ClientMsg, NetDroneRole};
+use stratio_types::{
+    AxialCoord, BuildingKind, DroneKind, DroneRole, OrderTarget, SlotId, StaticTargetRef,
+    TargetSlot, TurretMode,
+};
 
 use crate::input::TapEvent;
-use crate::net::{self, PendingAction, SquadCmd};
+use crate::net::{SquadCmd, TeleportState};
 use crate::state::ClientState;
 use crate::tools::{self, EditTool, InteractionMode};
 
@@ -22,7 +25,7 @@ const FPS_EMA_ALPHA: f32 = 0.12;
 /// Пересчитывает кэш кругов обзора по единой формуле `vision::collect_base_vision` + сглаженные дроны.
 pub fn rebuild_vision_cache(s: &mut ClientState) {
     let origin = s.my_render_origin();
-    s.vision_cache = vision::collect_base_vision(origin.0, origin.1, &s.base, &s.balance);
+    s.vision_cache = vision::collect_base_vision(origin.0, origin.1, &s.pred.base, &s.balance);
 
     let unit_r = s.balance.drones.unit_vision_radius;
     let my_id = s.net.my_player_id();
@@ -36,59 +39,81 @@ pub fn rebuild_vision_cache(s: &mut ClientState) {
 
 /// Проверяет, допустим ли Гиперпрыжок в `(to_x, to_y)` (для зелёного/красного превью и клика).
 pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
-    if s.net.is_teleport_busy() {
+    if s.pred.is_teleporting() {
         return false;
     }
-    let cost = movement::teleport_cost(&s.base, s.base_origin.0, s.base_origin.1, to_x, to_y, &s.balance);
-    if s.economy.energy() < cost {
+    let cost = movement::teleport_cost(
+        &s.pred.base,
+        s.pred.base_origin.0,
+        s.pred.base_origin.1,
+        to_x,
+        to_y,
+        &s.balance,
+    );
+    if s.pred.economy.energy() < cost {
         return false;
     }
 
     let mut other_disks = Vec::new();
-    let node_r = arena::node_disk_radius(&s.balance);
     for other in &s.net.data.other_bases {
-        other_disks.push(BaseDisk {
-            owner_id: other.player_id,
-            x: other.x,
-            y: other.y,
-            radius: other.zone_radius,
-        });
+        let mut hq_level = 1u8;
+        let mut nodes = Vec::new();
         for b in &other.buildings {
-            if net::decode_building_kind(b.kind) == BuildingKind::Node
-                && let Some(slot) = net::decode_slot(b.slot)
-            {
-                let (cx, cy) = stratio_core::grid::axial_to_pixel(slot.coord(), s.balance.world.hex_size);
-                other_disks.push(BaseDisk {
-                    owner_id: other.player_id,
-                    x: other.x + cx,
-                    y: other.y + cy,
-                    radius: node_r,
-                });
+            match b.kind {
+                BuildingKind::Hq => hq_level = b.level,
+                BuildingKind::Node => nodes.push(b.slot.coord()),
+                _ => {}
             }
         }
+        other_disks.extend(movement::collect_disks_from_nodes(
+            other.player_id,
+            other.x,
+            other.y,
+            hq_level,
+            &nodes,
+            &s.balance,
+        ));
     }
 
     let my_id = s.net.my_player_id().unwrap_or(0);
-    movement::can_teleport_to(my_id, &s.base, to_x, to_y, &s.vision_cache, &other_disks, &s.balance)
+    movement::can_teleport_to(my_id, &s.pred.base, to_x, to_y, &s.vision_cache, &other_disks, &s.balance)
+}
+
+/// Запускает Гиперпрыжок с мгновенным клиентским предиктом состояния и списания энергии.
+pub fn start_teleport(s: &mut ClientState, to_x: f32, to_y: f32) {
+    let cost = movement::teleport_cost(
+        &s.pred.base,
+        s.pred.base_origin.0,
+        s.pred.base_origin.1,
+        to_x,
+        to_y,
+        &s.balance,
+    );
+    let _ = s.pred.economy.spend_energy(cost);
+    s.pred.teleport = TeleportState::Pending { target_x: to_x, target_y: to_y };
+    s.pred.base_target = None;
+    s.net.send_base_teleport(to_x, to_y);
+    s.mode = InteractionMode::neutral();
+}
+
+/// Единый приказ базе (движение к точке или фокус по цели) для ПКМ и тач-клика.
+fn issue_base_order(s: &mut ClientState, wx: f32, wy: f32, send_point_without_engine: bool) {
+    if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
+        s.pred.base_target = Some((wx, wy));
+        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
+    } else if s.pred.base.count_kind(BuildingKind::Engine) > 0 {
+        s.pred.base_target = Some((wx, wy));
+        s.camera.focus_base_target(wx, wy);
+        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
+    } else if send_point_without_engine {
+        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
+    }
 }
 
 /// Обрабатывает короткий клик/тап в нейтральном режиме (`ПКМ`, `ЛКМ`, тач-дабл-тап, фокус/движение).
 pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms: f64) -> bool {
     if tap.button == 2 {
-        if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
-            s.base_route_target = Some((wx, wy));
-            s.net.send(&ClientMsg::BaseOrder {
-                target: Some(net::encode_order_target(OrderTarget::Focus(target_ref))),
-            });
-        } else {
-            if s.base.count_kind(BuildingKind::Engine) > 0 {
-                s.base_route_target = Some((wx, wy));
-                s.camera.focus_base_target(wx, wy);
-            }
-            s.net.send(&ClientMsg::BaseOrder {
-                target: Some(net::encode_order_target(OrderTarget::Point { x: wx, y: wy })),
-            });
-        }
+        issue_base_order(s, wx, wy, true);
         return true;
     }
     if tap.button != 0 {
@@ -116,18 +141,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
             return changed;
         }
         s.mode = InteractionMode::neutral();
-        if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
-            s.base_route_target = Some((wx, wy));
-            s.net.send(&ClientMsg::BaseOrder {
-                target: Some(net::encode_order_target(OrderTarget::Focus(target_ref))),
-            });
-        } else if s.base.count_kind(BuildingKind::Engine) > 0 {
-            s.base_route_target = Some((wx, wy));
-            s.camera.focus_base_target(wx, wy);
-            s.net.send(&ClientMsg::BaseOrder {
-                target: Some(net::encode_order_target(OrderTarget::Point { x: wx, y: wy })),
-            });
-        }
+        issue_base_order(s, wx, wy, false);
         return true;
     }
     if inside_dock {
@@ -141,7 +155,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
 /// Отзывает отряд домой (с клиентским предиктом) и возвращает камеру на базу.
 pub fn recall_home(s: &mut ClientState) {
     s.mode = InteractionMode::neutral();
-    s.squad_target = None;
+    s.pred.squad_target = None;
     s.net.send_squad_order(None, SquadCmd::RecallHome);
     s.camera.reset_to_base();
 }
@@ -153,7 +167,7 @@ pub fn count_squad_drones(s: &ClientState) -> u32 {
         .data
         .drones
         .iter()
-        .filter(|d| Some(d.owner_id) == my_id && d.role == NetDroneRole::Squad)
+        .filter(|d| Some(d.owner_id) == my_id && d.role == DroneRole::Squad)
         .count() as u32
 }
 
@@ -162,7 +176,7 @@ pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
     let my_id = s.net.my_player_id();
     let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
     for d in &s.net.data.drones {
-        if Some(d.owner_id) == my_id && d.role == NetDroneRole::Squad {
+        if Some(d.owner_id) == my_id && d.role == DroneRole::Squad {
             let (x, y, _) = s.smoother.drone_state(d.id, (d.x, d.y));
             sx += x;
             sy += y;
@@ -178,7 +192,7 @@ pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
 
 pub fn is_inside_dock(s: &ClientState, wx: f32, wy: f32) -> bool {
     let origin = s.my_render_origin();
-    let welzl = s.base.welzl();
+    let welzl = s.pred.base.welzl();
     let r_dock = arena::dock_radius(welzl.radius, &s.balance);
     (wx - (origin.0 + welzl.x)).hypot(wy - (origin.1 + welzl.y)) <= r_dock
 }
@@ -189,14 +203,11 @@ pub fn find_enemy_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<(u32,
     for other in &s.net.data.other_bases {
         let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
         for b in &other.buildings {
-            let Some(slot) = net::decode_slot(b.slot) else {
-                continue;
-            };
-            let (bx, by) = arena::slot_world_pos(origin.0, origin.1, slot, hex_size);
-            let r = s.balance.buildings.spec(net::decode_building_kind(b.kind)).radius;
+            let (bx, by) = arena::slot_world_pos(origin.0, origin.1, b.slot, hex_size);
+            let r = s.balance.buildings.spec(b.kind).radius;
             let dist = (bx - wx).hypot(by - wy);
             if dist <= r + 4.0 && best.is_none_or(|(_, bd)| dist < bd) {
-                best = Some(((other.player_id, slot), dist));
+                best = Some(((other.player_id, b.slot), dist));
             }
         }
     }
@@ -234,7 +245,7 @@ pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
 /// Отправляет приказ отряду на сервер с мгновенным клиентским предиктом цели и камеры.
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
     s.mode = InteractionMode::neutral();
-    s.squad_target = Some((wx, wy));
+    s.pred.squad_target = Some((wx, wy));
     s.camera.focus_drones(Some((wx, wy)));
     let target = match find_focus_target_at(s, wx, wy) {
         Some(target_ref) => OrderTarget::Focus(target_ref),
@@ -245,7 +256,7 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
 
 /// Фиксированный слот Ядра своей базы (`(0, 0)`).
 pub fn hq_slot() -> SlotId {
-    SlotId::Full(stratio_core::grid::AxialCoord { q: 0, r: 0 })
+    SlotId::Full(AxialCoord { q: 0, r: 0 })
 }
 
 /// Показывает короткий тост в HUD на `TOAST_DURATION_SEC` секунд.
@@ -273,16 +284,10 @@ pub fn count_supply(s: &ClientState) -> (u32, u32) {
     let mut used: u32 = 0;
     for d in &s.net.data.drones {
         if Some(d.owner_id) == my_id {
-            let kind = net::decode_drone_kind(d.kind);
-            used += u32::from(s.balance.drones.spec(kind).supply_cost);
+            used += u32::from(s.balance.drones.spec(d.kind).supply_cost);
         }
     }
-    let mut cap: u32 = 0;
-    for b in s.base.buildings().values() {
-        if b.kind == BuildingKind::Barracks {
-            cap += u32::from(s.balance.buildings.level(BuildingKind::Barracks, b.level).supply_cap);
-        }
-    }
+    let cap = drone::total_supply_cap(&s.pred.base, &s.balance) as u32;
     (used, cap)
 }
 
@@ -294,11 +299,11 @@ pub fn find_my_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<SlotId> 
     let hex_size = s.balance.world.hex_size;
     let coord = stratio_core::grid::pixel_to_axial(local_x, local_y, hex_size);
     let full = SlotId::Full(coord);
-    if s.base.has_building(full) {
+    if s.pred.base.has_building(full) {
         return Some(full);
     }
     let rh = SlotId::Rhombus(coord, stratio_core::grid::nearest_rhombus(local_x, local_y, coord, hex_size));
-    s.base.has_building(rh).then_some(rh)
+    s.pred.base.has_building(rh).then_some(rh)
 }
 
 pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
@@ -311,21 +316,29 @@ pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
 
 /// Сбрасывает локальные цели базы/отряда и уводит камеру на базу после апгрейда Ядра.
 pub fn on_hq_upgraded(s: &mut ClientState) {
-    s.squad_target = None;
-    s.base_route_target = None;
+    s.pred.squad_target = None;
+    s.pred.base_target = None;
     s.camera.reset_to_base();
 }
 
 /// Применяет действие редактирования (апгрейд/ремонт/продажа) к конкретному слоту (кнопки карточки и Ядра).
 pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool {
-    let ok = tools::apply_edit(tool, slot, &mut s.base, &mut s.economy, &mut s.net, &s.balance);
+    let is_teleporting = s.pred.is_teleporting();
+    let ok = tools::apply_edit(
+        tool,
+        slot,
+        &mut s.pred.base,
+        &mut s.pred.economy,
+        is_teleporting,
+        &mut s.net,
+        &s.balance,
+    );
     if ok {
         if tool == EditTool::Sell {
             s.mode = InteractionMode::neutral();
         } else if tool == EditTool::Upgrade && slot == hq_slot() {
             on_hq_upgraded(s);
         }
-        rebuild_vision_cache(s);
     }
     ok
 }
@@ -337,8 +350,18 @@ pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
     let Some(kind) = DroneKind::from_u8(kind_code) else {
         return false;
     };
-    if building::set_barracks_mode(&mut s.base, slot, kind, &s.balance).is_ok() {
-        s.net.queue_predicted(PendingAction::SetBarracksMode(slot, kind));
+    let action = BaseAction::SetBarracksMode(slot, kind);
+    let is_teleporting = s.pred.is_teleporting();
+    if building::apply_base_action(
+        &mut s.pred.base,
+        &mut s.pred.economy,
+        is_teleporting,
+        action,
+        &s.balance,
+    )
+    .is_ok()
+    {
+        s.net.queue_base_action(action);
         true
     } else {
         false
@@ -352,8 +375,18 @@ pub fn set_turret_mode(s: &mut ClientState, mode: u8) -> bool {
     let Some(t_mode) = TurretMode::from_u8(mode) else {
         return false;
     };
-    if building::set_turret_mode(&mut s.base, slot, t_mode, &s.balance).is_ok() {
-        s.net.queue_predicted(PendingAction::SetTurretMode(slot, t_mode));
+    let action = BaseAction::SetTurretMode(slot, t_mode);
+    let is_teleporting = s.pred.is_teleporting();
+    if building::apply_base_action(
+        &mut s.pred.base,
+        &mut s.pred.economy,
+        is_teleporting,
+        action,
+        &s.balance,
+    )
+    .is_ok()
+    {
+        s.net.queue_base_action(action);
         true
     } else {
         false

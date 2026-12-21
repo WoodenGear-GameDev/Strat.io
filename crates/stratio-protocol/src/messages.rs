@@ -2,136 +2,12 @@
 //! Опирается на docs/network_and_meta.md §1: все перечисления типизированы без ручных `to_u8`/`from_u8`.
 
 use serde::{Deserialize, Serialize};
+use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, TurretMode};
 
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 9;
-
-/// Дискретный адрес статичной цели на проводе для единого `NetOrderTarget`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetStaticTargetRef {
-    Building { target_player_id: u32, slot: NetSlot },
-    Attractor(u32),
-    Crystal(u32),
-}
-
-/// Единая цель приказа базы или отряда дронов на проводе.
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum NetOrderTarget {
-    Point { x: f32, y: f32 },
-    Focus(NetStaticTargetRef),
-}
-
-/// Дискретный адрес слота базы на проводе: целый гекс или один из 3 ромбов (`sector = 0..=2`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetSlot {
-    Full { q: i32, r: i32 },
-    Rhombus { q: i32, r: i32, sector: u8 },
-}
-
-/// Вид модуля базы на проводе (соответствует 6 видам из docs/architecture.md §6).
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetBuildingKind {
-    Hq = 0,
-    Generator = 1,
-    Turret = 2,
-    Barracks = 3,
-    Node = 4,
-    Engine = 5,
-}
-
-/// Тип дрона на проводе (Рейдер / Стрелок / Титан).
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetDroneKind {
-    Raider = 0,
-    Shooter = 1,
-    Titan = 2,
-}
-
-/// Роль дрона на проводе (гарнизон базы или активный отряд).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetDroneRole {
-    Garrison,
-    Squad,
-}
-
-/// Режим стрельбы Турели на проводе (Автопушка / Плазма Lv2+ / Осадная Lv3).
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetTurretMode {
-    Autocannon = 0,
-    Plasma = 1,
-    Siege = 2,
-}
-
-/// Тип ресурса для одноразового эффекта частиц, летящих в HUD (`RewardBurst`).
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetRewardKind {
-    Energy = 0,
-    Essence = 1,
-}
-
-/// Тип оружия для трассера `hitscan`-выстрела на клиенте.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum NetWeaponType {
-    Autocannon = 0,
-    Plasma = 1,
-    Siege = 2,
-    Shooter = 3,
-}
-
-impl NetBuildingKind {
-    pub fn from_u8(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Hq),
-            1 => Some(Self::Generator),
-            2 => Some(Self::Turret),
-            3 => Some(Self::Barracks),
-            4 => Some(Self::Node),
-            5 => Some(Self::Engine),
-            _ => None,
-        }
-    }
-}
-
-impl NetDroneKind {
-    pub fn from_u8(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Raider),
-            1 => Some(Self::Shooter),
-            2 => Some(Self::Titan),
-            _ => None,
-        }
-    }
-}
-
-impl NetTurretMode {
-    pub fn from_u8(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Autocannon),
-            1 => Some(Self::Plasma),
-            2 => Some(Self::Siege),
-            _ => None,
-        }
-    }
-}
-
-impl NetWeaponType {
-    pub fn from_u8(code: u8) -> Option<Self> {
-        match code {
-            0 => Some(Self::Autocannon),
-            1 => Some(Self::Plasma),
-            2 => Some(Self::Siege),
-            3 => Some(Self::Shooter),
-            _ => None,
-        }
-    }
-}
+pub const PROTOCOL_VERSION: u16 = 10;
 
 /// Короткий код отказа сервера в ответ на вход или действие игрока.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -159,35 +35,38 @@ pub enum ClientMsg {
     /// Постройка нового модуля Lv1 в указанный слот.
     Build {
         seq: u32,
-        slot: NetSlot,
-        kind: NetBuildingKind,
+        slot: SlotId,
+        kind: BuildingKind,
     },
     /// Улучшение существующего модуля на `+1` уровень.
-    Upgrade { seq: u32, slot: NetSlot },
+    Upgrade { seq: u32, slot: SlotId },
     /// Запуск плавного ремонта повреждённого модуля.
-    Repair { seq: u32, slot: NetSlot },
+    Repair { seq: u32, slot: SlotId },
     /// Добровольная продажа модуля (с каскадом без возврата и без руин).
-    Sell { seq: u32, slot: NetSlot },
+    Sell { seq: u32, slot: SlotId },
     /// Смена производимого типа дрона в Казарме.
     SetBarracksMode {
         seq: u32,
-        slot: NetSlot,
-        drone_kind: NetDroneKind,
+        slot: SlotId,
+        drone_kind: DroneKind,
     },
     /// Мгновенная смена режима Турели.
     SetTurretMode {
         seq: u32,
-        slot: NetSlot,
-        mode: NetTurretMode,
+        slot: SlotId,
+        mode: TurretMode,
     },
     /// Единый приказ отряду дронов (`Point` внутри `R_dock` отзывает домой).
-    SquadOrder { seq: u32, target: NetOrderTarget },
+    SquadOrder { seq: u32, target: OrderTarget },
     /// Переключение тумблера «Автоподкрепление».
     SquadSetAutoReinforce { seq: u32, enabled: bool },
     /// Сброс внешней цели и возврат всех дронов в гарнизон (не выключает `auto_reinforce`).
     SquadRecallHome { seq: u32 },
     /// Единый приказ базе (`Point` — движение на Движках, `Focus` — фокус турелей и подтягивание, `None` — стоп).
-    BaseOrder { target: Option<NetOrderTarget> },
+    BaseOrder {
+        seq: u32,
+        target: Option<OrderTarget>,
+    },
     /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.
     BaseTeleport { seq: u32, x: f32, y: f32 },
     /// Замер задержки (RTT) до сервера.

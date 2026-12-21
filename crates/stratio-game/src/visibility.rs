@@ -5,49 +5,19 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
-use stratio_core::grid::{AxialCoord, Rhombus};
-use stratio_core::types::{
-    BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot, TurretMode,
-    WeaponType,
-};
 use stratio_core::vision;
-use stratio_core::world::{BaseMotion, PlayerBase, RewardKind, WorldState};
+use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
-    LeaderboardEntry, MeleeHit, NetBuildingKind, NetDroneKind, NetDroneRole, NetRewardKind,
-    NetSlot, NetTurretMode, NetWeaponType, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot,
+    LeaderboardEntry, MeleeHit, RedFogMarker, RepairSnapshot, RewardBurst, RuinSnapshot,
     ShieldSnapshot, TeleportSnapshot, WorldSnapshot,
 };
+use stratio_types::{DroneKind, DroneRole, TurretMode};
 
 /// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
 pub struct GlobalMarkers {
     pub attractors: Vec<AttractorSnapshot>,
     pub red_fog: Vec<RedFogMarker>,
-}
-
-/// Декодирует сетевой слот `NetSlot` в внутренний `SlotId` ядра.
-pub fn decode_slot(slot: NetSlot) -> Option<SlotId> {
-    match slot {
-        NetSlot::Full { q, r } => Some(SlotId::Full(AxialCoord { q, r })),
-        NetSlot::Rhombus { q, r, sector } => {
-            Rhombus::from_index(sector).map(|rh| SlotId::Rhombus(AxialCoord { q, r }, rh))
-        }
-    }
-}
-
-/// Типобезопасное преобразование сетевого вида модуля в доменный `BuildingKind`.
-pub fn decode_building_kind(kind: NetBuildingKind) -> BuildingKind {
-    BuildingKind::from_u8(kind as u8).unwrap_or(BuildingKind::Hq)
-}
-
-/// Типобезопасное преобразование сетевого типа дрона в доменный `DroneKind`.
-pub fn decode_drone_kind(kind: NetDroneKind) -> DroneKind {
-    DroneKind::from_u8(kind as u8).unwrap_or(DroneKind::Raider)
-}
-
-/// Типобезопасное преобразование сетевого режима Турели в доменный `TurretMode`.
-pub fn decode_turret_mode(mode: NetTurretMode) -> TurretMode {
-    TurretMode::from_u8(mode as u8).unwrap_or(TurretMode::Autocannon)
 }
 
 /// Собирает глобальные маркеры (Аттракторы и красный туман) один раз за тик.
@@ -126,15 +96,15 @@ pub fn build_player_snapshot(
         }
         let color_id = world.bases.get(&d.owner_id).map_or(0, |b| b.color_id);
         let role = if d.state.is_squad() {
-            NetDroneRole::Squad
+            DroneRole::Squad
         } else {
-            NetDroneRole::Garrison
+            DroneRole::Garrison
         };
         visible_drones.push(DroneSnapshot {
             id: d.id,
             owner_id: d.owner_id,
             color_id,
-            kind: encode_drone_kind(d.kind),
+            kind: d.kind,
             role,
             x: d.x,
             y: d.y,
@@ -169,10 +139,7 @@ pub fn build_player_snapshot(
         .map(|b| RewardBurst {
             x: b.x,
             y: b.y,
-            kind: match b.kind {
-                RewardKind::Energy => NetRewardKind::Energy,
-                RewardKind::Essence => NetRewardKind::Essence,
-            },
+            kind: b.kind,
             amount: b.amount,
         })
         .collect();
@@ -191,7 +158,7 @@ pub fn build_player_snapshot(
             from_y: s.from_y,
             to_x: s.to_x,
             to_y: s.to_y,
-            weapon_type: encode_weapon_type(s.weapon_type),
+            weapon_type: s.weapon_type,
             owner_color: s.owner_color,
         })
         .collect();
@@ -207,6 +174,11 @@ pub fn build_player_snapshot(
         })
         .collect();
 
+    let base_target = match my_base.motion {
+        BaseMotion::Order { last_x, last_y, .. } => Some((last_x, last_y)),
+        BaseMotion::Idle | BaseMotion::Teleporting { .. } => None,
+    };
+
     Some(WorldSnapshot {
         tick: world.tick,
         last_ack_seq,
@@ -215,6 +187,7 @@ pub fn build_player_snapshot(
         score: my_base.score.round() as u32,
         auto_reinforce: my_base.squad.auto_reinforce,
         squad_target: my_base.squad.order.snapshot_xy(),
+        base_target,
         under_attack: my_base.combat.last_attacked_sec < 1.0,
         bases: visible_bases,
         drones: visible_drones,
@@ -250,10 +223,10 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
         .iter()
         .map(|(&slot, b)| {
             let barracks_drone = b.barracks_drone().unwrap_or(DroneKind::Raider);
-            let turret_mode = encode_turret_mode(b.turret_mode().unwrap_or(TurretMode::Autocannon));
+            let turret_mode = b.turret_mode().unwrap_or(TurretMode::Autocannon);
             BuildingSnapshot {
-                slot: encode_slot(slot),
-                kind: encode_building_kind(b.kind),
+                slot,
+                kind: b.kind,
                 level: b.level,
                 hp: b.hp,
                 max_hp: b.max_hp,
@@ -264,7 +237,7 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
                     remaining_hp: r.remaining_hp,
                     hp_per_sec: r.hp_per_sec,
                 }),
-                barracks_drone: encode_drone_kind(barracks_drone),
+                barracks_drone,
                 turret_mode,
             }
         })
@@ -274,7 +247,7 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
         .ruins()
         .iter()
         .map(|(&slot, &remaining_sec)| RuinSnapshot {
-            slot: encode_slot(slot),
+            slot,
             remaining_sec,
         })
         .collect();
@@ -318,58 +291,5 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
         teleport,
         buildings,
         ruins,
-    }
-}
-
-fn encode_slot(slot: SlotId) -> NetSlot {
-    match slot {
-        SlotId::Full(c) => NetSlot::Full { q: c.q, r: c.r },
-        SlotId::Rhombus(c, r) => NetSlot::Rhombus {
-            q: c.q,
-            r: c.r,
-            sector: r as u8,
-        },
-    }
-}
-
-fn encode_building_kind(kind: BuildingKind) -> NetBuildingKind {
-    NetBuildingKind::from_u8(kind.to_u8()).unwrap_or(NetBuildingKind::Hq)
-}
-
-fn encode_drone_kind(kind: DroneKind) -> NetDroneKind {
-    NetDroneKind::from_u8(kind.to_u8()).unwrap_or(NetDroneKind::Raider)
-}
-
-fn encode_turret_mode(mode: TurretMode) -> NetTurretMode {
-    NetTurretMode::from_u8(mode.to_u8()).unwrap_or(NetTurretMode::Autocannon)
-}
-
-fn encode_weapon_type(weapon_type: WeaponType) -> NetWeaponType {
-    match weapon_type {
-        WeaponType::Autocannon => NetWeaponType::Autocannon,
-        WeaponType::Plasma => NetWeaponType::Plasma,
-        WeaponType::Siege => NetWeaponType::Siege,
-        WeaponType::Shooter => NetWeaponType::Shooter,
-    }
-}
-
-pub(crate) fn decode_order_target(target: stratio_protocol::NetOrderTarget) -> Option<OrderTarget> {
-    match target {
-        stratio_protocol::NetOrderTarget::Point { x, y } => Some(OrderTarget::Point { x, y }),
-        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Building {
-            target_player_id,
-            slot,
-        }) => decode_slot(slot).map(|slot| {
-            OrderTarget::Focus(StaticTargetRef::Building(TargetSlot {
-                owner_id: target_player_id,
-                slot,
-            }))
-        }),
-        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Attractor(id)) => {
-            Some(OrderTarget::Focus(StaticTargetRef::Attractor(id)))
-        }
-        stratio_protocol::NetOrderTarget::Focus(stratio_protocol::NetStaticTargetRef::Crystal(id)) => {
-            Some(OrderTarget::Focus(StaticTargetRef::Crystal(id)))
-        }
     }
 }

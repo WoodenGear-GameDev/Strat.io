@@ -6,12 +6,11 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use stratio_core::arena;
 use stratio_core::building;
-use stratio_core::grid::{self, AxialCoord};
-use stratio_core::types::BuildingKind;
-use stratio_protocol::{DroneSnapshot, NetDroneRole};
+use stratio_core::grid;
+use stratio_protocol::{DroneSnapshot};
+use stratio_types::{AxialCoord, BuildingKind, DroneRole};
 use tsify_next::Tsify;
 
-use crate::net;
 use crate::state::ClientState;
 
 /// Внешняя территория, сетка, связи Узлов и подпись одной видимой базы.
@@ -57,12 +56,14 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
     let my_origin = s.my_render_origin();
     let my_id = s.net.my_player_id().unwrap_or(0);
     let my_nodes: Vec<AxialCoord> = s
+        .pred
         .base
         .buildings()
         .iter()
         .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
         .collect();
-    let my_occupied: BTreeSet<AxialCoord> = s.base.buildings().keys().map(|slot| slot.coord()).collect();
+    let my_occupied: BTreeSet<AxialCoord> =
+        s.pred.base.buildings().keys().map(|slot| slot.coord()).collect();
     overlays.push(build_one_overlay(
         OverlayMeta {
             player_id: my_id,
@@ -72,34 +73,25 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
             is_leader: leader_name == Some(s.net.my_nickname.as_str()) && !s.net.my_nickname.is_empty(),
             origin: my_origin,
         },
-        s.base.open_hexes(),
+        s.pred.base.open_hexes(),
         Some(&my_occupied),
         &my_nodes,
         hex_size,
     ));
 
-    // 2. Видимые чужие базы (восстанавливаем `open_hexes` по уровню Ядра и Узлам).
-    let node_hex_r = s.balance.buildings.node_hex_radius;
+    // 2. Видимые чужие базы (восстанавливаем `open_hexes` через ядро `building::compute_open_hexes`).
     for other in &s.net.data.other_bases {
         let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
         let mut hq_level = 1u8;
         let mut nodes = Vec::new();
         for b in &other.buildings {
-            match net::decode_building_kind(b.kind) {
+            match b.kind {
                 BuildingKind::Hq => hq_level = b.level,
-                BuildingKind::Node => {
-                    if let Some(slot) = net::decode_slot(b.slot) {
-                        nodes.push(slot.coord());
-                    }
-                }
+                BuildingKind::Node => nodes.push(b.slot.coord()),
                 _ => {}
             }
         }
-        let mut open = BTreeSet::new();
-        grid::insert_hex_disk(AxialCoord { q: 0, r: 0 }, arena::core_hex_radius(hq_level), &mut open);
-        for &coord in &nodes {
-            grid::insert_hex_disk(coord, node_hex_r, &mut open);
-        }
+        let open = building::compute_open_hexes(hq_level, &nodes, &s.balance);
         overlays.push(build_one_overlay(
             OverlayMeta {
                 player_id: other.player_id,
@@ -127,7 +119,7 @@ pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
 
     let mut out = Vec::new();
     for coord in disk {
-        if !s.base.open_hexes().contains(&coord) {
+        if !s.pred.base.open_hexes().contains(&coord) {
             let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
             out.extend_from_slice(&[origin.0 + cx, origin.1 + cy]);
         }
@@ -145,9 +137,9 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
     let (owner_hq_level, has_upgrade_shield, wcx, wcy, welzl_r) =
         if Some(d.owner_id) == s.net.my_player_id() {
             let origin = s.my_render_origin();
-            let welzl = s.base.welzl();
+            let welzl = s.pred.base.welzl();
             (
-                s.base.hq_level(),
+                s.pred.base.hq_level(),
                 s.net.data.my_shield.is_some_and(|sh| sh.is_upgrade),
                 origin.0 + welzl.x,
                 origin.1 + welzl.y,
@@ -158,7 +150,7 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
             let lvl = base
                 .buildings
                 .iter()
-                .find(|b| net::decode_building_kind(b.kind) == BuildingKind::Hq)
+                .find(|b| b.kind == BuildingKind::Hq)
                 .map_or(1, |b| b.level);
             (
                 lvl,
@@ -171,13 +163,9 @@ pub fn drone_overheat(s: &ClientState, d: &DroneSnapshot) -> u8 {
             return 0;
         };
 
-    let in_dock = d.role == NetDroneRole::Garrison
+    let in_dock = d.role == DroneRole::Garrison
         || (d.x - wcx).hypot(d.y - wcy) <= arena::dock_radius(welzl_r, &s.balance);
-    if has_upgrade_shield && in_dock {
-        0
-    } else {
-        owner_hq_level.saturating_sub(ring)
-    }
+    arena::drone_ring_tier_diff(d.x, d.y, owner_hq_level, has_upgrade_shield, in_dock, &s.balance)
 }
 
 fn build_one_overlay(

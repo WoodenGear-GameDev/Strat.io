@@ -43,12 +43,12 @@ impl ClientApp {
 
     pub fn enable_online(&mut self, nickname: &str, join_token: &str) {
         self.s.reset_match();
-        self.s.net.start_online(nickname, join_token);
+        self.s.net.start_online(nickname, join_token, &self.s.balance);
     }
 
     pub fn on_disconnect(&mut self) {
         self.s.reset_match();
-        self.s.net.on_disconnect();
+        self.s.net.on_disconnect(&self.s.balance);
     }
 
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
@@ -71,46 +71,33 @@ impl ClientApp {
         let out = self.s.net.on_server_packet(
             bytes,
             now_ms,
-            &mut self.s.base,
-            &mut self.s.economy,
-            &mut self.s.base_origin,
+            &mut self.s.pred,
             &self.s.balance,
         );
-        if let Some(err) = self.s.net.last_error.clone() {
+        if let Some(err) = out.error_toast {
             tactics::show_toast(&mut self.s, err);
         }
-        if let Some((auto_reinforce, squad_target)) = out.squad_update {
-            let had_target = self.s.squad_target.is_some();
-            self.s.auto_reinforce = auto_reinforce;
-            self.s.squad_target = squad_target;
-            if had_target && squad_target.is_none() && self.s.camera.is_drones() {
-                self.s.camera.reset_to_base();
-            }
+        if out.squad_cleared && self.s.camera.is_drones() {
+            self.s.camera.reset_to_base();
         }
         if out.changed {
-            self.s.camera.set_base_origin(self.s.base_origin, out.recenter_camera);
+            self.s.camera.set_base_origin(self.s.pred.base_origin, out.recenter_camera);
             if out.base_jumped {
                 self.s.camera.start_transfer_to_base();
-                self.s.base_route_target = None;
-            }
-            if let Some((tx, ty)) = self.s.base_route_target
-                && (tx - self.s.base_origin.0).hypot(ty - self.s.base_origin.1) < 18.0
-            {
-                self.s.base_route_target = None;
             }
             if let InteractionMode::Neutral { selected: Some(slot) } = self.s.mode
-                && !self.s.base.has_building(slot)
+                && !self.s.pred.base.has_building(slot)
             {
                 self.s.mode = InteractionMode::neutral();
             }
-            if self.s.mode.is_teleport_mode() && self.s.net.is_teleport_busy() {
+            if self.s.mode.is_teleport_mode() && self.s.pred.is_teleporting() {
                 self.s.mode = InteractionMode::neutral();
             }
             self.s.smoother.sync(SyncInput {
                 server_tick: self.s.net.data.server_tick,
                 my_id: self.s.net.my_player_id(),
-                my_origin: self.s.base_origin,
-                my_base: &self.s.base,
+                my_origin: self.s.pred.base_origin,
+                my_base: &self.s.pred.base,
                 other_bases: &self.s.net.data.other_bases,
                 drones: &self.s.net.data.drones,
                 crystals: &self.s.net.data.crystals,
@@ -136,8 +123,8 @@ impl ClientApp {
         if self.s.net.is_active() {
             self.s.net.data.since_snapshot_sec += dt;
             stratio_core::tick::step_base_local(
-                &mut self.s.base,
-                &mut self.s.economy,
+                &mut self.s.pred.base,
+                &mut self.s.pred.economy,
                 dt,
                 &self.s.balance,
             );
@@ -154,7 +141,7 @@ impl ClientApp {
             self.s.camera.step_follow(
                 dt,
                 render_origin,
-                self.s.base_route_target.is_none(),
+                true,
                 !self.s.gesture.has_active(),
             );
         }
@@ -165,7 +152,7 @@ impl ClientApp {
     // --- Тактические кнопки и модули базы ---
 
     pub fn btn_base(&mut self) {
-        if let Some((x, y)) = self.s.squad_target
+        if let Some((x, y)) = self.s.pred.squad_target
             && tactics::is_inside_dock(&self.s, x, y)
         {
             tactics::recall_home(&mut self.s);
@@ -176,12 +163,12 @@ impl ClientApp {
 
     pub fn btn_drones(&mut self) {
         self.s.mode = InteractionMode::neutral();
-        self.s.camera.focus_drones(self.s.squad_target);
+        self.s.camera.focus_drones(self.s.pred.squad_target);
     }
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
-        self.s.auto_reinforce = !self.s.auto_reinforce;
-        self.s.net.send_auto_reinforce(self.s.auto_reinforce);
+        self.s.pred.auto_reinforce = !self.s.pred.auto_reinforce;
+        self.s.net.send_auto_reinforce(self.s.pred.auto_reinforce);
     }
 
     pub fn btn_recall_home(&mut self) {
@@ -189,7 +176,7 @@ impl ClientApp {
     }
 
     pub fn btn_teleport_aim(&mut self) {
-        self.s.mode = if self.s.mode.is_teleport_mode() || self.s.net.is_teleport_busy() {
+        self.s.mode = if self.s.mode.is_teleport_mode() || self.s.pred.is_teleporting() {
             InteractionMode::neutral()
         } else {
             InteractionMode::TeleportAim
@@ -202,11 +189,10 @@ impl ClientApp {
         };
         let ok = tactics::can_teleport_preview(&self.s, x, y);
         if ok {
-            self.s.net.send_base_teleport(x, y);
-            self.s.mode = InteractionMode::neutral();
+            tactics::start_teleport(&mut self.s, x, y);
         } else {
             // Если точка устарела (нет энергии/обзора или помеха), остаёмся в прицеливании.
-            self.s.mode = if self.s.net.is_teleport_busy() {
+            self.s.mode = if self.s.pred.is_teleporting() {
                 InteractionMode::neutral()
             } else {
                 InteractionMode::TeleportAim
@@ -270,7 +256,7 @@ impl ClientApp {
             && self.s.mode.edit_tool().is_some()
         {
             let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
-            tools::is_inside_base_buffer(wx, wy, origin, &self.s.base, &self.s.balance)
+            tools::is_inside_base_buffer(wx, wy, origin, &self.s.pred.base, &self.s.balance)
                 .then_some((wx, wy))
         } else {
             None
@@ -319,8 +305,7 @@ impl ClientApp {
                     if tap.is_touch || matches!(self.s.mode, InteractionMode::TeleportConfirm { .. }) {
                         self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
                     } else {
-                        self.s.net.send_base_teleport(wx, wy);
-                        self.s.mode = InteractionMode::neutral();
+                        tactics::start_teleport(&mut self.s, wx, wy);
                     }
                     true
                 } else {
@@ -377,23 +362,22 @@ impl ClientApp {
             return false;
         };
         let origin = self.s.my_render_origin();
-        let slot = tool.slot_at_world(wx, wy, smart_rhombus, origin, &self.s.base, &self.s.balance);
+        let slot = tool.slot_at_world(wx, wy, smart_rhombus, origin, &self.s.pred.base, &self.s.balance);
         if !self.s.gesture.mark_brush_slot(slot) {
             return false;
         }
+        let is_teleporting = self.s.pred.is_teleporting();
         let ok = tools::apply_edit(
             tool,
             slot,
-            &mut self.s.base,
-            &mut self.s.economy,
+            &mut self.s.pred.base,
+            &mut self.s.pred.economy,
+            is_teleporting,
             &mut self.s.net,
             &self.s.balance,
         );
-        if ok {
-            if tool == EditTool::Upgrade && slot == tactics::hq_slot() {
-                tactics::on_hq_upgraded(&mut self.s);
-            }
-            tactics::rebuild_vision_cache(&mut self.s);
+        if ok && tool == EditTool::Upgrade && slot == tactics::hq_slot() {
+            tactics::on_hq_upgraded(&mut self.s);
         }
         ok
     }

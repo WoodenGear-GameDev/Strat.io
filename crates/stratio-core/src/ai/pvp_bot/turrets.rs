@@ -5,7 +5,7 @@ use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
-use crate::types::{DroneKind, SlotId, TurretMode};
+use stratio_types::{DroneKind, SlotId, TurretMode};
 
 use super::memory::EnergyBudget;
 use super::perception::BotView;

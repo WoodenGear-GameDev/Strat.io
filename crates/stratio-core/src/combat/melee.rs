@@ -6,7 +6,7 @@ use std::f32::consts::TAU;
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting::{self, ArmorClass, StaticTarget};
-use crate::types::DroneKind;
+use stratio_types::DroneKind;
 use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
 
 use super::hitscan::{

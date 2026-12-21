@@ -13,7 +13,7 @@ use stratio_core::ai::AiState;
 use stratio_core::arena;
 use stratio_core::command::GameCommand;
 use stratio_core::config::BalanceConfig;
-use stratio_core::types::BuildingKind;
+use stratio_types::BuildingKind;
 use stratio_core::world::{CoreEvent, WorldState};
 
 /// Период сброса окон `combat_window` и `snapshot` в тиках (`100` тиков = `5.0` с при `20` Гц).

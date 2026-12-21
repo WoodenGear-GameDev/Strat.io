@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
-use crate::types::{ActionError, BuildingKind};
+use crate::types::{ActionError};
+use stratio_types::BuildingKind;
 use crate::vision::{self, VisionArea};
 use crate::world::{BaseMotion, BaseShield, Drone, DroneState, PlayerBase};
 

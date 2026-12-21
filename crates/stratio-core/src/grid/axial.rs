@@ -4,17 +4,10 @@
 
 use std::collections::BTreeSet;
 
+use stratio_types::AxialCoord;
+
 /// √3 с полной точностью `f32` — ширина pointy-top гекса равна `√3 * hex_size`.
 const SQRT_3: f32 = 1.732_050_8;
-
-/// Дискретные аксиальные координаты одного гекса на сетке базы (Ядро всегда в `(0, 0)`).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AxialCoord {
-    /// Горизонтальная ось сетки (вправо: `+1`, влево: `-1`).
-    pub q: i32,
-    /// Диагональная ось сетки (вправо-вниз: `+1`, влево-вверх: `-1`).
-    pub r: i32,
-}
 
 /// Добавляет в `out` все гексы на расстоянии не больше `radius` шагов от `center`.
 pub fn insert_hex_disk(center: AxialCoord, radius: i32, out: &mut BTreeSet<AxialCoord>) {

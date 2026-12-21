@@ -7,8 +7,8 @@ mod dto;
 use std::f32::consts::TAU;
 
 use stratio_core::arena;
-use stratio_core::grid::{self, Rhombus};
-use stratio_core::types::{BuildingKind, SlotId, TurretMode};
+use stratio_core::grid;
+use stratio_types::{BuildingKind, Rhombus, SlotId, TurretMode};
 
 use crate::arena_view;
 use crate::net::TeleportState;
@@ -106,8 +106,8 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         shields: build_shields(s),
         teleport: build_teleport(s),
         vision_circles: build_vision_circles(s),
-        squad_arc: build_arc(s.squad_target, tactics::squad_centroid(s)),
-        base_arc: build_arc(s.base_route_target, s.my_render_origin()),
+        squad_arc: build_arc(s.pred.squad_target, tactics::squad_centroid(s)),
+        base_arc: build_arc(s.pred.base_target, s.my_render_origin()),
         hitscan_shots,
         melee_hits,
         reward_bursts,
@@ -121,7 +121,7 @@ pub fn minimap(s: &ClientState) -> MinimapView {
         base_y: origin.1,
         cam_x: s.camera.x,
         cam_y: s.camera.y,
-        target: s.squad_target,
+        target: s.pred.squad_target,
         red_fog: s
             .net
             .data
@@ -217,7 +217,7 @@ fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
     let (sx, sy) = s.last_cursor?;
     let (wx, wy) = s.camera.screen_to_world(sx, sy);
     let origin = s.my_render_origin();
-    let slot = tool.slot_at_world(wx, wy, true, origin, &s.base, &s.balance);
+    let slot = tool.slot_at_world(wx, wy, true, origin, &s.pred.base, &s.balance);
     let (cx, cy) = grid::axial_to_pixel(slot.coord(), s.balance.world.hex_size);
     let range = match tool {
         EditTool::Build(BuildingKind::Turret) => {
@@ -232,7 +232,13 @@ fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
     Some(HoverSnapView {
         rhombus: slot_rhombus_code(slot),
         tool_code: tool.to_code(),
-        can_place: tool.can_apply(slot, &s.base, &s.economy, &s.balance),
+        can_place: tool.can_apply(
+            slot,
+            &s.pred.base,
+            &s.pred.economy,
+            s.pred.is_teleporting(),
+            &s.balance,
+        ),
         center_x: origin.0 + cx,
         center_y: origin.1 + cy,
         range,
@@ -286,12 +292,12 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
     let origin = s.my_render_origin();
     let charge_sec = s.balance.world.teleport_charge_sec.max(0.1);
     let elapsed = s.net.data.since_snapshot_sec;
-    let (to_x, to_y, progress, valid) = match s.net.data.teleport {
+    let (to_x, to_y, progress, valid) = match s.pred.teleport {
         TeleportState::Charging { target_x, target_y, remaining_sec } => {
             let rem = (remaining_sec - elapsed).max(0.0);
             (target_x, target_y, (1.0 - rem / charge_sec).clamp(0.0, 1.0), true)
         }
-        TeleportState::Pending { target_x, target_y, .. } => (target_x, target_y, 0.05, true),
+        TeleportState::Pending { target_x, target_y } => (target_x, target_y, 0.05, true),
         TeleportState::Idle => match s.mode {
             InteractionMode::TeleportConfirm { x, y } => {
                 (x, y, 0.0, tactics::can_teleport_preview(s, x, y))

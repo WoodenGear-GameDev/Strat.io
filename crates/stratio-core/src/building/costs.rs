@@ -3,7 +3,7 @@
 
 use crate::config::BalanceConfig;
 use crate::economy::{EconomyState, ResourceCost};
-use crate::types::{BuildingKind, SlotId};
+use stratio_types::{BuildingKind, SlotId};
 
 use super::model::{BaseGrid, Building};
 
@@ -73,6 +73,11 @@ pub fn sell_refund(building: &Building, balance: &BalanceConfig) -> ResourceCost
         energy: building.energy_invested * balance.economy.sell_refund_ratio * hp_ratio,
         essence: building.essence_invested * balance.economy.essence_sell_refund_ratio * hp_ratio,
     }
+}
+
+/// Полная стоимость ремонта недостающего HP модуля в Энергии (без учёта текущего баланса).
+pub fn repair_cost(building: &Building, balance: &BalanceConfig) -> f32 {
+    (building.max_hp - building.hp).max(0.0) * balance.economy.repair_energy_per_hp
 }
 
 /// Сколько HP можно вылечить при текущем запасе Энергии, если хватает хотя бы на `MIN_REPAIR_HEAL_HP`.

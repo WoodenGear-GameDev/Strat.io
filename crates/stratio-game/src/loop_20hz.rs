@@ -240,12 +240,11 @@ fn apply_buffered_client_msg(
         return;
     }
 
-    let (seq_opt, cmd_res) = decode_client_msg(msg);
+    let (seq_opt, cmd_opt) = decode_client_msg(msg);
 
-    let exec_result = match cmd_res {
-        Ok(Some(cmd)) => command::apply_command(world, player_id, cmd, balance),
-        Ok(None) => Ok(()),
-        Err(err) => Err(err),
+    let exec_result = match cmd_opt {
+        Some(cmd) => command::apply_command(world, player_id, cmd, balance),
+        None => Ok(()),
     };
 
     if let Some(seq) = seq_opt
@@ -265,65 +264,36 @@ fn apply_buffered_client_msg(
     }
 }
 
-fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Result<Option<GameCommand>, ActionError>) {
-    let slot_req = |s| visibility::decode_slot(s).ok_or(ActionError::InvalidSlot);
+fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Option<GameCommand>) {
     match msg {
-        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => (None, Ok(None)),
-        ClientMsg::Build { seq, slot, kind } => (
-            Some(seq),
-            slot_req(slot).map(|slot| {
-                Some(GameCommand::Build {
-                    slot,
-                    kind: visibility::decode_building_kind(kind),
-                })
-            }),
-        ),
-        ClientMsg::Upgrade { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Upgrade { slot }))),
-        ClientMsg::Repair { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Repair { slot }))),
-        ClientMsg::Sell { seq, slot } => (Some(seq), slot_req(slot).map(|slot| Some(GameCommand::Sell { slot }))),
+        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => (None, None),
+        ClientMsg::Build { seq, slot, kind } => {
+            (Some(seq), Some(GameCommand::Build { slot, kind }))
+        }
+        ClientMsg::Upgrade { seq, slot } => (Some(seq), Some(GameCommand::Upgrade { slot })),
+        ClientMsg::Repair { seq, slot } => (Some(seq), Some(GameCommand::Repair { slot })),
+        ClientMsg::Sell { seq, slot } => (Some(seq), Some(GameCommand::Sell { slot })),
         ClientMsg::SetBarracksMode {
             seq,
             slot,
             drone_kind,
         } => (
             Some(seq),
-            slot_req(slot).map(|slot| {
-                Some(GameCommand::SetBarracksMode {
-                    slot,
-                    drone_kind: visibility::decode_drone_kind(drone_kind),
-                })
-            }),
+            Some(GameCommand::SetBarracksMode { slot, drone_kind }),
         ),
-        ClientMsg::SetTurretMode { seq, slot, mode } => (
-            Some(seq),
-            slot_req(slot).map(|slot| {
-                Some(GameCommand::SetTurretMode {
-                    slot,
-                    mode: visibility::decode_turret_mode(mode),
-                })
-            }),
-        ),
-        ClientMsg::BaseTeleport { seq, x, y } => {
-            (Some(seq), Ok(Some(GameCommand::BaseTeleport { x, y })))
+        ClientMsg::SetTurretMode { seq, slot, mode } => {
+            (Some(seq), Some(GameCommand::SetTurretMode { slot, mode }))
         }
-        ClientMsg::SquadOrder { seq, target } => (
-            Some(seq),
-            visibility::decode_order_target(target)
-                .map(|t| Some(GameCommand::SquadOrder(t)))
-                .ok_or(stratio_core::types::ActionError::InvalidSlot),
-        ),
+        ClientMsg::BaseTeleport { seq, x, y } => {
+            (Some(seq), Some(GameCommand::BaseTeleport { x, y }))
+        }
+        ClientMsg::SquadOrder { seq, target } => (Some(seq), Some(GameCommand::SquadOrder(target))),
         ClientMsg::SquadSetAutoReinforce { seq, enabled } => (
             Some(seq),
-            Ok(Some(GameCommand::SquadSetAutoReinforce { enabled })),
+            Some(GameCommand::SquadSetAutoReinforce { enabled }),
         ),
-        ClientMsg::SquadRecallHome { seq } => (Some(seq), Ok(Some(GameCommand::SquadRecallHome))),
-        ClientMsg::BaseOrder { target } => (
-            None,
-            match target {
-                None => Ok(Some(GameCommand::BaseOrder(None))),
-                Some(t) => Ok(visibility::decode_order_target(t).map(|o| GameCommand::BaseOrder(Some(o)))),
-            },
-        ),
+        ClientMsg::SquadRecallHome { seq } => (Some(seq), Some(GameCommand::SquadRecallHome)),
+        ClientMsg::BaseOrder { seq, target } => (Some(seq), Some(GameCommand::BaseOrder(target))),
     }
 }
 

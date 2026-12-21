@@ -3,9 +3,9 @@
 //! Все формулы цен, возвратов и ремонта переиспользуются напрямую из `stratio_core::building`.
 
 use serde::Serialize;
-use stratio_core::building::{self, Building};
+use stratio_core::building::{self, BaseAction, Building};
 use stratio_core::movement;
-use stratio_core::types::{BuildingKind, SlotId};
+use stratio_types::{BuildingKind, SlotId};
 use tsify_next::Tsify;
 
 use crate::net::NetSession;
@@ -109,44 +109,59 @@ pub struct UiState {
 pub fn build_ui_state(s: &ClientState) -> UiState {
     let squad_count = tactics::count_squad_drones(s);
     let (supply_used, supply_cap) = tactics::count_supply(s);
-    let energy_cap = building::energy_cap(&s.base, &s.balance);
-    let energy_rate = building::income_per_sec(&s.base, &s.balance);
+    let energy_cap = building::energy_cap(&s.pred.base, &s.balance);
+    let energy_rate = building::income_per_sec(&s.pred.base, &s.balance);
+    let is_teleporting = s.pred.is_teleporting();
 
-    let hq_level = s.base.hq_level();
+    let hq_level = s.pred.base.hq_level();
     let hq_slot = tactics::hq_slot();
-    let hq_has_upgrade = building::can_upgrade(&s.base, hq_slot);
-    let (hq_upgrade_energy, hq_upgrade_essence, hq_can_upgrade) = if hq_has_upgrade {
-        let cost = building::upgrade_cost(BuildingKind::Hq, hq_level + 1, &s.balance);
-        (
-            cost.energy,
-            cost.essence,
-            !s.net.is_teleport_busy() && s.economy.can_afford(cost),
-        )
-    } else {
-        (0.0, 0.0, false)
-    };
+    let (hq_has_upgrade, hq_upgrade_energy, hq_upgrade_essence, hq_can_upgrade) =
+        match building::check_base_action(
+            &s.pred.base,
+            &s.pred.economy,
+            is_teleporting,
+            BaseAction::Upgrade(hq_slot),
+            &s.balance,
+        ) {
+            Ok(preview) => (true, -preview.energy_delta, -preview.essence_delta, preview.affordable),
+            Err(_) => (building::can_upgrade(&s.pred.base, hq_slot), 0.0, 0.0, false),
+        };
 
     let build_costs = BUILD_TOOL_KINDS
         .iter()
         .map(|&kind| {
-            let cost = building::build_cost(&s.base, kind, &s.balance);
+            let cost = building::build_cost(&s.pred.base, kind, &s.balance);
             ToolCostView {
                 energy: cost.energy,
                 essence: cost.essence,
-                can_afford: s.economy.can_afford(cost),
+                can_afford: !is_teleporting && s.pred.economy.can_afford(cost),
             }
         })
         .collect();
 
     let (teleport_cost, teleport_confirm_cost) = match s.mode {
         InteractionMode::TeleportConfirm { x, y } => {
-            let c = movement::teleport_cost(&s.base, s.base_origin.0, s.base_origin.1, x, y, &s.balance);
+            let c = movement::teleport_cost(
+                &s.pred.base,
+                s.pred.base_origin.0,
+                s.pred.base_origin.1,
+                x,
+                y,
+                &s.balance,
+            );
             (c, Some(c))
         }
         InteractionMode::TeleportAim => {
             let c = s.last_cursor.map_or(0.0, |(sx, sy)| {
                 let (wx, wy) = s.camera.screen_to_world(sx, sy);
-                movement::teleport_cost(&s.base, s.base_origin.0, s.base_origin.1, wx, wy, &s.balance)
+                movement::teleport_cost(
+                    &s.pred.base,
+                    s.pred.base_origin.0,
+                    s.pred.base_origin.1,
+                    wx,
+                    wy,
+                    &s.balance,
+                )
             });
             (c, None)
         }
@@ -156,7 +171,7 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     let selected_card = s
         .mode
         .selected_slot()
-        .and_then(|slot| s.base.buildings().get(&slot).map(|b| build_selected_card(s, slot, b)));
+        .and_then(|slot| s.pred.base.buildings().get(&slot).map(|b| build_selected_card(s, slot, b)));
 
     let leaderboard_text = s
         .net
@@ -174,23 +189,23 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     };
 
     let other_buildings: usize = s.net.data.other_bases.iter().map(|b| b.buildings.len()).sum();
-    let entities_count = (s.base.buildings().len() + other_buildings + s.net.data.drones.len()) as u32;
+    let entities_count = (s.pred.base.buildings().len() + other_buildings + s.net.data.drones.len()) as u32;
 
     UiState {
         context_is_drones: s.camera.is_drones(),
         drones_enabled: true,
-        auto_reinforce: s.auto_reinforce,
-        recall_enabled: squad_count > 0 || s.squad_target.is_some(),
+        auto_reinforce: s.pred.auto_reinforce,
+        recall_enabled: squad_count > 0 || s.pred.squad_target.is_some(),
         active_tool_code: s.mode.active_tool_code(),
         teleport_aim: s.mode.is_teleport_mode(),
         teleport_cost,
         teleport_confirm_cost,
         under_attack: s.net.data.under_attack,
         score: s.net.data.score,
-        energy: s.economy.energy(),
+        energy: s.pred.economy.energy(),
         energy_cap,
         energy_rate,
-        essence: s.economy.essence(),
+        essence: s.pred.economy.essence(),
         supply_used,
         supply_cap,
         squad_count,
@@ -214,23 +229,39 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
 
 fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedCardView {
     let ratio = if b.max_hp > 0.0 { (b.hp / b.max_hp).clamp(0.0, 1.0) } else { 1.0 };
-    let has_upgrade = building::can_upgrade(&s.base, slot);
-    let (upgrade_energy, upgrade_essence, can_upgrade) = if has_upgrade {
-        let cost = building::upgrade_cost(b.kind, b.level + 1, &s.balance);
-        (cost.energy, cost.essence, s.economy.can_afford(cost))
-    } else {
-        (0.0, 0.0, false)
+    let is_teleporting = s.pred.is_teleporting();
+    let has_upgrade = building::can_upgrade(&s.pred.base, slot);
+    let (upgrade_energy, upgrade_essence, can_upgrade) = match building::check_base_action(
+        &s.pred.base,
+        &s.pred.economy,
+        is_teleporting,
+        BaseAction::Upgrade(slot),
+        &s.balance,
+    ) {
+        Ok(preview) => (-preview.energy_delta, -preview.essence_delta, preview.affordable),
+        Err(_) => (0.0, 0.0, false),
     };
 
-    let can_sell = b.kind != BuildingKind::Hq;
-    let refund = if can_sell {
-        building::sell_refund(b, &s.balance)
-    } else {
-        stratio_core::economy::ResourceCost {
-            energy: 0.0,
-            essence: 0.0,
-        }
+    let sell_preview = building::check_base_action(
+        &s.pred.base,
+        &s.pred.economy,
+        is_teleporting,
+        BaseAction::Sell(slot),
+        &s.balance,
+    );
+    let can_sell = sell_preview.is_ok();
+    let (sell_energy, sell_essence) = match sell_preview {
+        Ok(preview) => (preview.energy_delta, preview.essence_delta),
+        Err(_) => (0.0, 0.0),
     };
+    let can_repair = building::check_base_action(
+        &s.pred.base,
+        &s.pred.economy,
+        is_teleporting,
+        BaseAction::Repair(slot),
+        &s.balance,
+    )
+    .is_ok_and(|preview| preview.affordable);
 
     let barracks = b.barracks_drone().map(|kind| BarracksCardView {
         drone_kind: kind.to_u8(),
@@ -251,11 +282,11 @@ fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedC
         can_upgrade,
         upgrade_energy,
         upgrade_essence,
-        can_repair: building::can_start_repair(&s.base, &s.economy, slot, &s.balance),
+        can_repair,
         is_repairing: b.repair.is_some(),
         can_sell,
-        sell_energy: refund.energy.floor(),
-        sell_essence: refund.essence.floor(),
+        sell_energy: sell_energy.floor(),
+        sell_essence: sell_essence.floor(),
         barracks,
         turret,
     }

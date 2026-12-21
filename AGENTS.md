@@ -72,11 +72,12 @@
 
 ## 5. Граф зависимостей (контролируется компилятором)
 Зависимости направлены строго сверху вниз, циклы запрещены (крейты появляются по мере нужды):
-- `stratio-core`: только `std`, математика, `serde`/`toml`. **Запрещено:** `tokio`, `axum`, `sqlx`, `wasm-bindgen`, сеть, системное время ОС (`Instant`/`SystemTime`), запись телеметрии и доступ к ФС в рантайме (симуляторы и телеметрия выносятся во внешние крейты после игры).
-- `stratio-protocol`: `serde`, `postcard`, крейт подписи `join_token`. **Запрещено:** игровая логика, БД, веб-сервер.
-- `stratio-game`: `stratio-core`, `stratio-protocol`, `axum`, `tokio`. **Запрещено:** `sqlx`, SQLite, пароли, таблицы сессий.
+- `stratio-types`: только `serde` с `derive` (общие `Copy`/сериализуемые типы без игровой логики и `postcard`).
+- `stratio-core`: `stratio-types`, `std`, математика, `serde`/`toml`. **Запрещено:** `tokio`, `axum`, `sqlx`, `wasm-bindgen`, сеть, системное время ОС (`Instant`/`SystemTime`), запись телеметрии и доступ к ФС в рантайме (симуляторы и телеметрия выносятся во внешние крейты после игры).
+- `stratio-protocol`: `stratio-types`, `serde`, `postcard`, крейт подписи `join_token`. **Запрещено:** игровая логика, БД, веб-сервер.
+- `stratio-game`: `stratio-types`, `stratio-core`, `stratio-protocol`, `axum`, `tokio`. **Запрещено:** `sqlx`, SQLite, пароли, таблицы сессий.
 - `stratio-meta`: `stratio-protocol`, `axum`, `sqlx` (SQLite), `argon2`. **Запрещено:** `stratio-core`.
-- `stratio-wasm`: `stratio-core`, `stratio-protocol`, `wasm-bindgen`. **Запрещено:** `tokio`, доступ к ФС, прямой доступ к DOM.
+- `stratio-wasm`: `stratio-types`, `stratio-core`, `stratio-protocol`, `wasm-bindgen`. **Запрещено:** `tokio`, доступ к ФС, прямой доступ к DOM.
 - `client/`: скомпилированный `.wasm`, `pixi.js`. **Запрещено:** расчёт гексов, валидация стройки, парсинг игровых пакетов, хранение игровой логики.
 
 ## 6. Критические инварианты (нарушение = баг)

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::types::{BuildingKind, DroneKind, SlotId};
+use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::vision::{self, VisionArea};
 use crate::world::{DroneState, PlayerBase, WorldState};
 

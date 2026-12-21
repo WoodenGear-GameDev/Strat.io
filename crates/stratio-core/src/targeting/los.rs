@@ -2,7 +2,7 @@
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::types::SlotId;
+use stratio_types::SlotId;
 use crate::world::PlayerBase;
 
 /// Проверяет, пересекает ли отрезок `(ax, ay) -> (bx, by)` круг с центром `(cx, cy)` и радиусом `r`.

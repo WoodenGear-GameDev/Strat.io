@@ -8,6 +8,6 @@ mod state;
 pub use entities::{
     Attractor, AttractorState, BaseMotion, BaseShield, CombatState, CoreEvent, Crystal,
     CrystalState, DamageSource, Drone, DroneState, DronesState, GameOverEvent, HitscanShotEvent,
-    MeleeHitEvent, PlayerCombat, RedFogSpot, RewardBurstEvent, RewardKind, SquadOrder, SquadState,
+    MeleeHitEvent, PlayerCombat, RedFogSpot, RewardBurstEvent, SquadOrder, SquadState,
 };
 pub use state::{PlayerBase, RoomAction, WorldState};

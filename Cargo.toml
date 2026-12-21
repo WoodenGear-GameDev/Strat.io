@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/stratio-types",
     "crates/stratio-core",
     "crates/stratio-protocol",
     "crates/stratio-game",

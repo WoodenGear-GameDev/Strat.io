@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use stratio_types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
 pub(crate) use los::{first_hit_building_on_ray, segment_hits_circle};

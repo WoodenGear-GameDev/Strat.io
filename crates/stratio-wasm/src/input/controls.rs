@@ -4,7 +4,7 @@
 //! - таблица разбора горячих клавиш `KeyboardEvent.code -> KeyAction`.
 //! Опирается на docs/client_and_controls.md §3 и §5.
 
-use stratio_core::types::BuildingKind;
+use stratio_types::BuildingKind;
 
 use crate::tools::EditTool;
 

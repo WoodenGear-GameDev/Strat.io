@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+stratio-types = { path = "../stratio-types" }
 stratio-core = { path = "../stratio-core" }
 stratio-protocol = { path = "../stratio-protocol" }
 axum = { version = "0.8", features = ["ws"] }

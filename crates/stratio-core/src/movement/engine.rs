@@ -13,7 +13,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid::Circle;
-use crate::types::{BuildingKind, OrderTarget, StaticTargetRef};
+use stratio_types::{BuildingKind, OrderTarget, StaticTargetRef};
 use crate::world::{Attractor, BaseMotion, Crystal, Drone, DroneState, PlayerBase};
 
 use super::{push, teleport};

@@ -14,6 +14,7 @@ pub struct ResourceCost {
 }
 
 /// Текущие запасы ресурсов одного игрока/участника (поля приватны — мутации только через методы).
+#[derive(Clone, Copy)]
 pub struct EconomyState {
     energy: f32,
     essence: f32,

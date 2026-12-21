@@ -5,37 +5,12 @@
 
 use std::f32::consts::{FRAC_PI_3, FRAC_PI_6};
 
-use super::axial::{self, AxialCoord};
+use stratio_types::{AxialCoord, Rhombus};
+
+use super::axial;
 
 /// Все 3 фиксированных ромба гекса в порядке обхода.
 pub const ALL_RHOMBUSES: [Rhombus; 3] = [Rhombus::Sector0, Rhombus::Sector1, Rhombus::Sector2];
-
-/// Номер фиксированного ромба внутри одного гекса (`0..=2`).
-///
-/// Явные числовые значения (`= 0`, `= 1`, `= 2`) позволяют безопасно переводить
-/// вариант в байт `rhombus as u8` на границе WASM и при этом запрещают
-/// существование «четвёртого» ромба на уровне системы типов Rust.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Rhombus {
-    /// Пара треугольников `(0, 1)` — вершины `[центр, v0, v1, v2]`.
-    Sector0 = 0,
-    /// Пара треугольников `(2, 3)` — вершины `[центр, v2, v3, v4]`.
-    Sector1 = 1,
-    /// Пара треугольников `(4, 5)` — вершины `[центр, v4, v5, v0]`.
-    Sector2 = 2,
-}
-
-impl Rhombus {
-    /// Преобразует числовой индекс `0`, `1` или `2` в `Rhombus` (или `None` для неверного числа).
-    pub fn from_index(index: u8) -> Option<Self> {
-        match index {
-            0 => Some(Self::Sector0),
-            1 => Some(Self::Sector1),
-            2 => Some(Self::Sector2),
-            _ => None,
-        }
-    }
-}
 
 /// Вычисляет координаты одной из 6 вершин правильного pointy-top гекса единичного радиуса (`1.0`).
 ///

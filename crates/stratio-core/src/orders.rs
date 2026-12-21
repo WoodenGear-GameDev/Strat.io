@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::movement;
-use crate::types::{ActionError, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use crate::types::{ActionError};
+use stratio_types::{OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::vision;
 use crate::world::{
     Attractor, BaseMotion, Crystal, Drone, DroneState, DronesState, PlayerBase, SquadOrder,

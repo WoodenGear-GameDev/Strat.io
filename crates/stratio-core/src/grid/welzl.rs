@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 
-use super::axial::{self, AxialCoord};
+use stratio_types::AxialCoord;
+
+use super::axial;
 
 /// Допуск `f32` при проверке попадания точки внутрь окружности.
 const CIRCLE_EPS: f32 = 1e-3;

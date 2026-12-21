@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, WeaponType};
+use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, WeaponType};
 
 // ─── Движение базы ────────────────────────────────────────────────────────────
 
@@ -322,12 +322,7 @@ impl PlayerCombat {
     }
 }
 
-/// Вид ресурса для клиентского эффекта частиц, летящих в HUD.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum RewardKind {
-    Energy,
-    Essence,
-}
+use stratio_types::RewardKind;
 
 /// Одноразовое событие получения награды для полёта частиц из `(x, y)` в HUD игрока.
 #[derive(Clone, Copy)]

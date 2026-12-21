@@ -3,8 +3,9 @@
 //! новый модуль должен входить в `open_hexes`, не смешивать `Full` и `Rhombus` в одном гексе
 //! и касаться хотя бы одного живого модуля базы по общему ребру (вершинное касание не считается).
 
-use crate::grid::{ALL_RHOMBUSES, AxialCoord, Rhombus};
-use crate::types::{BuildingKind, SlotId};
+use crate::grid::{ALL_RHOMBUSES};
+use stratio_types::{AxialCoord, Rhombus};
+use stratio_types::{BuildingKind, SlotId};
 
 use super::model::BaseGrid;
 

@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::types::{BuildingKind, DroneKind, TurretMode};
+use stratio_types::{BuildingKind, DroneKind, TurretMode};
 
 /// Единый контейнер параметров баланса, передаваемый в функции ядра по ссылке `&BalanceConfig`.
 pub struct BalanceConfig {

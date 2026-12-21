@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use stratio_core::types::SlotId;
+use stratio_types::SlotId;
 
 use crate::camera::Camera;
 

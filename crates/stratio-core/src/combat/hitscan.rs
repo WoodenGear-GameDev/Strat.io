@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::targeting::{self, CombatTarget, DroneCombatMode, StaticTarget};
-use crate::types::{DroneKind, SlotId, StaticTargetRef, TargetSlot, TurretMode, WeaponType};
+use stratio_types::{DroneKind, SlotId, StaticTargetRef, TargetSlot, TurretMode, WeaponType};
 use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
 
 /// Попадание `hitscan`-оружия по статичной цели (передаётся в `tick.rs` для списания HP по домену).

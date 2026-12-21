@@ -4,12 +4,12 @@
 //! Живёт строго в Rust, чтобы в TypeScript не было никакой расчётной/анимационной логики.
 
 use std::collections::{HashMap, HashSet};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, TAU};
 
+use stratio_core::arena;
 use stratio_core::building::BaseGrid;
-use stratio_core::grid;
-use stratio_core::types::{BuildingKind, SlotId};
 use stratio_protocol::{BaseSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot};
+use stratio_types::{BuildingKind, SlotId};
 
 use crate::net;
 
@@ -235,20 +235,18 @@ impl VisualSmoother {
             live_keys.insert(key);
             self.record_building_hp(key, b.hp);
             if b.kind == BuildingKind::Turret {
-                let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
-                turret_positions.push((key, input.my_origin.0 + cx, input.my_origin.1 + cy));
+                let (tx, ty) = arena::slot_world_pos(input.my_origin.0, input.my_origin.1, slot, input.hex_size);
+                turret_positions.push((key, tx, ty));
             }
         }
         for other in input.other_bases {
             for b in &other.buildings {
-                if let Some(slot) = net::decode_slot(b.slot) {
-                    let key = building_key(other.player_id, slot);
-                    live_keys.insert(key);
-                    self.record_building_hp(key, b.hp);
-                    if net::decode_building_kind(b.kind) == BuildingKind::Turret {
-                        let (cx, cy) = grid::axial_to_pixel(slot.coord(), input.hex_size);
-                        turret_positions.push((key, other.x + cx, other.y + cy));
-                    }
+                let key = building_key(other.player_id, b.slot);
+                live_keys.insert(key);
+                self.record_building_hp(key, b.hp);
+                if b.kind == BuildingKind::Turret {
+                    let (tx, ty) = arena::slot_world_pos(other.x, other.y, b.slot, input.hex_size);
+                    turret_positions.push((key, tx, ty));
                 }
             }
         }
@@ -340,11 +338,5 @@ fn update_base(map: &mut HashMap<u32, SmoothedPos>, id: u32, target: (f32, f32),
 }
 
 fn lerp_angle(current: f32, target: f32, alpha: f32) -> f32 {
-    let mut diff = (target - current) % TAU;
-    if diff > PI {
-        diff -= TAU;
-    } else if diff < -PI {
-        diff += TAU;
-    }
-    current + diff * alpha
+    current + arena::shortest_angle_diff(current, target) * alpha
 }

@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::grid::{self, AxialCoord, Circle};
-use crate::types::{BuildingKind, DroneKind, SlotId, TurretMode};
+use crate::grid::{self, Circle};
+use stratio_types::AxialCoord;
+use stratio_types::{BuildingKind, DroneKind, SlotId, TurretMode};
 
 /// Специфическое состояние активного модуля (у Ядра/Генератора/Узла/Движка — `Passive`).
 #[derive(Clone, Copy)]
@@ -44,6 +45,7 @@ pub struct Building {
 
 /// Сетка одной базы: открытые гексы, кэш окружности Вельцля, живые модули и временные руины.
 /// Используем `BTreeSet`/`BTreeMap` для строго детерминированного порядка обхода.
+#[derive(Clone)]
 pub struct BaseGrid {
     open_hexes: BTreeSet<AxialCoord>,
     /// Кэшированная окружность Вельцля по `open_hexes` (пересчитывается только при изменении сетки).
@@ -236,26 +238,30 @@ impl BaseGrid {
 
     /// Пересчитывает множество открытых гексов и кэш окружности Вельцля.
     pub(super) fn rebuild_open_hexes(&mut self, balance: &BalanceConfig) {
-        self.open_hexes.clear();
-        let center = AxialCoord { q: 0, r: 0 };
-        grid::insert_hex_disk(center, arena::core_hex_radius(self.hq_level()), &mut self.open_hexes);
-
-        let node_radius = balance.buildings.node_hex_radius;
-        for (&slot, building) in &self.buildings {
-            if building.kind == BuildingKind::Node {
-                grid::insert_hex_disk(slot.coord(), node_radius, &mut self.open_hexes);
-            }
-        }
+        let nodes: Vec<AxialCoord> = self
+            .buildings
+            .iter()
+            .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
+            .collect();
+        self.open_hexes = compute_open_hexes(self.hq_level(), &nodes, balance);
         self.welzl = grid::open_hexes_enclosing_circle(&self.open_hexes, balance.world.hex_size);
     }
 
-    /// Полностью заменяет здания и руины данными из серверного снапшота и обновляет `open_hexes`.
+    /// Полностью заменяет здания и руины данными из серверного снапшота.
+    /// Пересобирает `open_hexes` и окружность Вельцля только если изменился уровень Ядра или набор Узлов.
     pub fn apply_snapshot(
         &mut self,
         buildings: Vec<(SlotId, Building)>,
         ruins: Vec<(SlotId, f32)>,
         balance: &BalanceConfig,
     ) {
+        let prev_hq_level = self.hq_level();
+        let prev_nodes: Vec<SlotId> = self
+            .buildings
+            .iter()
+            .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot))
+            .collect();
+
         self.buildings.clear();
         for (slot, building) in buildings {
             self.buildings.insert(slot, building);
@@ -264,6 +270,31 @@ impl BaseGrid {
         for (slot, remaining_sec) in ruins {
             self.ruins.insert(slot, remaining_sec);
         }
-        self.rebuild_open_hexes(balance);
+
+        let next_hq_level = self.hq_level();
+        let next_nodes: Vec<SlotId> = self
+            .buildings
+            .iter()
+            .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot))
+            .collect();
+        if prev_hq_level != next_hq_level || prev_nodes != next_nodes {
+            self.rebuild_open_hexes(balance);
+        }
     }
+}
+
+/// Вычисляет множество открытых гексов базы по уровню Ядра и координатам всех живых Узлов.
+pub fn compute_open_hexes(
+    hq_level: u8,
+    node_coords: &[AxialCoord],
+    balance: &BalanceConfig,
+) -> BTreeSet<AxialCoord> {
+    let mut open = BTreeSet::new();
+    let center = AxialCoord { q: 0, r: 0 };
+    grid::insert_hex_disk(center, arena::core_hex_radius(hq_level), &mut open);
+    let node_radius = balance.buildings.node_hex_radius;
+    for &coord in node_coords {
+        grid::insert_hex_disk(coord, node_radius, &mut open);
+    }
+    open
 }

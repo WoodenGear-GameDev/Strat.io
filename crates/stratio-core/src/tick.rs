@@ -9,7 +9,7 @@ use crate::economy::EconomyState;
 use crate::movement;
 use crate::orders;
 use crate::pve;
-use crate::types::StaticTargetRef;
+use stratio_types::StaticTargetRef;
 use crate::world::{CoreEvent, WorldState};
 
 /// Продвигает мир комнаты на один фиксированный тик (`dt_sec = 0.05` с на `20` Гц).

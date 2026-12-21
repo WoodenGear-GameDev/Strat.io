@@ -16,11 +16,12 @@
 
 | Файл | Зачем существует прямо сейчас |
 | :--- | :--- |
-| `rust-toolchain.toml`, `Cargo.toml`, `scripts/{verify,build-map}.mjs`, `scripts/map-template.html` | Тулчейн `stable` + `wasm32`, 6 крейтов, гейт сборки и генератор интерактивной карты (`docs/project-map.html`). |
+| `rust-toolchain.toml`, `Cargo.toml`, `scripts/{verify,build-map}.mjs`, `scripts/map-template.html` | Тулчейн `stable` + `wasm32`, 7 крейтов, гейт сборки и генератор интерактивной карты (`docs/project-map.html`). |
 | `.github/workflows/deploy.yml` | CI/CD автодеплой на VPS (`ubuntu-24.04`, `wasm-pack`, Vite, `stratio-game` → `/opt/stratio`). |
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, боты и директор. |
-| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 8`, `ClientMsg`/`ServerMsg`, `WorldSnapshot` (`crystals`, `reward_bursts`), `join_token`. |
+| `crates/stratio-types/src/lib.rs` | Общие `serde`-типы без `Net*` и конвертеров (`AxialCoord`, `Rhombus`, `SlotId`, `BuildingKind`, `DroneKind`, `DroneRole`, `TurretMode`, `WeaponType`, `RewardKind`, `OrderTarget`). |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 10`, `ClientMsg`/`ServerMsg` (`BaseOrder` с `seq`), `WorldSnapshot` (`base_target`), `join_token`. |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision}.rs` | Чистое ядро (0-cycle DAG): базовые ID/координаты, 3 кольца/гравитация, `EconomyState`, туман войны. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
 | `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
@@ -37,7 +38,7 @@
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
 | `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
-| `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp` (1 вызов `step_frame`), `tsify-next` кодген TS-типов, `NetClient`, `Camera`. |
+| `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp`, двухслойный предикт (`ServerTruth` + `PredictedState` + `pending`), `tsify-next`, `Camera`. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
 | `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |

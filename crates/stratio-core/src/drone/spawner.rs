@@ -3,7 +3,7 @@
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::types::{BuildingKind, SlotId};
+use stratio_types::{BuildingKind, SlotId};
 use crate::world::{Drone, DroneState, DronesState, PlayerBase};
 
 /// Золотой угол в радианах — равномерно распределяет стартовые углы орбиты новых дронов.

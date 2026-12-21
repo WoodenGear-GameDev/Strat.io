@@ -6,7 +6,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::types::BuildingKind;
+use stratio_types::{AxialCoord, BuildingKind};
 use crate::world::Crystal;
 
 /// Небольшой зазор сверх радиуса диска базы при выталкивании кристаллов наружу (px).
@@ -23,6 +23,37 @@ pub struct BaseDisk {
     pub radius: f32,
 }
 
+/// Собирает физические диски базы по уровню Ядра и координатам всех живых Узлов.
+/// Переиспользуется и ядром (`collect_base_disks`), и WASM-клиентом для чужих `BaseSnapshot`.
+pub fn collect_disks_from_nodes(
+    owner_id: u32,
+    base_x: f32,
+    base_y: f32,
+    hq_level: u8,
+    node_coords: &[AxialCoord],
+    balance: &BalanceConfig,
+) -> Vec<BaseDisk> {
+    let mut disks = Vec::with_capacity(1 + node_coords.len());
+    disks.push(BaseDisk {
+        owner_id,
+        x: base_x,
+        y: base_y,
+        radius: arena::zone_radius(hq_level, balance),
+    });
+
+    let node_r = arena::node_disk_radius(balance);
+    for &coord in node_coords {
+        let (cx, cy) = grid::axial_to_pixel(coord, balance.world.hex_size);
+        disks.push(BaseDisk {
+            owner_id,
+            x: base_x + cx,
+            y: base_y + cy,
+            radius: node_r,
+        });
+    }
+    disks
+}
+
 /// Собирает физические диски одной базы: диск Ядра (`zone_radius`) и диски всех живых Узлов.
 pub fn collect_base_disks(
     owner_id: u32,
@@ -31,26 +62,12 @@ pub fn collect_base_disks(
     grid_data: &BaseGrid,
     balance: &BalanceConfig,
 ) -> Vec<BaseDisk> {
-    let mut disks = vec![BaseDisk {
-        owner_id,
-        x: base_x,
-        y: base_y,
-        radius: arena::zone_radius(grid_data.hq_level(), balance),
-    }];
-
-    let node_r = arena::node_disk_radius(balance);
-    for (&slot, b) in grid_data.buildings() {
-        if b.kind == BuildingKind::Node {
-            let (cx, cy) = grid::axial_to_pixel(slot.coord(), balance.world.hex_size);
-            disks.push(BaseDisk {
-                owner_id,
-                x: base_x + cx,
-                y: base_y + cy,
-                radius: node_r,
-            });
-        }
-    }
-    disks
+    let node_coords: Vec<AxialCoord> = grid_data
+        .buildings()
+        .iter()
+        .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
+        .collect();
+    collect_disks_from_nodes(owner_id, base_x, base_y, grid_data.hq_level(), &node_coords, balance)
 }
 
 /// Плавно выталкивает кристаллы, попавшие под диски баз (Ядра или Узлов), на внешнюю границу диска.

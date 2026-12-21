@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::building;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::movement;
-use crate::types::{BuildingKind, SlotId};
+use stratio_types::{BuildingKind, SlotId};
 use crate::world::PlayerBase;
 
 use super::missions::SquadMission;
