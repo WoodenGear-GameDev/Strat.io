@@ -37,23 +37,8 @@ pub fn rebuild_vision_cache(s: &mut ClientState) {
     }
 }
 
-/// Проверяет, допустим ли Гиперпрыжок в `(to_x, to_y)` (для зелёного/красного превью и клика).
-pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
-    if s.pred.is_teleporting() {
-        return false;
-    }
-    let cost = movement::teleport_cost(
-        &s.pred.base,
-        s.pred.base_origin.0,
-        s.pred.base_origin.1,
-        to_x,
-        to_y,
-        &s.balance,
-    );
-    if s.pred.economy.energy() < cost {
-        return false;
-    }
-
+/// Собирает физические диски всех чужих баз (Ядро + Узлы) для проверок телепорта.
+fn collect_other_disks(s: &ClientState) -> Vec<movement::BaseDisk> {
     let mut other_disks = Vec::new();
     for other in &s.net.data.other_bases {
         let mut hq_level = 1u8;
@@ -74,9 +59,155 @@ pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
             &s.balance,
         ));
     }
+    other_disks
+}
 
+/// Проверяет, допустим ли Гиперпрыжок в `(to_x, to_y)` (для зелёного/красного превью и клика).
+pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
+    if s.pred.is_teleporting() {
+        return false;
+    }
+    let cost = movement::teleport_cost(
+        &s.pred.base,
+        s.pred.base_origin.0,
+        s.pred.base_origin.1,
+        to_x,
+        to_y,
+        &s.balance,
+    );
+    if s.pred.economy.energy() < cost {
+        return false;
+    }
+
+    let other_disks = collect_other_disks(s);
     let my_id = s.net.my_player_id().unwrap_or(0);
     movement::can_teleport_to(my_id, &s.pred.base, to_x, to_y, &s.vision_cache, &other_disks, &s.balance)
+}
+
+/// Ищет ближайшую валидную и доступную по Энергии точку Гиперпрыжка рядом с `(wx, wy)`.
+/// 1) Проверка исходной точки. 2) Быстрая аналитическая проекция. 3) Фоллбэк по кольцам и лучу к базе.
+pub fn find_nearest_valid_teleport(s: &ClientState, wx: f32, wy: f32) -> Option<(f32, f32)> {
+    if s.pred.is_teleporting() || !wx.is_finite() || !wy.is_finite() {
+        return None;
+    }
+
+    let other_disks = collect_other_disks(s);
+    let my_id = s.net.my_player_id().unwrap_or(0);
+    let origin = s.pred.base_origin;
+    let energy = s.pred.economy.energy();
+    let is_valid = |tx: f32, ty: f32| {
+        if !tx.is_finite() || !ty.is_finite() {
+            return false;
+        }
+        let cost = movement::teleport_cost(&s.pred.base, origin.0, origin.1, tx, ty, &s.balance);
+        energy >= cost
+            && movement::can_teleport_to(
+                my_id,
+                &s.pred.base,
+                tx,
+                ty,
+                &s.vision_cache,
+                &other_disks,
+                &s.balance,
+            )
+    };
+
+    if is_valid(wx, wy) {
+        return Some((wx, wy));
+    }
+
+    // 2. Быстрая аналитическая проекция в границы кольца/арены, обзор и вне чужих дисков.
+    let (mut px, mut py) = (wx, wy);
+    let hq_level = s.pred.base.hq_level();
+    let min_border = arena::min_ring_border(hq_level, &s.balance);
+    let base_r = arena::zone_radius(hq_level, &s.balance);
+    let min_r = if min_border > 0.0 { min_border + base_r + 2.0 } else { 0.0 };
+    let max_r = (s.balance.world.map_radius - base_r - 2.0).max(min_r);
+    let dist_center = px.hypot(py);
+    if dist_center > max_r && dist_center > 1e-4 {
+        let k = max_r / dist_center;
+        px *= k;
+        py *= k;
+    } else if dist_center < min_r {
+        if dist_center > 1e-4 {
+            let k = min_r / dist_center;
+            px *= k;
+            py *= k;
+        } else {
+            px = min_r;
+            py = 0.0;
+        }
+    }
+
+    if !vision::is_point_visible(px, py, &s.vision_cache, 0.0)
+        && let Some(v) = s.vision_cache.iter().min_by(|a, b| {
+            let da = (px - a.x).hypot(py - a.y) - a.radius;
+            let db = (px - b.x).hypot(py - b.y) - b.radius;
+            da.total_cmp(&db)
+        })
+    {
+        let dx = px - v.x;
+        let dy = py - v.y;
+        let d = dx.hypot(dy);
+        let safe_r = (v.radius - 2.0).max(0.0);
+        if d > safe_r && d > 1e-4 {
+            px = v.x + (dx / d) * safe_r;
+            py = v.y + (dy / d) * safe_r;
+        }
+    }
+
+    let my_disks = movement::collect_base_disks(my_id, px, py, &s.pred.base, &s.balance);
+    for disk in &my_disks {
+        for other in &other_disks {
+            let dx = disk.x - other.x;
+            let dy = disk.y - other.y;
+            let d = dx.hypot(dy);
+            let min_d = disk.radius + other.radius + 2.0;
+            if d < min_d {
+                let (nx, ny) = if d > 1e-4 { (dx / d, dy / d) } else { (1.0, 0.0) };
+                let push = min_d - d;
+                px += nx * push;
+                py += ny * push;
+            }
+        }
+    }
+
+    if is_valid(px, py) {
+        return Some((px, py));
+    }
+
+    // 3. Фоллбэк: концентрические кольца вокруг исходной/спроецированной точки + луч к базе.
+    let mut best: Option<((f32, f32), f32)> = None;
+    let mut consider = |cx: f32, cy: f32| {
+        let d_sq = (cx - wx).powi(2) + (cy - wy).powi(2);
+        if best.is_none_or(|(_, bd)| d_sq < bd) && is_valid(cx, cy) {
+            best = Some(((cx, cy), d_sq));
+        }
+    };
+
+    const RADII: [f32; 7] = [24.0, 52.0, 90.0, 140.0, 200.0, 280.0, 380.0];
+    const DIRS: usize = 20;
+    let centers: &[(f32, f32)] = if (px - wx).hypot(py - wy) > 1.0 {
+        &[(wx, wy), (px, py)]
+    } else {
+        &[(wx, wy)]
+    };
+    for &(ox, oy) in centers {
+        for &r in &RADII {
+            for i in 0..DIRS {
+                let angle = (i as f32 / DIRS as f32) * std::f32::consts::TAU;
+                consider(ox + angle.cos() * r, oy + angle.sin() * r);
+            }
+        }
+    }
+
+    const RAY_STEPS: usize = 12;
+    for i in 1..=RAY_STEPS {
+        let t = i as f32 / RAY_STEPS as f32;
+        consider(wx + (origin.0 - wx) * t, wy + (origin.1 - wy) * t);
+    }
+
+    best.map(|(pt, _)| pt)
 }
 
 /// Запускает Гиперпрыжок с мгновенным клиентским предиктом состояния и списания энергии.
@@ -120,9 +251,9 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
         return false;
     }
 
-    let inside_dock = is_inside_dock(s, wx, wy);
+    let on_my_base = is_on_my_base(s, wx, wy);
     if s.camera.is_drones() {
-        if inside_dock {
+        if on_my_base && find_focus_target_at(s, wx, wy).is_none() {
             recall_home(s);
         } else {
             issue_squad_order(s, wx, wy);
@@ -130,7 +261,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
         return true;
     }
     if tap.is_touch {
-        if !inside_dock && s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
+        if !on_my_base && s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
             issue_squad_order(s, wx, wy);
             return true;
         }
@@ -144,7 +275,7 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
         issue_base_order(s, wx, wy, false);
         return true;
     }
-    if inside_dock {
+    if on_my_base {
         try_select_module_at(s, wx, wy)
     } else {
         issue_squad_order(s, wx, wy);
@@ -188,6 +319,16 @@ pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
     } else {
         s.my_render_origin()
     }
+}
+
+/// Возвращает `true`, если мировая точка попадает в открытый гекс или здание своей базы.
+pub fn is_on_my_base(s: &ClientState, wx: f32, wy: f32) -> bool {
+    let origin = s.my_render_origin();
+    let local_x = wx - origin.0;
+    let local_y = wy - origin.1;
+    let hex_size = s.balance.world.hex_size;
+    let coord = stratio_core::grid::pixel_to_axial(local_x, local_y, hex_size);
+    s.pred.base.open_hexes().contains(&coord) || find_my_building_at(s, wx, wy).is_some()
 }
 
 pub fn is_inside_dock(s: &ClientState, wx: f32, wy: f32) -> bool {

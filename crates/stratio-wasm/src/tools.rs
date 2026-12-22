@@ -36,7 +36,8 @@ pub enum InteractionMode {
     /// Прицеливание точки Гиперпрыжка (`T`).
     TeleportAim,
     /// Точка тач-телепорта зафиксирована — ждём подтверждения в `#confirm-bar`.
-    TeleportConfirm { x: f32, y: f32 },
+    /// `(x, y)` — финальная валидная точка; `(vis_x, vis_y)` — плавно сдвигаемая позиция превью.
+    TeleportConfirm { x: f32, y: f32, vis_x: f32, vis_y: f32 },
 }
 
 impl EditTool {

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
+use crate::grid;
 use crate::movement;
 use crate::types::{ActionError};
 use stratio_types::{OrderTarget, SlotId, StaticTargetRef, TargetSlot};
@@ -13,31 +14,6 @@ use crate::world::{
     Attractor, BaseMotion, Crystal, Drone, DroneState, DronesState, PlayerBase, SquadOrder,
     WorldState,
 };
-
-/// Разрешает актуальные мировые координаты цели `OrderTarget`, если сущность ещё жива.
-pub(crate) fn resolve_target_pos(
-    bases: &BTreeMap<u32, PlayerBase>,
-    attractors: &[Attractor],
-    crystals: &[Crystal],
-    target: OrderTarget,
-    hex_size: f32,
-) -> Option<(f32, f32)> {
-    match target {
-        OrderTarget::Point { x, y } => Some((x, y)),
-        OrderTarget::Focus(StaticTargetRef::Building(ts)) => bases
-            .get(&ts.owner_id)
-            .filter(|tb| tb.grid.has_building(ts.slot))
-            .map(|tb| arena::slot_world_pos(tb.x, tb.y, ts.slot, hex_size)),
-        OrderTarget::Focus(StaticTargetRef::Attractor(id)) => attractors
-            .iter()
-            .find(|a| a.id == id && a.hp > 0.0)
-            .map(|a| (a.x, a.y)),
-        OrderTarget::Focus(StaticTargetRef::Crystal(id)) => crystals
-            .iter()
-            .find(|c| c.id == id && c.hp > 0.0)
-            .map(|c| (c.x, c.y)),
-    }
-}
 
 /// Anti-MapHack проверка существования и видимости статичной цели `StaticTargetRef`.
 /// Аттракторы глобально видны поверх тумана войны; кристаллы проверяются с учётом `crystal.radius`.
@@ -105,7 +81,7 @@ pub(crate) fn ensure_target_visible(
     }
 }
 
-/// Выдаёт приказ отряду дронов (`Point` внутри `R_dock` отзывает домой).
+/// Выдаёт приказ отряду дронов (`Point` внутри открытого гекса своей базы отзывает домой).
 pub(crate) fn issue_squad_order(
     world: &mut WorldState,
     player_id: u32,
@@ -118,9 +94,8 @@ pub(crate) fn issue_squad_order(
                 return Err(ActionError::InvalidSlot);
             }
             let base = world.bases.get(&player_id).ok_or(ActionError::InvalidSlot)?;
-            let welzl = base.grid.welzl();
-            let r_dock = arena::dock_radius(welzl.radius, balance);
-            if (x - (base.x + welzl.x)).hypot(y - (base.y + welzl.y)) <= r_dock {
+            let coord = grid::pixel_to_axial(x - base.x, y - base.y, balance.world.hex_size);
+            if base.grid.open_hexes().contains(&coord) {
                 recall_squad_home(&mut world.drones, &mut world.bases, player_id);
                 return Ok(());
             }
@@ -310,12 +285,13 @@ pub(crate) fn on_static_destroyed(
     }
 }
 
-/// Автовозврат `Squad -> Garrison`, если и цель приказа, и сам дрон находятся внутри `R_dock`.
+/// Автовозврат `Squad -> Garrison`, если цель — `Point` на открытом гексе своей базы и дрон внутри `R_dock`.
+/// Активные приказы `OrderTarget::Focus(_)` никогда не поглощаются в гарнизон.
 pub(crate) fn step_dock_auto_return(
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
-    attractors: &[Attractor],
-    crystals: &[Crystal],
+    _attractors: &[Attractor],
+    _crystals: &[Crystal],
     balance: &BalanceConfig,
 ) {
     let hex_size = balance.world.hex_size;
@@ -331,13 +307,17 @@ pub(crate) fn step_dock_auto_return(
             d.point_ready = false;
             continue;
         };
-        let Some((tx, ty)) = resolve_target_pos(bases, attractors, crystals, target, hex_size) else {
+        let OrderTarget::Point { x: tx, y: ty } = target else {
             continue;
         };
+        let coord = grid::pixel_to_axial(tx - base.x, ty - base.y, hex_size);
+        if !base.grid.open_hexes().contains(&coord) {
+            continue;
+        }
         let welzl = base.grid.welzl();
         let (wcx, wcy) = (base.x + welzl.x, base.y + welzl.y);
         let r_dock = arena::dock_radius(welzl.radius, balance);
-        if (tx - wcx).hypot(ty - wcy) <= r_dock && (d.x - wcx).hypot(d.y - wcy) <= r_dock {
+        if (d.x - wcx).hypot(d.y - wcy) <= r_dock {
             d.state = DroneState::Garrison;
             d.point_ready = false;
         }

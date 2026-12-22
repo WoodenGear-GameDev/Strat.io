@@ -120,6 +120,24 @@ impl ClientApp {
     pub fn step_frame(&mut self, dt_sec: f32) -> FrameView {
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         tactics::step_hud_timers(&mut self.s, dt);
+        if let InteractionMode::TeleportConfirm {
+            x,
+            y,
+            ref mut vis_x,
+            ref mut vis_y,
+        } = self.s.mode
+        {
+            let dx = x - *vis_x;
+            let dy = y - *vis_y;
+            if dx.hypot(dy) < 0.5 {
+                *vis_x = x;
+                *vis_y = y;
+            } else {
+                let alpha = 1.0 - (-dt * 14.0).exp();
+                *vis_x += dx * alpha;
+                *vis_y += dy * alpha;
+            }
+        }
         if self.s.net.is_active() {
             self.s.net.data.since_snapshot_sec += dt;
             stratio_core::tick::step_base_local(
@@ -184,7 +202,7 @@ impl ClientApp {
     }
 
     pub fn confirm_teleport(&mut self) -> bool {
-        let InteractionMode::TeleportConfirm { x, y } = self.s.mode else {
+        let InteractionMode::TeleportConfirm { x, y, .. } = self.s.mode else {
             return false;
         };
         let ok = tactics::can_teleport_preview(&self.s, x, y);
@@ -301,15 +319,36 @@ impl ClientApp {
                     // ПКМ (и прочие кнопки кроме ЛКМ/тапа) явно отменяет режим телепорта.
                     self.s.mode = InteractionMode::neutral();
                     false
+                } else if tap.is_touch {
+                    if let Some((tx, ty)) = tactics::find_nearest_valid_teleport(&self.s, wx, wy) {
+                        self.s.mode = InteractionMode::TeleportConfirm {
+                            x: tx,
+                            y: ty,
+                            vis_x: wx,
+                            vis_y: wy,
+                        };
+                        true
+                    } else {
+                        tactics::show_toast(
+                            &mut self.s,
+                            "Недостаточно энергии или нет свободной точки".to_string(),
+                        );
+                        false
+                    }
                 } else if tactics::can_teleport_preview(&self.s, wx, wy) {
-                    if tap.is_touch || matches!(self.s.mode, InteractionMode::TeleportConfirm { .. }) {
-                        self.s.mode = InteractionMode::TeleportConfirm { x: wx, y: wy };
+                    if matches!(self.s.mode, InteractionMode::TeleportConfirm { .. }) {
+                        self.s.mode = InteractionMode::TeleportConfirm {
+                            x: wx,
+                            y: wy,
+                            vis_x: wx,
+                            vis_y: wy,
+                        };
                     } else {
                         tactics::start_teleport(&mut self.s, wx, wy);
                     }
                     true
                 } else {
-                    // Недопустимая точка по ЛКМ/тапу не сбрасывает режим — можно выбрать другую точку.
+                    // Недопустимая точка по ЛКМ не сбрасывает режим — можно выбрать другую точку.
                     false
                 }
             }

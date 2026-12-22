@@ -151,7 +151,7 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         .collect();
 
     let (teleport_cost, teleport_confirm_cost) = match s.mode {
-        InteractionMode::TeleportConfirm { x, y } => {
+        InteractionMode::TeleportConfirm { x, y, .. } => {
             let c = movement::teleport_cost(
                 &s.pred.base,
                 s.pred.base_origin.0,

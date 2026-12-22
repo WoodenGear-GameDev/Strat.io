@@ -299,8 +299,8 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
         }
         TeleportState::Pending { target_x, target_y } => (target_x, target_y, 0.05, true),
         TeleportState::Idle => match s.mode {
-            InteractionMode::TeleportConfirm { x, y } => {
-                (x, y, 0.0, tactics::can_teleport_preview(s, x, y))
+            InteractionMode::TeleportConfirm { x, y, vis_x, vis_y } => {
+                (vis_x, vis_y, 0.0, tactics::can_teleport_preview(s, x, y))
             }
             InteractionMode::TeleportAim => {
                 let (sx, sy) = s.last_cursor?;
