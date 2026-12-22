@@ -111,6 +111,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         hitscan_shots,
         melee_hits,
         reward_bursts,
+        haptic_pulse: std::mem::take(&mut s.pending_haptic),
     }
 }
 

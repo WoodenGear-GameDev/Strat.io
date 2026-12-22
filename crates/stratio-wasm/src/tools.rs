@@ -26,11 +26,11 @@ pub enum EditTool {
 }
 
 /// Единый взаимоисключающий режим взаимодействия клиента.
-/// Гарантирует, что выделенное здание не может существовать одновременно с инструментом или телепортом.
+/// Гарантирует, что инструмент редактирования не может существовать одновременно с телепортом.
 #[derive(Clone, Copy, PartialEq)]
 pub enum InteractionMode {
-    /// Нейтральный режим: клики управляют отрядом и выделением своего модуля.
-    Neutral { selected: Option<SlotId> },
+    /// Нейтральный режим: клики управляют отрядом, базой и каруселью режимов зданий.
+    Neutral,
     /// Активен инструмент редактирования базы (стройка/апгрейд/ремонт/продажа).
     Edit(EditTool),
     /// Прицеливание точки Гиперпрыжка (`T`).
@@ -140,26 +140,19 @@ impl EditTool {
 
 impl InteractionMode {
     pub fn neutral() -> Self {
-        Self::Neutral { selected: None }
-    }
-
-    pub fn selected_slot(self) -> Option<SlotId> {
-        match self {
-            Self::Neutral { selected } => selected,
-            Self::Edit(_) | Self::TeleportAim | Self::TeleportConfirm { .. } => None,
-        }
+        Self::Neutral
     }
 
     pub fn edit_tool(self) -> Option<EditTool> {
         match self {
             Self::Edit(tool) => Some(tool),
-            Self::Neutral { .. } | Self::TeleportAim | Self::TeleportConfirm { .. } => None,
+            Self::Neutral | Self::TeleportAim | Self::TeleportConfirm { .. } => None,
         }
     }
 
     pub fn active_tool_code(self) -> i8 {
         match self {
-            Self::Neutral { .. } => -1,
+            Self::Neutral => -1,
             Self::Edit(tool) => tool.to_code(),
             Self::TeleportAim | Self::TeleportConfirm { .. } => 8,
         }

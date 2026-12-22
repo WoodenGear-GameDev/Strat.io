@@ -22,7 +22,6 @@ struct BuildingInput {
     level: u8,
     is_mine: bool,
     color_id: u8,
-    is_selected: bool,
     hp_ratio: f32,
     turret_mode: u8,
     barracks_drone: u8,
@@ -34,7 +33,6 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
     let hex_size = s.balance.world.hex_size;
     let ruin_max = s.balance.buildings.ruin_sec.max(0.1);
     let origin = s.my_render_origin();
-    let selected = s.mode.selected_slot();
     let my_pid = s.net.my_player_id().unwrap_or(0);
     let hq_slot = tactics::hq_slot();
     let hq_ready = building::check_base_action(
@@ -60,7 +58,6 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                 level: b.level,
                 is_mine: true,
                 color_id: 0,
-                is_selected: selected == Some(slot),
                 hp_ratio: hp_ratio(b.hp, b.max_hp),
                 turret_mode: b.turret_mode().map_or(0, |m| m.to_u8()),
                 barracks_drone,
@@ -86,7 +83,6 @@ pub fn build_buildings(s: &ClientState) -> Vec<BuildingView> {
                     level: b.level,
                     is_mine: false,
                     color_id: other.color_id,
-                    is_selected: false,
                     hp_ratio: hp_ratio(b.hp, b.max_hp),
                     turret_mode: b.turret_mode as u8,
                     barracks_drone: b.barracks_drone as u8,
@@ -152,7 +148,6 @@ fn make_building_view(s: &ClientState, inp: BuildingInput) -> BuildingView {
         level: inp.level,
         is_mine: inp.is_mine,
         color_id: inp.color_id,
-        is_selected: inp.is_selected,
         center_x,
         center_y,
         mid_x,

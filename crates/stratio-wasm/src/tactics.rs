@@ -19,8 +19,16 @@ use crate::tools::{self, EditTool, InteractionMode};
 
 /// Длительность показа тоста ошибки (`ActionError`) в секундах.
 const TOAST_DURATION_SEC: f32 = 2.6;
+/// Длительность показа подсказки первого открытия в матче в секундах.
+const UNLOCK_HINT_DURATION_SEC: f32 = 4.0;
 /// Коэффициент EMA-сглаживания счётчика FPS для отладочной панели `DBG`.
 const FPS_EMA_ALPHA: f32 = 0.12;
+
+const HINT_ENGINE: u8 = 1 << 0;
+const HINT_BARRACKS_LV2: u8 = 1 << 1;
+const HINT_BARRACKS_LV3: u8 = 1 << 2;
+const HINT_TURRET_LV2: u8 = 1 << 3;
+const HINT_TURRET_LV3: u8 = 1 << 4;
 
 /// Пересчитывает кэш кругов обзора по единой формуле `vision::collect_base_vision` + сглаженные дроны.
 pub fn rebuild_vision_cache(s: &mut ClientState) {
@@ -241,7 +249,21 @@ fn issue_base_order(s: &mut ClientState, wx: f32, wy: f32, send_point_without_en
     }
 }
 
-/// Обрабатывает короткий клик/тап в нейтральном режиме (`ПКМ`, `ЛКМ`, тач-дабл-тап, фокус/движение).
+/// Приказ базе из долгого тапа в режиме «Дроны»: не уводит камеру с отряда.
+pub fn issue_base_order_keep_context(s: &mut ClientState, wx: f32, wy: f32) {
+    if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
+        s.pred.base_target = Some((wx, wy));
+        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
+    } else if s.pred.base.count_kind(BuildingKind::Engine) > 0 {
+        s.pred.base_target = Some((wx, wy));
+        if !s.camera.is_drones() {
+            s.camera.focus_base_target(wx, wy);
+        }
+        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
+    }
+}
+
+/// Диспетчер короткого клика/тапа в нейтральном режиме (`ПКМ`, `touch`, `mouse`).
 pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms: f64) -> bool {
     if tap.button == 2 {
         issue_base_order(s, wx, wy, true);
@@ -250,33 +272,57 @@ pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, 
     if tap.button != 0 {
         return false;
     }
+    if tap.is_touch {
+        handle_touch_tap(s, tap, wx, wy, now_ms)
+    } else {
+        handle_mouse_tap(s, wx, wy)
+    }
+}
 
+fn handle_touch_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms: f64) -> bool {
+    let on_my_base = is_on_my_base(s, wx, wy);
+    if on_my_base && find_focus_target_at(s, wx, wy).is_none() {
+        if s.camera.is_drones() {
+            s.controls.clear_double_tap();
+            s.camera.reset_to_base();
+            return true;
+        }
+        if has_mode_carousel_at(s, wx, wy) {
+            // Быстрые 2 тапа для прокрутки Ур. 3 не должны вызывать «Домой».
+            s.controls.clear_double_tap();
+            return cycle_building_mode_at(s, wx, wy);
+        }
+        if s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
+            recall_home(s);
+        }
+        return true;
+    }
+
+    if s.camera.is_drones() {
+        s.controls.clear_double_tap();
+        issue_squad_order(s, wx, wy);
+        return true;
+    }
+    if s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
+        issue_squad_order(s, wx, wy);
+    } else {
+        issue_base_order(s, wx, wy, false);
+    }
+    true
+}
+
+fn handle_mouse_tap(s: &mut ClientState, wx: f32, wy: f32) -> bool {
     let on_my_base = is_on_my_base(s, wx, wy);
     if s.camera.is_drones() {
         if on_my_base && find_focus_target_at(s, wx, wy).is_none() {
-            recall_home(s);
+            s.camera.reset_to_base();
         } else {
             issue_squad_order(s, wx, wy);
         }
         return true;
     }
-    if tap.is_touch {
-        if !on_my_base && s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
-            issue_squad_order(s, wx, wy);
-            return true;
-        }
-        if let Some(slot) = find_my_building_at(s, wx, wy) {
-            let next_mode = InteractionMode::Neutral { selected: Some(slot) };
-            let changed = s.mode != next_mode;
-            s.mode = next_mode;
-            return changed;
-        }
-        s.mode = InteractionMode::neutral();
-        issue_base_order(s, wx, wy, false);
-        return true;
-    }
     if on_my_base {
-        try_select_module_at(s, wx, wy)
+        cycle_building_mode_at(s, wx, wy)
     } else {
         issue_squad_order(s, wx, wy);
         true
@@ -329,13 +375,6 @@ pub fn is_on_my_base(s: &ClientState, wx: f32, wy: f32) -> bool {
     let hex_size = s.balance.world.hex_size;
     let coord = stratio_core::grid::pixel_to_axial(local_x, local_y, hex_size);
     s.pred.base.open_hexes().contains(&coord) || find_my_building_at(s, wx, wy).is_some()
-}
-
-pub fn is_inside_dock(s: &ClientState, wx: f32, wy: f32) -> bool {
-    let origin = s.my_render_origin();
-    let welzl = s.pred.base.welzl();
-    let r_dock = arena::dock_radius(welzl.radius, &s.balance);
-    (wx - (origin.0 + welzl.x)).hypot(wy - (origin.1 + welzl.y)) <= r_dock
 }
 
 pub fn find_enemy_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<(u32, SlotId)> {
@@ -417,6 +456,70 @@ pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
             s.toast = None;
         }
     }
+    if let Some((_, ref mut rem)) = s.unlock_hint {
+        *rem -= dt;
+        if *rem <= 0.0 {
+            s.unlock_hint = None;
+        }
+    }
+}
+
+/// Показывает одноразовую за матч подсказку при первом открытии Движка / Стрелка / Титана / Плазмы / Осадной.
+pub fn maybe_show_unlock_hint(s: &mut ClientState, slot: SlotId, tool: EditTool) {
+    let touch = s.last_input_is_touch;
+    let entry = match tool {
+        EditTool::Build(BuildingKind::Engine) => Some((
+            HINT_ENGINE,
+            if touch {
+                "Открыто движение · тап по карте"
+            } else {
+                "Открыто движение · ПКМ"
+            },
+        )),
+        EditTool::Upgrade => s.pred.base.buildings().get(&slot).and_then(|b| match (b.kind, b.level) {
+            (BuildingKind::Barracks, 2) => Some((
+                HINT_BARRACKS_LV2,
+                if touch {
+                    "Открыт Стрелок · тап по Казарме"
+                } else {
+                    "Открыт Стрелок · клик по Казарме"
+                },
+            )),
+            (BuildingKind::Barracks, 3) => Some((
+                HINT_BARRACKS_LV3,
+                if touch {
+                    "Открыт Титан · тап по Казарме"
+                } else {
+                    "Открыт Титан · клик по Казарме"
+                },
+            )),
+            (BuildingKind::Turret, 2) => Some((
+                HINT_TURRET_LV2,
+                if touch {
+                    "Открыта Плазма · тап по Турели"
+                } else {
+                    "Открыта Плазма · клик по Турели"
+                },
+            )),
+            (BuildingKind::Turret, 3) => Some((
+                HINT_TURRET_LV3,
+                if touch {
+                    "Открыта Осадная · тап по Турели"
+                } else {
+                    "Открыта Осадная · клик по Турели"
+                },
+            )),
+            _ => None,
+        }),
+        _ => None,
+    };
+
+    if let Some((bit, text)) = entry
+        && (s.seen_unlock_hints & bit) == 0
+    {
+        s.seen_unlock_hints |= bit;
+        s.unlock_hint = Some((text.to_string(), UNLOCK_HINT_DURATION_SEC));
+    }
 }
 
 /// Считает занятый и максимальный `supply` дронов игрока (по живым дронам и Казармам).
@@ -447,12 +550,45 @@ pub fn find_my_building_at(s: &ClientState, wx: f32, wy: f32) -> Option<SlotId> 
     s.pred.base.has_building(rh).then_some(rh)
 }
 
-pub fn try_select_module_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
-    let next = find_my_building_at(s, wx, wy);
-    let next_mode = InteractionMode::Neutral { selected: next };
-    let changed = s.mode != next_mode;
-    s.mode = next_mode;
-    changed
+/// Возвращает `true`, если в `(wx, wy)` стоит своя Казарма или Турель Ур. 2+.
+pub fn has_mode_carousel_at(s: &ClientState, wx: f32, wy: f32) -> bool {
+    let Some(slot) = find_my_building_at(s, wx, wy) else {
+        return false;
+    };
+    s.pred.base.buildings().get(&slot).is_some_and(|b| {
+        b.level >= 2 && matches!(b.kind, BuildingKind::Barracks | BuildingKind::Turret)
+    })
+}
+
+/// Переключает по кругу режим своей Казармы или Турели Ур. 2–3 в точке `(wx, wy)`.
+pub fn cycle_building_mode_at(s: &mut ClientState, wx: f32, wy: f32) -> bool {
+    let Some(slot) = find_my_building_at(s, wx, wy) else {
+        return false;
+    };
+    let Some(b) = s.pred.base.buildings().get(&slot) else {
+        return false;
+    };
+    if b.level < 2 {
+        return false;
+    }
+    let unlocked = b.level.min(3);
+    match b.kind {
+        BuildingKind::Barracks => {
+            let Some(cur) = b.barracks_drone() else {
+                return false;
+            };
+            let next = (cur.to_u8() + 1) % unlocked;
+            set_barracks_drone_slot(s, slot, next)
+        }
+        BuildingKind::Turret => {
+            let Some(cur) = b.turret_mode() else {
+                return false;
+            };
+            let next = (cur.to_u8() + 1) % unlocked;
+            set_turret_mode_slot(s, slot, next)
+        }
+        _ => false,
+    }
 }
 
 /// Сбрасывает локальные цели базы/отряда и уводит камеру на базу после апгрейда Ядра.
@@ -462,7 +598,7 @@ pub fn on_hq_upgraded(s: &mut ClientState) {
     s.camera.reset_to_base();
 }
 
-/// Применяет действие редактирования (апгрейд/ремонт/продажа) к конкретному слоту (кнопки карточки и Ядра).
+/// Применяет действие редактирования (апгрейд/ремонт/продажа) к конкретному слоту (кнопка Ядра).
 pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool {
     let is_teleporting = s.pred.is_teleporting();
     let ok = tools::apply_edit(
@@ -480,14 +616,12 @@ pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool 
         } else if tool == EditTool::Upgrade && slot == hq_slot() {
             on_hq_upgraded(s);
         }
+        maybe_show_unlock_hint(s, slot, tool);
     }
     ok
 }
 
-pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
-    let Some(slot) = s.mode.selected_slot() else {
-        return false;
-    };
+fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> bool {
     let Some(kind) = DroneKind::from_u8(kind_code) else {
         return false;
     };
@@ -509,10 +643,7 @@ pub fn set_barracks_drone(s: &mut ClientState, kind_code: u8) -> bool {
     }
 }
 
-pub fn set_turret_mode(s: &mut ClientState, mode: u8) -> bool {
-    let Some(slot) = s.mode.selected_slot() else {
-        return false;
-    };
+fn set_turret_mode_slot(s: &mut ClientState, slot: SlotId, mode: u8) -> bool {
     let Some(t_mode) = TurretMode::from_u8(mode) else {
         return false;
     };

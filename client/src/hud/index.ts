@@ -1,11 +1,10 @@
 /**
  * Корневой оркестратор DOM-HUD поверх контракта `HudBridge` (`docs/client_and_controls.md` §2).
- * Объединяет модули B.1 (`stats`, `leaderboard`, `selection`, `tactical_bar`, `toolbar`) и системные оверлеи.
+ * Объединяет модули B.1 (`stats`, `leaderboard`, `tactical_bar`, `toolbar`) и системные оверлеи.
  */
 import "../styles/hud.css";
 import type { HudActions, HudBridge, UiState } from "./bridge";
 import { mountLeaderboard } from "./leaderboard";
-import { mountSelection } from "./selection";
 import { mountStatsHud } from "./stats";
 import { mountTacticalBar } from "./tactical_bar";
 import { mountToolbar } from "./toolbar";
@@ -30,6 +29,7 @@ export function mountHudPanel(actions: HudActions): HudBridge {
 
   const vignetteEl = document.getElementById("damage-vignette") as HTMLDivElement;
   const toastEl = document.getElementById("toast") as HTMLDivElement;
+  const unlockHintEl = document.getElementById("unlock-hint") as HTMLDivElement;
   const confirmBar = document.getElementById("confirm-bar") as HTMLDivElement;
   const confirmText = document.getElementById("confirm-text") as HTMLSpanElement;
   const btnConfirmTp = document.getElementById("btn-confirm-tp") as HTMLButtonElement;
@@ -51,7 +51,6 @@ export function mountHudPanel(actions: HudActions): HudBridge {
 
   const syncStats = mountStatsHud(actions);
   const syncLeaderboard = mountLeaderboard();
-  const syncSelection = mountSelection(actions);
   const syncTacticalBar = mountTacticalBar(actions);
   const syncToolbar = mountToolbar(actions);
 
@@ -64,6 +63,11 @@ export function mountHudPanel(actions: HudActions): HudBridge {
         setText(toastEl, s.toast_text);
       }
 
+      unlockHintEl.hidden = !s.unlock_hint_text;
+      if (s.unlock_hint_text) {
+        setText(unlockHintEl, s.unlock_hint_text);
+      }
+
       const hasConfirm = s.teleport_confirm_cost !== null && s.teleport_confirm_cost !== undefined;
       confirmBar.hidden = !hasConfirm;
       if (hasConfirm) {
@@ -72,7 +76,6 @@ export function mountHudPanel(actions: HudActions): HudBridge {
 
       syncStats(s);
       syncLeaderboard(s);
-      syncSelection(s);
       syncTacticalBar(s);
       syncToolbar(s);
 

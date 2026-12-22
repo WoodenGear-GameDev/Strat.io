@@ -77,47 +77,12 @@
       </div>
 
       <div id="toast" hidden></div>
+      <div id="unlock-hint" class="unlock-hint" hidden></div>
 
       <div id="confirm-bar" hidden>
         <span id="confirm-text"></span>
         <button id="btn-confirm-tp" class="action-btn upgrade-btn" type="button">Прыгнуть</button>
         <button id="btn-cancel-tp" class="action-btn" type="button">Отмена</button>
-      </div>
-
-      <div id="building-card" class="panel building-card hidden" role="region" aria-label="Карточка здания">
-        <div class="building-head">
-          <div class="building-title">
-            <strong id="card-title"></strong>
-            <span id="card-level" class="lvl-tag"></span>
-          </div>
-        </div>
-
-        <div class="bcard-hp-row">
-          <div class="bcard-hp-track"><div id="card-hp-fill" class="bcard-hp-fill"></div></div>
-          <span id="card-hp-text" class="bcard-hp-text"></span>
-        </div>
-
-        <div id="card-barracks" class="bcard-barracks hidden">
-          <div class="barracks-units-row">
-            <button class="action-btn barracks-unit-btn" data-drone-kind="0" type="button">Рейдер</button>
-            <button class="action-btn barracks-unit-btn" data-drone-kind="1" type="button">Стрелок</button>
-            <button class="action-btn barracks-unit-btn" data-drone-kind="2" type="button">Титан</button>
-          </div>
-        </div>
-
-        <div id="card-turret" class="bcard-barracks hidden">
-          <div class="barracks-units-row">
-            <button class="action-btn barracks-unit-btn" data-turret-mode="0" type="button">Автопушка</button>
-            <button class="action-btn barracks-unit-btn" data-turret-mode="1" type="button">Плазма</button>
-            <button class="action-btn barracks-unit-btn" data-turret-mode="2" type="button">Осадная</button>
-          </div>
-        </div>
-
-        <div class="building-actions">
-          <button id="btn-card-upgrade" class="action-btn upgrade-btn" type="button">Ап</button>
-          <button id="btn-card-repair" class="action-btn hq-regen-btn" type="button">Ремонт</button>
-          <button id="btn-card-sell" class="action-btn danger-tonal" type="button">Продать</button>
-        </div>
       </div>
 
       <div class="squad-bar" role="group" aria-label="Тактические команды">

@@ -70,11 +70,6 @@ export function drawBuildings(
       g.poly(readyPoly).stroke({ width: 2.8, color: HQ_READY_GOLD, alpha: 0.65 + pulse * 0.35 });
     }
 
-    // Белый контур выделенного модуля.
-    if (b.is_selected) {
-      g.poly(bodyPoly).stroke({ width: 3, color: 0xffffff, alpha: 0.95 });
-    }
-
     // Вспышка при попадании (`220` мс).
     if (b.hit_flash > 0.01) {
       g.poly(bodyPoly).fill({ color: 0xffffff, alpha: b.hit_flash * 0.45 });

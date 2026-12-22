@@ -202,6 +202,11 @@ class GameStage implements StageHandle {
 
   private renderFrame(dtSec: number): void {
     const frame = this.engine.step_frame(dtSec);
+    if (frame.haptic_pulse) {
+      this.onOutgoing();
+      this.onHudDirty();
+      navigator.vibrate?.(15);
+    }
     const { offset_x, offset_y, zoom } = frame.camera;
     this.world.position.set(offset_x, offset_y);
     this.world.scale.set(zoom);

@@ -40,7 +40,6 @@ pub struct BuildingView {
     pub level: u8,
     pub is_mine: bool,
     pub color_id: u8,
-    pub is_selected: bool,
     pub is_ruin: bool,
     pub center_x: f32,
     pub center_y: f32,
@@ -172,6 +171,7 @@ pub struct FrameView {
     pub hitscan_shots: Vec<HitscanShotView>,
     pub melee_hits: Vec<MeleeHitView>,
     pub reward_bursts: Vec<RewardBurstView>,
+    pub haptic_pulse: bool,
 }
 
 #[derive(Tsify, Serialize)]

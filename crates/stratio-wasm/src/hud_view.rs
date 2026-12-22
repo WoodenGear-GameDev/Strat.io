@@ -1,11 +1,11 @@
-//! Сборка DTO состояния DOM-HUD (`UiState`, карточка здания, цены стройки и `DBG`-метрики)
+//! Сборка DTO состояния DOM-HUD (`UiState`, цены стройки, подсказки открытий и `DBG`-метрики)
 //! с автогенерацией TypeScript-интерфейсов через `tsify-next`.
 //! Все формулы цен, возвратов и ремонта переиспользуются напрямую из `stratio_core::building`.
 
 use serde::Serialize;
-use stratio_core::building::{self, BaseAction, Building};
+use stratio_core::building::{self, BaseAction};
 use stratio_core::movement;
-use stratio_types::{BuildingKind, SlotId};
+use stratio_types::BuildingKind;
 use tsify_next::Tsify;
 
 use crate::net::NetSession;
@@ -28,44 +28,6 @@ pub struct ToolCostView {
     pub energy: f32,
     pub essence: f32,
     pub can_afford: bool,
-}
-
-/// Контекстный блок карточки для выбранной Казармы.
-#[derive(Tsify, Serialize)]
-pub struct BarracksCardView {
-    pub drone_kind: u8,
-    /// Сколько типов дронов открыто (`1..=3`: Рейдер / Стрелок / Титан).
-    pub unlocked_drones: u8,
-}
-
-/// Контекстный блок карточки для выбранной Турели.
-#[derive(Tsify, Serialize)]
-pub struct TurretCardView {
-    pub mode: u8,
-    /// Сколько режимов Турели открыто (`1..=3`: Автопушка / Плазма / Осадная).
-    pub unlocked_modes: u8,
-}
-
-/// Полная карточка выделенного здания (рассчитывается в Rust, в TS только `textContent`/`disabled`).
-#[derive(Tsify, Serialize)]
-pub struct SelectedCardView {
-    pub title: String,
-    pub level: u8,
-    pub hp: f32,
-    pub max_hp: f32,
-    pub hp_ratio: f32,
-    pub has_upgrade: bool,
-    pub can_upgrade: bool,
-    pub upgrade_energy: f32,
-    pub upgrade_essence: f32,
-    pub can_repair: bool,
-    pub is_repairing: bool,
-    pub has_sell: bool,
-    pub can_sell: bool,
-    pub sell_energy: f32,
-    pub sell_essence: f32,
-    pub barracks: Option<BarracksCardView>,
-    pub turret: Option<TurretCardView>,
 }
 
 /// Структурированные итоги матча для экрана Game Over (без строкового парсинга в TS).
@@ -105,8 +67,8 @@ pub struct UiState {
     pub hq_upgrade_energy: f32,
     pub hq_upgrade_essence: f32,
     pub build_costs: Vec<ToolCostView>,
-    pub selected_card: Option<SelectedCardView>,
     pub toast_text: Option<String>,
+    pub unlock_hint_text: Option<String>,
     pub rtt_ms: i32,
     pub fps: u32,
     pub server_tps: f32,
@@ -179,11 +141,6 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         _ => (0.0, None),
     };
 
-    let selected_card = s
-        .mode
-        .selected_slot()
-        .and_then(|slot| s.pred.base.buildings().get(&slot).map(|b| build_selected_card(s, slot, b)));
-
     let leaderboard_text = s
         .net
         .data
@@ -232,8 +189,8 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         hq_upgrade_energy,
         hq_upgrade_essence,
         build_costs,
-        selected_card,
         toast_text: s.toast.as_ref().map(|(msg, _)| msg.clone()),
+        unlock_hint_text: s.unlock_hint.as_ref().map(|(msg, _)| msg.clone()),
         rtt_ms: s.net.rtt_ms.map_or(-1, |ms| ms as i32),
         fps: s.fps.round() as u32,
         server_tps: s.net.data.server_tps,
@@ -241,83 +198,5 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         entities_count,
         leaderboard_text,
         game_over,
-    }
-}
-
-fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedCardView {
-    let ratio = if b.max_hp > 0.0 { (b.hp / b.max_hp).clamp(0.0, 1.0) } else { 1.0 };
-    let is_teleporting = s.pred.is_teleporting();
-    let has_upgrade = building::can_upgrade(&s.pred.base, slot);
-    let (upgrade_energy, upgrade_essence, can_upgrade) = match building::check_base_action(
-        &s.pred.base,
-        &s.pred.economy,
-        is_teleporting,
-        BaseAction::Upgrade(slot),
-        &s.balance,
-    ) {
-        Ok(preview) => (-preview.energy_delta, -preview.essence_delta, preview.affordable),
-        Err(_) => (0.0, 0.0, false),
-    };
-
-    let has_sell = b.kind != BuildingKind::Hq;
-    let sell_preview = building::check_base_action(
-        &s.pred.base,
-        &s.pred.economy,
-        is_teleporting,
-        BaseAction::Sell(slot),
-        &s.balance,
-    );
-    let can_sell = sell_preview.is_ok_and(|p| p.affordable);
-    let (sell_energy, sell_essence) = match sell_preview {
-        Ok(preview) => (preview.energy_delta, preview.essence_delta),
-        Err(_) => (0.0, 0.0),
-    };
-    let can_repair = building::check_base_action(
-        &s.pred.base,
-        &s.pred.economy,
-        is_teleporting,
-        BaseAction::Repair(slot),
-        &s.balance,
-    )
-    .is_ok_and(|preview| preview.affordable);
-
-    let barracks = b.barracks_drone().map(|kind| BarracksCardView {
-        drone_kind: kind.to_u8(),
-        unlocked_drones: b.level.min(3),
-    });
-    let turret = b.turret_mode().map(|mode| TurretCardView {
-        mode: mode.to_u8(),
-        unlocked_modes: b.level.min(3),
-    });
-
-    SelectedCardView {
-        title: building_title(b.kind).to_string(),
-        level: b.level,
-        hp: b.hp,
-        max_hp: b.max_hp,
-        hp_ratio: ratio,
-        has_upgrade,
-        can_upgrade,
-        upgrade_energy,
-        upgrade_essence,
-        can_repair,
-        is_repairing: b.repair.is_some(),
-        has_sell,
-        can_sell,
-        sell_energy: sell_energy.floor(),
-        sell_essence: sell_essence.floor(),
-        barracks,
-        turret,
-    }
-}
-
-fn building_title(kind: BuildingKind) -> &'static str {
-    match kind {
-        BuildingKind::Hq => "Ядро",
-        BuildingKind::Generator => "Генератор",
-        BuildingKind::Turret => "Турель",
-        BuildingKind::Barracks => "Казарма",
-        BuildingKind::Node => "Узел",
-        BuildingKind::Engine => "Движок",
     }
 }

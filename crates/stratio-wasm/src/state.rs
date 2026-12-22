@@ -20,6 +20,10 @@ pub struct ClientState {
     pub camera: Camera,
     pub net: NetClient,
     pub last_cursor: Option<(f32, f32)>,
+    pub last_input_is_touch: bool,
+    pub pending_haptic: bool,
+    pub seen_unlock_hints: u8,
+    pub unlock_hint: Option<(String, f32)>,
     pub vision_cache: Vec<VisionArea>,
     pub gesture: GestureTracker,
     pub controls: ControlsState,
@@ -41,6 +45,10 @@ impl ClientState {
             camera: Camera::new(view_w, view_h, arena_radius),
             net,
             last_cursor: None,
+            last_input_is_touch: false,
+            pending_haptic: false,
+            seen_unlock_hints: 0,
+            unlock_hint: None,
             vision_cache: Vec::new(),
             gesture: GestureTracker::new(),
             controls: ControlsState::new(),
@@ -57,6 +65,10 @@ impl ClientState {
         self.pred = PredictedState::new(&self.balance);
         self.mode = InteractionMode::neutral();
         self.last_cursor = None;
+        self.last_input_is_touch = false;
+        self.pending_haptic = false;
+        self.seen_unlock_hints = 0;
+        self.unlock_hint = None;
         self.gesture.clear();
         self.controls.clear();
         self.smoother.clear();

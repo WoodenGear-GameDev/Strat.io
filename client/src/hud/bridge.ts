@@ -17,11 +17,6 @@ export interface HudActions {
   onCancelTeleport(): void;
   onSelectTool(code: number): void;
   onUpgradeHq(): void;
-  onCardUpgrade(): void;
-  onCardRepair(): void;
-  onCardSell(): void;
-  onSetBarracksDrone(kind: number): void;
-  onSetTurretMode(mode: number): void;
   onRespawn(): void;
   onGoLobby?: () => void;
   onRegisterFromGameOver?: () => void;
@@ -67,11 +62,6 @@ export function createWasmHudActions(
       syncNow();
     },
     onUpgradeHq: mut(() => engine.btn_upgrade_hq()),
-    onCardUpgrade: mut(() => engine.card_upgrade()),
-    onCardRepair: mut(() => engine.card_repair()),
-    onCardSell: mut(() => engine.card_sell()),
-    onSetBarracksDrone: (kind) => mut(() => engine.set_selected_barracks_drone(kind))(),
-    onSetTurretMode: (mode) => mut(() => engine.set_selected_turret_mode(mode))(),
     onRespawn: () => window.location.reload(),
     ...extra,
   };

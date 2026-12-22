@@ -14,6 +14,8 @@ const MOUSE_DRAG_THRESHOLD_PX: f32 = 6.0;
 const TOUCH_DRAG_THRESHOLD_PX: f32 = 12.0;
 /// Минимальное расстояние между пальцами для безопасного деления при зуме.
 const MIN_PINCH_DIST_PX: f32 = 1.0;
+/// Порог долгого тапа на сенсорном экране (секунды).
+const LONG_PRESS_SEC: f32 = 0.30;
 
 /// Подтверждённый короткий клик/тап (без пана, кисти и 2-пальцевого пинча).
 #[derive(Clone, Copy)]
@@ -46,7 +48,9 @@ struct ActivePointer {
 enum GestureKind {
     Idle,
     /// Нажат 1 указатель, сдвиг ещё меньше порога клик/драг.
-    Press,
+    Press { held_sec: f32 },
+    /// Долгий тап уже сработал — отпускание не порождает обычный `TapEvent`.
+    LongPressed,
     /// 1-пальцевое перетаскивание карты.
     Pan,
     /// Непрерывный штрих инструмента по слотам своей базы.
@@ -78,6 +82,31 @@ impl GestureTracker {
 
     pub fn is_pinch(&self) -> bool {
         matches!(self.kind, GestureKind::Pinch { .. })
+    }
+
+    pub fn is_touch_pointer(&self, id: i32) -> bool {
+        self.active.iter().any(|p| p.id == id && p.is_touch)
+    }
+
+    /// Накапливает время удержания одиночного `touch`-указателя (`button == 0`).
+    /// По достижении `LONG_PRESS_SEC` переводит жест в `LongPressed` и возвращает `(x, y)`.
+    pub fn tick_long_press(&mut self, dt_sec: f32) -> Option<(f32, f32)> {
+        if self.active.len() != 1 {
+            return None;
+        }
+        let p = &self.active[0];
+        if !p.is_touch || p.button != 0 {
+            return None;
+        }
+        if let GestureKind::Press { ref mut held_sec } = self.kind {
+            *held_sec += dt_sec;
+            if *held_sec >= LONG_PRESS_SEC {
+                let pos = (p.x, p.y);
+                self.kind = GestureKind::LongPressed;
+                return Some(pos);
+            }
+        }
+        None
     }
 
     /// Полностью сбрасывает активные указатели и текущий жест (при переподключении/сбросе матча).
@@ -131,7 +160,7 @@ impl GestureTracker {
             };
             true
         } else {
-            self.kind = GestureKind::Press;
+            self.kind = GestureKind::Press { held_sec: 0.0 };
             false
         }
     }
@@ -168,8 +197,8 @@ impl GestureTracker {
         };
 
         match &mut self.kind {
-            GestureKind::Idle => MoveOutcome::None,
-            GestureKind::Press => {
+            GestureKind::Idle | GestureKind::LongPressed => MoveOutcome::None,
+            GestureKind::Press { .. } => {
                 if dist_from_start < threshold {
                     return MoveOutcome::None;
                 }
@@ -203,7 +232,7 @@ impl GestureTracker {
 
     /// Завершает указатель (`pointerup`). Возвращает `Some(TapEvent)` строго из состояния `Press`.
     pub fn on_up(&mut self, id: i32) -> Option<TapEvent> {
-        let tap = if matches!(self.kind, GestureKind::Press)
+        let tap = if matches!(self.kind, GestureKind::Press { .. })
             && self.active.len() == 1
             && self.active[0].id == id
         {

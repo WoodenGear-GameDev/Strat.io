@@ -85,11 +85,6 @@ impl ClientApp {
             if out.base_jumped {
                 self.s.camera.start_transfer_to_base();
             }
-            if let InteractionMode::Neutral { selected: Some(slot) } = self.s.mode
-                && !self.s.pred.base.has_building(slot)
-            {
-                self.s.mode = InteractionMode::neutral();
-            }
             if self.s.mode.is_teleport_mode() && self.s.pred.is_teleporting() {
                 self.s.mode = InteractionMode::neutral();
             }
@@ -148,6 +143,15 @@ impl ClientApp {
             );
         }
         self.s.smoother.step(dt);
+        if matches!(self.s.mode, InteractionMode::Neutral)
+            && self.s.camera.is_drones()
+            && let Some((sx, sy)) = self.s.gesture.tick_long_press(dt)
+        {
+            let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
+            self.s.controls.clear_double_tap();
+            tactics::issue_base_order_keep_context(&mut self.s, wx, wy);
+            self.s.pending_haptic = true;
+        }
         tactics::rebuild_vision_cache(&mut self.s);
 
         let render_origin = self.s.my_render_origin();
@@ -170,12 +174,6 @@ impl ClientApp {
     // --- Тактические кнопки и модули базы ---
 
     pub fn btn_base(&mut self) {
-        if let Some((x, y)) = self.s.pred.squad_target
-            && tactics::is_inside_dock(&self.s, x, y)
-        {
-            tactics::recall_home(&mut self.s);
-            return;
-        }
         self.s.camera.reset_to_base();
     }
 
@@ -229,33 +227,12 @@ impl ClientApp {
         tactics::apply_to_slot(&mut self.s, tactics::hq_slot(), EditTool::Upgrade)
     }
 
-    pub fn card_upgrade(&mut self) -> bool {
-        self.s.mode.selected_slot().is_some_and(|slot| {
-            tactics::apply_to_slot(&mut self.s, slot, EditTool::Upgrade)
-        })
-    }
-
-    pub fn card_repair(&mut self) -> bool {
-        self.s.mode.selected_slot().is_some_and(|slot| {
-            tactics::apply_to_slot(&mut self.s, slot, EditTool::Repair)
-        })
-    }
-
-    pub fn card_sell(&mut self) -> bool {
-        self.s.mode.selected_slot().is_some_and(|slot| {
-            tactics::apply_to_slot(&mut self.s, slot, EditTool::Sell)
-        })
-    }
-
     pub fn select_tool_code(&mut self, code: i8) {
         match EditTool::from_code(code) {
             Some(tool) if self.s.mode != InteractionMode::Edit(tool) => self.select_edit_tool(tool),
             _ => self.s.mode = InteractionMode::neutral(),
         }
     }
-
-    pub fn set_selected_barracks_drone(&mut self, kind: u8) -> bool { tactics::set_barracks_drone(&mut self.s, kind) }
-    pub fn set_selected_turret_mode(&mut self, mode: u8) -> bool { tactics::set_turret_mode(&mut self.s, mode) }
 
     // --- Камера и ввод ---
 
@@ -267,7 +244,9 @@ impl ClientApp {
     }
 
     pub fn pointer_down(&mut self, id: i32, sx: f32, sy: f32, pointer_type: &str, button: i16) -> bool {
-        self.s.last_cursor = Some((sx, sy));
+        let is_touch = pointer_type == "touch";
+        self.s.last_input_is_touch = is_touch;
+        self.s.last_cursor = if is_touch { None } else { Some((sx, sy)) };
         let origin = self.s.my_render_origin();
         let brush_world = if button == 0
             && !self.s.gesture.has_active()
@@ -290,7 +269,9 @@ impl ClientApp {
     }
 
     pub fn pointer_move(&mut self, id: i32, sx: f32, sy: f32) -> bool {
-        self.s.last_cursor = Some((sx, sy));
+        if !self.s.gesture.is_touch_pointer(id) {
+            self.s.last_cursor = Some((sx, sy));
+        }
         let max_step = self.s.balance.world.hex_size * BRUSH_STEP_HEX_MULT;
         match self.s.gesture.on_move(id, sx, sy, max_step, &mut self.s.camera) {
             MoveOutcome::None => false,
@@ -356,7 +337,7 @@ impl ClientApp {
                 self.s.mode = InteractionMode::neutral();
                 true
             }
-            InteractionMode::Neutral { .. } => tactics::handle_neutral_tap(&mut self.s, tap, wx, wy, now_ms),
+            InteractionMode::Neutral => tactics::handle_neutral_tap(&mut self.s, tap, wx, wy, now_ms),
         }
     }
 
@@ -415,8 +396,11 @@ impl ClientApp {
             &mut self.s.net,
             &self.s.balance,
         );
-        if ok && tool == EditTool::Upgrade && slot == tactics::hq_slot() {
-            tactics::on_hq_upgraded(&mut self.s);
+        if ok {
+            if tool == EditTool::Upgrade && slot == tactics::hq_slot() {
+                tactics::on_hq_upgraded(&mut self.s);
+            }
+            tactics::maybe_show_unlock_hint(&mut self.s, slot, tool);
         }
         ok
     }
