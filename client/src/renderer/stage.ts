@@ -33,6 +33,7 @@ interface ToolBadgeNode {
 }
 
 export interface StageHandle {
+  setActive(active: boolean): void;
   setOnOutgoing(callback: () => void): void;
   setOnHudDirty(callback: () => void): void;
   resetFx(): void;
@@ -61,6 +62,8 @@ class GameStage implements StageHandle {
   private readonly unitHex: Float32Array;
   private readonly unitRhombuses: Float32Array[];
   private readonly hexSize: number;
+  private active = false;
+  private canvasRect: DOMRect | null = null;
   private onOutgoing: () => void = () => {};
   private onHudDirty: () => void = () => {};
 
@@ -74,18 +77,30 @@ class GameStage implements StageHandle {
     this.hexSize = arena.hex_size;
     this.fogOverlay = new FogOverlay(app.screen.width, app.screen.height);
 
-    const arenaStatic = buildArenaStaticLayer(arena);
+    const { bgLayer, borderLayer } = buildArenaStaticLayers(arena);
     this.world.addChild(
-      arenaStatic,
+      bgLayer,
       this.territoryLayer,
       this.buildingsLayer,
       this.dronesLayer,
       this.fxLayer,
       this.labelsLayer,
     );
-    this.topWorld.addChild(this.routeLayer, this.hoverLayer, this.toolBadgeLayer);
+    this.topWorld.addChild(borderLayer, this.routeLayer, this.hoverLayer, this.toolBadgeLayer);
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    if (active) {
+      this.canvasRect = this.app.canvas.getBoundingClientRect();
+      this.fxState.invalidateHudTargets();
+      this.app.ticker.start();
+    } else {
+      this.app.ticker.stop();
+      this.engine.clear_keys();
+    }
   }
 
   setOnOutgoing(callback: () => void): void {
@@ -100,14 +115,25 @@ class GameStage implements StageHandle {
     this.fxState.reset();
   }
 
+  private getCanvasRect(): DOMRect {
+    if (!this.canvasRect) {
+      this.canvasRect = this.app.canvas.getBoundingClientRect();
+    }
+    return this.canvasRect;
+  }
+
   private bindEvents(): void {
     const canvas = this.app.canvas;
     const toPoint = (e: MouseEvent): [number, number] => {
-      const r = canvas.getBoundingClientRect();
+      const r = this.getCanvasRect();
       return [e.clientX - r.left, e.clientY - r.top];
     };
 
-    this.app.renderer.on("resize", () => this.engine.resize(this.app.screen.width, this.app.screen.height));
+    this.app.renderer.on("resize", () => {
+      this.canvasRect = canvas.getBoundingClientRect();
+      this.fxState.invalidateHudTargets();
+      this.engine.resize(this.app.screen.width, this.app.screen.height);
+    });
     canvas.addEventListener("contextmenu", (e) => e.preventDefault());
     canvas.addEventListener(
       "wheel",
@@ -154,13 +180,21 @@ class GameStage implements StageHandle {
     });
 
     window.addEventListener("keydown", (e) => {
+      if (!this.active) {
+        return;
+      }
       if (this.engine.key_down(e.code)) {
         e.preventDefault();
       }
       this.onOutgoing();
       this.onHudDirty();
     });
-    window.addEventListener("keyup", (e) => this.engine.key_up(e.code));
+    window.addEventListener("keyup", (e) => {
+      if (!this.active) {
+        return;
+      }
+      this.engine.key_up(e.code);
+    });
     window.addEventListener("blur", () => this.engine.clear_keys());
 
     this.app.ticker.add((ticker) => this.renderFrame(ticker.deltaMS / 1000));
@@ -192,7 +226,7 @@ class GameStage implements StageHandle {
         offset_x,
         offset_y,
         zoom,
-        this.app.canvas.getBoundingClientRect(),
+        this.getCanvasRect(),
       );
     }
     const meleeOffsets = this.fxState.step(dtSec);
@@ -288,7 +322,10 @@ class GameStage implements StageHandle {
         if (label.text !== text) {
           label.text = text;
         }
-        label.style.fill = o.is_leader ? 0xe8c584 : accent;
+        const nextFill = o.is_leader ? 0xe8c584 : accent;
+        if (label.style.fill !== nextFill) {
+          label.style.fill = nextFill;
+        }
         label.position.set(o.label_x, o.label_y);
       }
     }
@@ -303,28 +340,12 @@ class GameStage implements StageHandle {
   }
 
   private drawToolBadges(badges: ToolBadgeView[]): void {
-    const formatSigned = (v: number): string => (v > 0 ? `+${v}` : `${v}`);
-    const makeText = (fill: number): Text => {
-      const t = new Text({
-        text: "",
-        style: {
-          fontFamily: "system-ui, sans-serif",
-          fontSize: 11,
-          fontWeight: "700",
-          fill,
-          stroke: { color: 0x0b0f17, width: 3 },
-        },
-      });
-      t.anchor.set(0.5, 0.5);
-      return t;
-    };
-
     for (let i = 0; i < badges.length; i++) {
       let node = this.toolBadges[i];
       if (!node) {
         const wrap = new Container();
-        const energyText = makeText(BADGE_ENERGY_COLOR);
-        const essenceText = makeText(BADGE_ESSENCE_COLOR);
+        const energyText = makeBadgeText(BADGE_ENERGY_COLOR);
+        const essenceText = makeBadgeText(BADGE_ESSENCE_COLOR);
         wrap.addChild(energyText, essenceText);
         this.toolBadgeLayer.addChild(wrap);
         node = { wrap, energyText, essenceText };
@@ -393,47 +414,97 @@ class GameStage implements StageHandle {
   }
 }
 
-/** Строит статический слой арены 1 раз при старте: сетка `100 px`, 3 кольца, `r_eq` и подписи. */
-function buildArenaStaticLayer(arena: ArenaConfigView): Container {
-  const container = new Container();
-  const g = new Graphics();
+/** Строит статические слои арены 1 раз при старте:
+ * - `bgLayer` (в `world`, под туманом): сетка `100 px` и мягкие непересекающиеся заливки 3 колец;
+ * - `borderLayer` (в `topWorld`, поверх тумана): контрастные двойные границы колец, `r_eq` и 4 подписи по часам. */
+function buildArenaStaticLayers(arena: ArenaConfigView): { bgLayer: Container; borderLayer: Container } {
+  const bgLayer = new Container();
+  const bg = new Graphics();
   const r = arena.map_radius;
 
   // Квадратная сетка `100 px` внутри круга `map_radius`.
   const maxStep = Math.floor(r / GRID_STEP_PX) * GRID_STEP_PX;
   for (let x = -maxStep; x <= maxStep; x += GRID_STEP_PX) {
     const h = Math.sqrt(Math.max(0, r * r - x * x));
-    g.moveTo(x, -h).lineTo(x, h);
+    bg.moveTo(x, -h).lineTo(x, h);
   }
   for (let y = -maxStep; y <= maxStep; y += GRID_STEP_PX) {
     const w = Math.sqrt(Math.max(0, r * r - y * y));
-    g.moveTo(-w, y).lineTo(w, y);
+    bg.moveTo(-w, y).lineTo(w, y);
   }
-  g.stroke({ width: 1, color: 0x1a1d23, alpha: 1 });
+  bg.stroke({ width: 1, color: 0x1a1d23, alpha: 1 });
 
-  // Кольцо 1 (мягкая заливка + пунктир), Кольцо 2 (пунктир), `r_eq` (пунктир), граница карты.
-  g.circle(0, 0, arena.ring1_radius).fill({ color: 0x81c995, alpha: 0.035 });
-  drawDashedCircle(g, 0, 0, arena.ring1_radius, 16, 12, 2, 0x81c995, 0.24);
-  drawDashedCircle(g, 0, 0, arena.ring2_radius, 16, 12, 2, 0xbaa5e0, 0.28);
-  drawDashedCircle(g, 0, 0, arena.r_eq, 12, 12, 1.5, 0xa8c7fa, 0.14);
-  g.circle(0, 0, r).stroke({ width: 5, color: 0xc95b62, alpha: 0.85 });
-  container.addChild(g);
+  // Непересекающиеся кольцевые заливки зон, чтобы кольца различались фоном и при скрытой границе.
+  bg.circle(0, 0, arena.ring1_radius).fill({ color: 0x81c995, alpha: 0.065 });
+  bg.circle(0, 0, arena.ring2_radius)
+    .fill({ color: 0xbaa5e0, alpha: 0.045 })
+    .circle(0, 0, arena.ring1_radius)
+    .cut();
+  bg.circle(0, 0, r)
+    .fill({ color: 0xc95b62, alpha: 0.03 })
+    .circle(0, 0, arena.ring2_radius)
+    .cut();
+  bgLayer.addChild(bg);
 
-  // 3 статические подписи колец сверху.
+  const borderLayer = new Container();
+  const border = new Graphics();
+  // Кольцо 1 и Кольцо 2: мягкий ореол + плотный пунктир.
+  border.circle(0, 0, arena.ring1_radius).stroke({ width: 15, color: 0x81c995, alpha: 0.11 });
+  drawDashedCircle(border, 0, 0, arena.ring1_radius, 18, 10, 3.2, 0x81c995, 0.65);
+
+  border.circle(0, 0, arena.ring2_radius).stroke({ width: 15, color: 0xbaa5e0, alpha: 0.11 });
+  drawDashedCircle(border, 0, 0, arena.ring2_radius, 18, 10, 3.2, 0xbaa5e0, 0.65);
+
+  drawDashedCircle(border, 0, 0, arena.r_eq, 12, 12, 2, 0xa8c7fa, 0.30);
+
+  // Внешняя граница: мягкий внутренний ореол + основная контрастная линия.
+  border.circle(0, 0, r - 8).stroke({ width: 16, color: 0xc95b62, alpha: 0.12 });
+  border.circle(0, 0, r).stroke({ width: 5, color: 0xc95b62, alpha: 0.88 });
+  borderLayer.addChild(border);
+
+  // Статические подписи колец в 4 точках (12, 3, 6 и 9 часов), видимые в любой четверти карты.
   const labels: Array<[number, string]> = [
     [arena.ring1_radius, "Кольцо 1 · Старт (Ядро 1)"],
     [arena.ring2_radius, "Кольцо 2 · Мидгейм (Ядро 2)"],
     [arena.map_radius, "Кольцо 3 · Эндгейм (Ядро 3+ / Узлы)"],
   ];
   for (const [radius, text] of labels) {
-    const t = new Text({
-      text,
-      style: { fontFamily: "system-ui, sans-serif", fontSize: 13, fill: 0xc2c7cf },
-    });
-    t.alpha = 0.44;
-    t.anchor.set(0.5, 0);
-    t.position.set(0, -(radius - 22));
-    container.addChild(t);
+    const labelDist = radius - 22;
+    const positions: Array<[number, number, number, number]> = [
+      [0, -labelDist, 0.5, 0], // 12 часов
+      [labelDist, 0, 1, 0.5], // 3 часа
+      [0, labelDist, 0.5, 1], // 6 часов
+      [-labelDist, 0, 0, 0.5], // 9 часов
+    ];
+    for (const [lx, ly, ax, ay] of positions) {
+      const t = new Text({
+        text,
+        style: { fontFamily: "system-ui, sans-serif", fontSize: 13, fill: 0xc2c7cf },
+      });
+      t.alpha = 0.70;
+      t.anchor.set(ax, ay);
+      t.position.set(lx, ly);
+      borderLayer.addChild(t);
+    }
   }
-  return container;
+  return { bgLayer, borderLayer };
+}
+
+function formatSigned(v: number): string {
+  return v > 0 ? `+${v}` : `${v}`;
+}
+
+function makeBadgeText(fill: number): Text {
+  const t = new Text({
+    text: "",
+    style: {
+      fontFamily: "system-ui, sans-serif",
+      fontSize: 11,
+      fontWeight: "700",
+      fill,
+      stroke: { color: 0x0b0f17, width: 3 },
+    },
+  });
+  t.anchor.set(0.5, 0.5);
+  return t;
 }

@@ -9,12 +9,17 @@ import { formatCost, setText } from "./index";
 export function mountToolbar(actions: HudActions): (state: UiState) => void {
   const btnTp = document.getElementById("btn-tp") as HTMLButtonElement;
   const tpLabel = document.getElementById("tp-label") as HTMLSpanElement;
-  const toolBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-tool]"));
+  const toolItems = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-tool]")).map(
+    (btn) => ({
+      btn,
+      code: Number(btn.dataset.tool),
+      costEl: btn.querySelector<HTMLElement>("[data-tool-cost]"),
+    }),
+  );
 
   btnTp.addEventListener("click", actions.onTeleportAim);
-  for (const btn of toolBtns) {
-    const code = Number(btn.dataset.tool);
-    btn.addEventListener("click", () => actions.onSelectTool(code));
+  for (const item of toolItems) {
+    item.btn.addEventListener("click", () => actions.onSelectTool(item.code));
   }
 
   return (s: UiState): void => {
@@ -24,15 +29,13 @@ export function mountToolbar(actions: HudActions): (state: UiState) => void {
       s.teleport_aim && s.teleport_cost > 0 ? `${Math.round(s.teleport_cost)} Эн.` : "Гиперпрыжок",
     );
 
-    for (const btn of toolBtns) {
-      const code = Number(btn.dataset.tool);
-      btn.classList.toggle("active", s.active_tool_code === code);
-      if (code >= 0 && code < s.build_costs.length) {
-        const cost = s.build_costs[code];
-        btn.classList.toggle("unaffordable", !cost.can_afford);
-        const costEl = btn.querySelector<HTMLElement>("[data-tool-cost]");
-        if (costEl) {
-          setText(costEl, formatCost(cost.energy, cost.essence));
+    for (const item of toolItems) {
+      item.btn.classList.toggle("active", s.active_tool_code === item.code);
+      if (item.code >= 0 && item.code < s.build_costs.length) {
+        const cost = s.build_costs[item.code];
+        item.btn.classList.toggle("unaffordable", !cost.can_afford);
+        if (item.costEl) {
+          setText(item.costEl, formatCost(cost.energy, cost.essence));
         }
       }
     }

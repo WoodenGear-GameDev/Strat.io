@@ -71,14 +71,19 @@ export function mountMinimap(canvas: HTMLCanvasElement, arena: ArenaConfigView):
     ctx.lineTo(half, half + radius - 3);
     ctx.stroke();
 
-    // Кольцо 1 (мягкая заливка `0.05`), Кольцо 2 и внешняя граница.
+    // Кольцо 1 и Кольцо 2 (мягкие непересекающиеся заливки), а также контрастные линии колец.
     ctx.fillStyle = "rgba(129, 201, 149, 0.05)";
     ctx.beginPath();
     ctx.arc(half, half, arena.ring1_radius * scale, 0, Math.PI * 2);
     ctx.fill();
-    drawRing(ctx, half, arena.ring1_radius * scale, "rgba(129, 201, 149, 0.30)");
-    drawRing(ctx, half, arena.ring2_radius * scale, "rgba(186, 165, 224, 0.24)");
-    drawRing(ctx, half, arena.map_radius * scale, "rgba(157, 163, 174, 0.22)");
+    ctx.fillStyle = "rgba(186, 165, 224, 0.04)";
+    ctx.beginPath();
+    ctx.arc(half, half, arena.ring2_radius * scale, 0, Math.PI * 2);
+    ctx.arc(half, half, arena.ring1_radius * scale, 0, Math.PI * 2, true);
+    ctx.fill("evenodd");
+    drawRing(ctx, half, arena.ring1_radius * scale, "rgba(129, 201, 149, 0.50)");
+    drawRing(ctx, half, arena.ring2_radius * scale, "rgba(186, 165, 224, 0.45)");
+    drawRing(ctx, half, arena.map_radius * scale, "rgba(157, 163, 174, 0.40)");
 
     // Деликатные пятна красного тумана.
     const fogR = compact ? 5 : 8;

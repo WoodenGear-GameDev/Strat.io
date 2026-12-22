@@ -75,8 +75,9 @@ export function mountSelection(actions: HudActions): (state: UiState) => void {
     btnCardRepair.disabled = !card.can_repair;
     setText(btnCardRepair, card.is_repairing ? "Чинится" : "Ремонт");
 
-    btnCardSell.classList.toggle("hidden", !card.can_sell);
-    if (card.can_sell) {
+    btnCardSell.classList.toggle("hidden", !card.has_sell);
+    if (card.has_sell) {
+      btnCardSell.disabled = !card.can_sell;
       setText(btnCardSell, `Продать (+${formatCost(card.sell_energy, card.sell_essence)})`);
     }
   };

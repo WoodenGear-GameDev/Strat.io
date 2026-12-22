@@ -149,6 +149,14 @@ export class FxState {
   private readonly meleePulses = new Map<number, MeleePulse>();
   private readonly sparks: ImpactSpark[] = [];
   private readonly hudParticles: HudParticle[] = [];
+  private energyTarget: [number, number] | null = null;
+  private essenceTarget: [number, number] | null = null;
+
+  /** Сбрасывает кэш экранных координат HUD-счётчиков (на `resize` и повторном показе HUD). */
+  invalidateHudTargets(): void {
+    this.energyTarget = null;
+    this.essenceTarget = null;
+  }
 
   /** Очищает все эфемерные частицы и импульсы при разрыве соединения/перезаходе. */
   reset(): void {
@@ -169,8 +177,16 @@ export class FxState {
     if (bursts.length === 0) {
       return;
     }
-    const energyTarget = readHudTarget("hud-energy", canvasRect, 80, 26);
-    const essenceTarget = readHudTarget("hud-essence", canvasRect, 185, 26);
+    if (!this.energyTarget) {
+      const measured = readHudTarget("hud-energy", canvasRect);
+      if (measured) this.energyTarget = measured;
+    }
+    if (!this.essenceTarget) {
+      const measured = readHudTarget("hud-essence", canvasRect);
+      if (measured) this.essenceTarget = measured;
+    }
+    const energyTarget: [number, number] = this.energyTarget ?? [80, 26];
+    const essenceTarget: [number, number] = this.essenceTarget ?? [185, 26];
 
     for (const b of bursts) {
       const originX = offsetX + b.x * zoom;
@@ -408,19 +424,14 @@ export class FxState {
   }
 }
 
-function readHudTarget(
-  elementId: string,
-  canvasRect: DOMRect,
-  fallbackX: number,
-  fallbackY: number,
-): [number, number] {
+function readHudTarget(elementId: string, canvasRect: DOMRect): [number, number] | null {
   const el = document.getElementById(elementId);
   if (!el) {
-    return [fallbackX, fallbackY];
+    return null;
   }
   const rect = el.getBoundingClientRect();
   if (rect.width <= 0 && rect.height <= 0) {
-    return [fallbackX, fallbackY];
+    return null;
   }
   return [
     rect.left + rect.width * 0.5 - canvasRect.left,

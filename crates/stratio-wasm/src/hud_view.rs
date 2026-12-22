@@ -60,11 +60,22 @@ pub struct SelectedCardView {
     pub upgrade_essence: f32,
     pub can_repair: bool,
     pub is_repairing: bool,
+    pub has_sell: bool,
     pub can_sell: bool,
     pub sell_energy: f32,
     pub sell_essence: f32,
     pub barracks: Option<BarracksCardView>,
     pub turret: Option<TurretCardView>,
+}
+
+/// Структурированные итоги матча для экрана Game Over (без строкового парсинга в TS).
+#[derive(Tsify, Serialize)]
+pub struct GameOverView {
+    pub killer: String,
+    pub score: u32,
+    pub survival_sec: u32,
+    pub kills: u32,
+    pub buildings_destroyed: u32,
 }
 
 /// Полная сводка состояния HUD (читается в `hud/bridge.ts` одним вызовом раз в 120 мс).
@@ -102,7 +113,7 @@ pub struct UiState {
     pub server_tick: u32,
     pub entities_count: u32,
     pub leaderboard_text: String,
-    pub game_over_text: Option<String>,
+    pub game_over: Option<GameOverView>,
 }
 
 /// Собирает актуальный срез `UiState` из `ClientState`.
@@ -183,8 +194,14 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         .collect::<Vec<_>>()
         .join("\n");
 
-    let game_over_text = match &s.net.session {
-        NetSession::GameOver(text) => Some(text.clone()),
+    let game_over = match &s.net.session {
+        NetSession::GameOver(data) => Some(GameOverView {
+            killer: data.killer.clone(),
+            score: data.score,
+            survival_sec: data.survival_sec,
+            kills: data.kills,
+            buildings_destroyed: data.buildings_destroyed,
+        }),
         _ => None,
     };
 
@@ -223,7 +240,7 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
         server_tick: s.net.data.server_tick,
         entities_count,
         leaderboard_text,
-        game_over_text,
+        game_over,
     }
 }
 
@@ -242,6 +259,7 @@ fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedC
         Err(_) => (0.0, 0.0, false),
     };
 
+    let has_sell = b.kind != BuildingKind::Hq;
     let sell_preview = building::check_base_action(
         &s.pred.base,
         &s.pred.economy,
@@ -284,6 +302,7 @@ fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedC
         upgrade_essence,
         can_repair,
         is_repairing: b.repair.is_some(),
+        has_sell,
         can_sell,
         sell_energy: sell_energy.floor(),
         sell_essence: sell_essence.floor(),

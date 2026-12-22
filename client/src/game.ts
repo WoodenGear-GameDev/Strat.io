@@ -66,6 +66,7 @@ export async function startMatch(
           inMatch = true;
           syncAll();
           setMatchUiVisible(rt, true);
+          rt.stage.setActive(true);
           hooks?.onReady?.();
           if (!settled) {
             settled = true;
@@ -129,11 +130,12 @@ async function initRuntime(): Promise<GameRuntime> {
   const minimapWrap = document.getElementById("minimap-wrap") as HTMLDivElement;
   const minimapCanvas = document.getElementById("minimap") as HTMLCanvasElement;
   const gameOverOverlay = document.getElementById("gameover-overlay") as HTMLDivElement;
-  btnReconnect.addEventListener("click", () => window.location.reload());
+  btnReconnect.addEventListener("click", respawnMatch);
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
   const arena = engine.arena_config();
   const stage = mountStage(app, engine, arena);
+  stage.setActive(false);
   const minimap = mountMinimap(minimapCanvas, arena);
   stage.setOnHudDirty(syncAll);
 
@@ -171,6 +173,7 @@ function setMatchUiVisible(rt: GameRuntime, visible: boolean): void {
 
 function returnToLobby(openRegister: boolean): void {
   inMatch = false;
+  runtime?.stage.setActive(false);
   socket?.close();
   socket = null;
   if (runtime) setMatchUiVisible(runtime, false);

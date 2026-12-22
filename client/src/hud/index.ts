@@ -76,27 +76,17 @@ export function mountHudPanel(actions: HudActions): HudBridge {
       syncTacticalBar(s);
       syncToolbar(s);
 
-      gameOverOverlay.hidden = !s.game_over_text;
-      if (s.game_over_text) {
-        const parsed = parseGameOverStats(s.game_over_text);
-        setText(goScoreEl, parsed.score);
-        setText(goTimeEl, parsed.time);
-        setText(goKillsEl, parsed.kills);
+      gameOverOverlay.hidden = !s.game_over;
+      if (s.game_over) {
+        const go = s.game_over;
+        setText(goScoreEl, go.score.toLocaleString("ru-RU"));
+        const sec = Math.max(0, go.survival_sec);
+        setText(goTimeEl, `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`);
+        setText(goKillsEl, String(go.kills));
         goGuestCta.hidden = !(actions.isGuest?.() ?? false);
       }
     },
   };
-}
-
-function parseGameOverStats(raw: string): { score: string; time: string; kills: string } {
-  const scoreMatch = raw.match(/Очки:\s*(\d+)/);
-  const killsMatch = raw.match(/Убийств:\s*(\d+)/);
-  const timeMatch = raw.match(/Время:\s*(\d+)/);
-  const score = scoreMatch ? Number(scoreMatch[1]).toLocaleString("ru-RU") : "0";
-  const kills = killsMatch ? killsMatch[1] : "0";
-  const sec = timeMatch ? Math.max(0, Number(timeMatch[1])) : 0;
-  const time = `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
-  return { score, time, kills };
 }
 
 /** Обновляет `textContent` только при фактическом изменении строки (`prev !== next`). */

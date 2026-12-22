@@ -23,12 +23,22 @@ const MAX_PENDING_FX_EVENTS: usize = 128;
 const TELEPORT_SNAP_JUMP_DIST: f32 = 120.0;
 const TELEPORT_DONE_MIN_DIST: f32 = 40.0;
 
+/// Итоговая статистика завершённого матча (хранится структурированно для экрана Game Over).
+#[derive(Clone)]
+pub struct GameOverData {
+    pub killer: String,
+    pub score: u32,
+    pub survival_sec: u32,
+    pub kills: u32,
+    pub buildings_destroyed: u32,
+}
+
 /// Конечный автомат сетевой сессии (команды разрешены только в `Active`).
 pub enum NetSession {
     Disconnected,
     Joining,
     Active { player_id: u32, centered_once: bool },
-    GameOver(String),
+    GameOver(GameOverData),
 }
 
 /// Состояние Гиперпрыжка базы на клиенте (для мгновенного отклика при пинге `200+` мс).
@@ -192,7 +202,7 @@ impl NetClient {
     pub fn on_disconnect(&mut self, balance: &BalanceConfig) {
         // Сервер закрывает WS сразу после `GameOver` — сохраняем экран итогов матча.
         let next = match std::mem::replace(&mut self.session, NetSession::Disconnected) {
-            NetSession::GameOver(text) => NetSession::GameOver(text),
+            NetSession::GameOver(data) => NetSession::GameOver(data),
             _ => NetSession::Disconnected,
         };
         self.reset_state(next, balance);
@@ -300,10 +310,14 @@ impl NetClient {
                 PacketOutcome::default()
             }
             ServerMsg::GameOver { score, survival_sec, kills, buildings_destroyed, killer_name } => {
-                let killer = killer_name.as_deref().unwrap_or("Арена");
-                self.session = NetSession::GameOver(format!(
-                    "Ядро уничтожено ({killer})\nОчки: {score} | Убийств: {kills} | Модулей: {buildings_destroyed} | Время: {survival_sec} с"
-                ));
+                let killer = killer_name.unwrap_or_else(|| "Арена".to_string());
+                self.session = NetSession::GameOver(GameOverData {
+                    killer,
+                    score,
+                    survival_sec,
+                    kills,
+                    buildings_destroyed,
+                });
                 PacketOutcome { changed: true, ..PacketOutcome::default() }
             }
             ServerMsg::ActionError { seq, code } => {
