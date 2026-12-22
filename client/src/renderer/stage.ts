@@ -14,7 +14,7 @@ import type {
 import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
-import { drawAttractors, drawCrystals, FxState } from "./fx";
+import { drawAttractors, drawCrystals, drawNearestBeaconIndicator, FxState } from "./fx";
 import { getPlayerTheme } from "./palette";
 import { drawDashedCircle, scalePoly } from "./primitives";
 
@@ -51,6 +51,7 @@ class GameStage implements StageHandle {
   private readonly routeLayer = new Graphics();
   private readonly dronesLayer = new Graphics();
   private readonly fxLayer = new Graphics();
+  private readonly attractorsLayer = new Graphics();
   private readonly hudFxLayer = new Graphics();
   private readonly hoverLayer = new Graphics();
   private readonly labelsLayer = new Container();
@@ -70,7 +71,7 @@ class GameStage implements StageHandle {
   constructor(
     private readonly app: Application,
     private readonly engine: ClientApp,
-    arena: ArenaConfigView,
+    private readonly arena: ArenaConfigView,
   ) {
     this.unitHex = engine.unit_hex_vertices();
     this.unitRhombuses = [0, 1, 2].map((s) => engine.unit_rhombus_vertices(s));
@@ -86,7 +87,13 @@ class GameStage implements StageHandle {
       this.fxLayer,
       this.labelsLayer,
     );
-    this.topWorld.addChild(borderLayer, this.routeLayer, this.hoverLayer, this.toolBadgeLayer);
+    this.topWorld.addChild(
+      borderLayer,
+      this.attractorsLayer,
+      this.routeLayer,
+      this.hoverLayer,
+      this.toolBadgeLayer,
+    );
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
   }
@@ -243,9 +250,20 @@ class GameStage implements StageHandle {
 
     this.fxLayer.clear();
     drawCrystals(this.fxLayer, frame.crystals, frame.anim_time);
-    drawAttractors(this.fxLayer, frame.attractors);
     this.fxState.draw(this.fxLayer, frame.shields, frame.teleport, frame.vision_circles);
+    this.attractorsLayer.clear();
+    drawAttractors(this.attractorsLayer, frame.attractors, this.arena, frame.anim_time);
     this.fxState.drawHudParticles(this.hudFxLayer);
+    drawNearestBeaconIndicator(
+      this.hudFxLayer,
+      frame.attractors,
+      offset_x,
+      offset_y,
+      zoom,
+      this.app.screen.width,
+      this.app.screen.height,
+      frame.anim_time,
+    );
 
     this.fogOverlay.draw(
       this.app.screen.width,

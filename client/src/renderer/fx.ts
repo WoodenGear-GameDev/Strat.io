@@ -7,6 +7,7 @@
  */
 import type { Graphics } from "pixi.js";
 import type {
+  ArenaConfigView,
   AttractorView,
   CrystalView,
   DroneView,
@@ -17,7 +18,13 @@ import type {
   TeleportView,
 } from "../wasm-pkg/stratio_wasm";
 import { ATTRACTOR_RING_COLORS_HEX, getPlayerTheme } from "./palette";
-import { drawDashedCircle, drawDashedSegment, drawHpBar, drawProgressArc } from "./primitives";
+import {
+  drawDashedCircle,
+  drawDashedSegment,
+  drawHpBar,
+  drawProgressArc,
+  regularPoly,
+} from "./primitives";
 
 interface Tracer {
   fromX: number;
@@ -68,25 +75,216 @@ const WEAPON_STYLES: ReadonlyArray<{ color: number; width: number }> = [
   { color: 0xe09f5a, width: 1.6 }, // 3: Стрелок
 ];
 
-/** Рисует разрушаемые PvE-Аттракторы и их 20-секундные телеграфы в переданный `Graphics`. */
-export function drawAttractors(g: Graphics, attractors: ReadonlyArray<AttractorView>): void {
+/** Рисует разрушаемые PvE-Аттракторы (маяки-ромбы) над туманом войны, их волны по кольцу и таймеры подготовки. */
+export function drawAttractors(
+  g: Graphics,
+  attractors: ReadonlyArray<AttractorView>,
+  arena: ArenaConfigView,
+  animTime: number,
+): void {
   for (const a of attractors) {
     const color = ATTRACTOR_RING_COLORS_HEX[a.ring] ?? ATTRACTOR_RING_COLORS_HEX[0];
-    if (a.telegraph_progress > 0) {
-      g.circle(a.x, a.y, a.radius * 1.45)
-        .stroke({ width: 2.5, color, alpha: 0.75 })
-        .circle(a.x, a.y, Math.max(4, a.radius * a.telegraph_progress))
-        .fill({ color, alpha: 0.28 })
-        .stroke({ width: 2, color: 0xffffff, alpha: 0.65 });
+    const isTelegraph = a.telegraph_progress > 0;
+    const [rInner, rOuter] =
+      a.ring === 0
+        ? [0, arena.ring1_radius]
+        : a.ring === 1
+          ? [arena.ring1_radius, arena.ring2_radius]
+          : [arena.ring2_radius, arena.map_radius];
+
+    // Две мягкие волны со сдвигом фазы 0.5, аккуратно обрезанные по границам кольца маяка.
+    const period = isTelegraph ? 2.2 : 3.6;
+    const maxWaveR = isTelegraph ? 2200 : 2600;
+    for (const offset of [0, 0.5]) {
+      const phase = (((animTime / period) + offset) % 1 + 1) % 1;
+      const alpha = (1 - phase) * (isTelegraph ? 0.24 : 0.16);
+      if (alpha <= 0.01) {
+        continue;
+      }
+      drawRingClippedWave(
+        g,
+        a.x,
+        a.y,
+        phase * maxWaveR,
+        rInner,
+        rOuter,
+        isTelegraph ? 2.4 : 1.8,
+        color,
+        alpha,
+      );
+    }
+
+    if (isTelegraph) {
+      const outerDiamond = regularPoly(a.x, a.y, a.radius, 4, -Math.PI / 2);
+      const innerDiamond = regularPoly(
+        a.x,
+        a.y,
+        Math.max(4, a.radius * a.telegraph_progress),
+        4,
+        -Math.PI / 2,
+      );
+      g.poly(outerDiamond)
+        .fill({ color: 0x0e1013, alpha: 0.55 })
+        .stroke({ width: 2.5, color, alpha: 0.65 });
+      g.poly(innerDiamond).fill({ color, alpha: 0.24 });
+
+      // Тёмный трек и дуга-таймер вокруг маяка (без Graphics.arc()).
+      g.circle(a.x, a.y, a.radius * 1.4).stroke({ width: 3.5, color: 0x0e1013, alpha: 0.72 });
+      drawProgressArc(g, a.x, a.y, a.radius * 1.4, a.telegraph_progress, 3, color, 0.9);
     } else {
-      g.circle(a.x, a.y, a.radius)
-        .fill({ color, alpha: 0.35 })
-        .stroke({ width: 3.5, color, alpha: 0.95 })
-        .circle(a.x, a.y, a.radius * 0.48)
-        .fill({ color: 0xffffff, alpha: 0.85 });
+      const breath = 1 + 0.045 * Math.sin(animTime * 2.4);
+      const outerDiamond = regularPoly(a.x, a.y, a.radius * breath, 4, -Math.PI / 2);
+      const coreDiamond = regularPoly(a.x, a.y, a.radius * 0.45, 4, -Math.PI / 2);
+
+      g.poly(outerDiamond).stroke({ width: 5.5, color: 0x0e1013, alpha: 0.88 });
+      g.poly(outerDiamond)
+        .fill({ color, alpha: 0.38 })
+        .stroke({ width: 3, color, alpha: 0.95 });
+      g.poly(coreDiamond).fill({ color: 0xffffff, alpha: 0.88 });
 
       drawHpBar(g, a.x, a.y - a.radius - 12, a.radius * 2.1, 5, a.hp_ratio, color, 0x0f172a, 0.85);
     }
+  }
+}
+
+/** Рисует компактный маркер (ромб + шеврон) ближайшего маяка на краю экрана вне границ HUD. */
+export function drawNearestBeaconIndicator(
+  g: Graphics,
+  attractors: ReadonlyArray<AttractorView>,
+  offsetX: number,
+  offsetY: number,
+  zoom: number,
+  screenW: number,
+  screenH: number,
+  animTime: number,
+): void {
+  if (attractors.length === 0) {
+    return;
+  }
+
+  const cx = screenW * 0.5;
+  const cy = screenH * 0.5;
+  let nearest: AttractorView | null = null;
+  let bestDistSq = Infinity;
+  let nearestSx = 0;
+  let nearestSy = 0;
+
+  for (const a of attractors) {
+    const sx = a.x * zoom + offsetX;
+    const sy = a.y * zoom + offsetY;
+    const dx = sx - cx;
+    const dy = sy - cy;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < bestDistSq) {
+      bestDistSq = distSq;
+      nearest = a;
+      nearestSx = sx;
+      nearestSy = sy;
+    }
+  }
+
+  if (!nearest) {
+    return;
+  }
+
+  // Если маяк уже в пределах экрана — маркер не нужен.
+  if (
+    nearestSx >= 24 &&
+    nearestSx <= screenW - 24 &&
+    nearestSy >= 24 &&
+    nearestSy <= screenH - 24
+  ) {
+    return;
+  }
+
+  const dx = nearestSx - cx;
+  const dy = nearestSy - cy;
+  const padX = 28;
+  const padTop = 76;
+  const padBottom = 156;
+  const minX = padX;
+  const maxX = Math.max(padX, screenW - padX);
+  const minY = padTop;
+  const maxY = Math.max(padTop, screenH - padBottom);
+
+  // Проецируем луч из центра экрана к маяку на прямоугольник безопасной зоны HUD.
+  let tMin = Infinity;
+  if (dx > 0.001) tMin = Math.min(tMin, (maxX - cx) / dx);
+  else if (dx < -0.001) tMin = Math.min(tMin, (minX - cx) / dx);
+  if (dy > 0.001) tMin = Math.min(tMin, (maxY - cy) / dy);
+  else if (dy < -0.001) tMin = Math.min(tMin, (minY - cy) / dy);
+  if (!Number.isFinite(tMin) || tMin <= 0) {
+    return;
+  }
+
+  const ix = Math.max(minX, Math.min(maxX, cx + dx * tMin));
+  const iy = Math.max(minY, Math.min(maxY, cy + dy * tMin));
+  const ang = Math.atan2(dy, dx);
+  const cos = Math.cos(ang);
+  const sin = Math.sin(ang);
+  const color = ATTRACTOR_RING_COLORS_HEX[nearest.ring] ?? ATTRACTOR_RING_COLORS_HEX[0];
+  const alpha =
+    nearest.telegraph_progress > 0 ? 0.55 + 0.45 * Math.abs(Math.sin(animTime * 4.0)) : 0.95;
+
+  const diamond = regularPoly(ix, iy, 7, 4, -Math.PI / 2);
+  g.poly(diamond)
+    .fill({ color: 0x0e1013, alpha: alpha * 0.9 })
+    .stroke({ width: 3.5, color: 0x0e1013, alpha: alpha * 0.9 });
+  g.poly(diamond)
+    .fill({ color, alpha: alpha * 0.85 })
+    .stroke({ width: 1.8, color: 0xffffff, alpha: alpha * 0.9 });
+
+  // Наружная стрелка-шеврон в направлении маяка на расстоянии 10 px от центра ромба.
+  const tipX = ix + cos * 15;
+  const tipY = iy + sin * 15;
+  const baseX = ix + cos * 10;
+  const baseY = iy + sin * 10;
+  const px = -sin * 5;
+  const py = cos * 5;
+  g.moveTo(baseX + px, baseY + py)
+    .lineTo(tipX, tipY)
+    .lineTo(baseX - px, baseY - py)
+    .stroke({ width: 3.5, color: 0x0e1013, alpha: alpha * 0.85, cap: "round", join: "round" });
+  g.moveTo(baseX + px, baseY + py)
+    .lineTo(tipX, tipY)
+    .lineTo(baseX - px, baseY - py)
+    .stroke({ width: 2, color, alpha, cap: "round", join: "round" });
+}
+
+/** Рисует круговую волну радиуса `radius` с обрезкой отрезков по кольцу `[rInner, rOuter]` без `.arc()`/`.cut()`. */
+function drawRingClippedWave(
+  g: Graphics,
+  cx: number,
+  cy: number,
+  radius: number,
+  rInner: number,
+  rOuter: number,
+  width: number,
+  color: number,
+  alpha: number,
+): void {
+  const steps = 80;
+  let penDown = false;
+  let hasSegment = false;
+  for (let i = 0; i <= steps; i += 1) {
+    const ang = (i * Math.PI * 2) / steps;
+    const px = cx + Math.cos(ang) * radius;
+    const py = cy + Math.sin(ang) * radius;
+    const dist = Math.hypot(px, py);
+    if (dist >= rInner && dist <= rOuter) {
+      if (!penDown) {
+        g.moveTo(px, py);
+        penDown = true;
+      } else {
+        g.lineTo(px, py);
+        hasSegment = true;
+      }
+    } else {
+      penDown = false;
+    }
+  }
+  if (hasSegment) {
+    g.stroke({ width, color, alpha, join: "round" });
   }
 }
 
