@@ -20,7 +20,7 @@ impl AiState {
     pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         Self {
             director: director::DirectorState::new(balance),
-            pvp: pvp_bot::PvpBotState::with_seed(match_seed),
+            pvp: pvp_bot::PvpBotState::with_seed(balance, match_seed),
         }
     }
 

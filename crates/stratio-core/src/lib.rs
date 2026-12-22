@@ -6,6 +6,7 @@
 pub mod ai;
 pub mod arena;
 pub mod building;
+pub mod collisions;
 pub mod combat;
 pub mod command;
 pub mod config;
@@ -15,6 +16,7 @@ pub mod grid;
 pub mod movement;
 pub(crate) mod orders;
 pub mod pve;
+pub mod spatial;
 pub mod targeting;
 pub mod tick;
 pub mod types;

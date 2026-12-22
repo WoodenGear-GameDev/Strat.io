@@ -342,7 +342,7 @@ fn broadcast_snapshots(
     if clients.is_empty() {
         return;
     }
-    let global = visibility::collect_global_markers(world);
+    let global = visibility::collect_global_markers(world, balance);
     for (&player_id, session) in clients {
         let Some(snap) = visibility::build_player_snapshot(
             player_id,

@@ -9,6 +9,9 @@ ring1_radius = 2600.0
 ring2_radius = 3800.0
 map_radius = 5800.0
 
+# Размер ячейки пространственной сетки `SpatialGrid` в мировых пикселях.
+spatial_cell_size = 200.0
+
 # Дополнительный обзор базы поверх диска зоны Ядра (`arena::zone_radius`).
 base_vision_extra = 360.0
 

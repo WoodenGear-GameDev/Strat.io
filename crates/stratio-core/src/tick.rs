@@ -2,6 +2,7 @@
 //! Координирует подсистемы `pve`, `building`, `movement`, `drone`, `combat` и `vision` над `WorldState`.
 
 use crate::building::{self, BaseGrid};
+use crate::collisions;
 use crate::combat::{self, HitAttribution, HitTarget, StaticDamageHit};
 use crate::config::BalanceConfig;
 use crate::drone;
@@ -75,14 +76,15 @@ pub fn phase_economy(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfi
     }
 }
 
-/// Фаза 3: движение баз (Движки, гравитация колец, Гиперпрыжок, скольжение дисками),
-/// выталкивание кристаллов, автовозврат отряда в `R_dock`, руление дронов, давление колец и щиты.
+/// Фаза 3: движение баз (Движки, гравитация колец, Гиперпрыжок, коллизии баз),
+/// автовозврат отряда в `R_dock`, руление дронов, давление колец и единое разрешение коллизий юнитов.
 pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConfig) {
     movement::step_base_movements(
         &mut world.bases,
         &mut world.drones.items,
         &world.attractors.items,
-        &mut world.crystals.items,
+        &world.crystals.items,
+        &mut world.spatial.colliders,
         dt_sec,
         balance,
     );
@@ -98,12 +100,22 @@ pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConf
         &world.bases,
         &world.attractors.items,
         &world.crystals.items,
+        &mut world.spatial.drones,
+        &mut world.spatial.crystals,
         world.tick as f32 * dt_sec,
         dt_sec,
         balance,
     );
     drone::step_ring_pressure(&mut world.drones.items, &world.bases, dt_sec, balance);
-    combat::push_drones_out_of_shields(&world.bases, &mut world.drones.items, balance);
+    collisions::resolve_unit_collisions(
+        &mut world.bases,
+        &mut world.drones.items,
+        &world.attractors.items,
+        &mut world.crystals.items,
+        &mut world.spatial.colliders,
+        dt_sec,
+        balance,
+    );
 }
 
 /// Фаза 4: единый тик КД дронов + бой (`hitscan` и контактный `melee` по дронам и статичным целям).
@@ -126,10 +138,28 @@ pub fn phase_combat(
         &world.crystals.items,
         balance,
     );
+
+    // Собираем сетки дронов и статичных целей один раз на всю фазу боя (`hitscan` + `melee`).
+    world.spatial.drones.clear();
+    for (idx, d) in world.drones.items.iter().enumerate() {
+        if d.hp > 0.0 {
+            world
+                .spatial
+                .drones
+                .insert(idx, d.x, d.y, balance.drones.spec(d.kind).radius);
+        }
+    }
+    world.spatial.statics.clear();
+    for (idx, t) in static_targets.iter().enumerate() {
+        world.spatial.statics.insert(idx, t.x, t.y, t.radius);
+    }
+
     let (shots, mut hits, mut static_hits) = combat::step_hitscan(
         &mut world.bases,
         &mut world.drones.items,
         &mut static_targets,
+        &world.spatial.drones,
+        &world.spatial.statics,
         dt_sec,
         balance,
         events.as_deref_mut(),
@@ -138,6 +168,8 @@ pub fn phase_combat(
         &world.bases,
         &mut world.drones.items,
         &mut static_targets,
+        &world.spatial.drones,
+        &world.spatial.statics,
         balance,
         events,
     );

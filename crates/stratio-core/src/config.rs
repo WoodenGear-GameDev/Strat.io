@@ -50,6 +50,8 @@ pub struct WorldConfig {
     pub ring2_radius: f32,
     /// Внешняя граница Кольца 3 и всей круглой арены (`balance.json: map_radius`).
     pub map_radius: f32,
+    /// Размер ячейки пространственной сетки `SpatialGrid` в мировых пикселях.
+    pub spatial_cell_size: f32,
     /// Дополнительный радиус обзора базы сверх диска зоны (`balance.json: base_vision_extra`).
     pub base_vision_extra: f32,
     /// Скорость пана камеры с клавиатуры (`WASD` / Стрелки) в пикселях/сек (`balance.json: camera_wasd_speed`).

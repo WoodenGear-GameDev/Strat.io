@@ -9,6 +9,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::economy::EconomyState;
+use crate::spatial::SpatialScratch;
 use crate::types::ParticipantKind;
 use stratio_types::RewardKind;
 
@@ -104,6 +105,7 @@ pub struct WorldState {
     pub combat: CombatState,
     pub attractors: AttractorState,
     pub crystals: CrystalState,
+    pub(crate) spatial: SpatialScratch,
 }
 
 impl WorldState {
@@ -117,6 +119,7 @@ impl WorldState {
         arena::next_u64(&mut rng);
         let attractors = AttractorState::new(balance);
         let crystals = CrystalState::new(balance, &mut rng);
+        let spatial = SpatialScratch::new(w.map_radius, w.spatial_cell_size);
         Self {
             tick: 0,
             rng,
@@ -127,6 +130,7 @@ impl WorldState {
             combat: CombatState::default(),
             attractors,
             crystals,
+            spatial,
         }
     }
 

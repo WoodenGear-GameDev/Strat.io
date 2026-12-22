@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
+use crate::spatial::SpatialGrid;
 use crate::targeting::{self, CombatTarget, DroneCombatMode, StaticTarget};
 use stratio_types::{DroneKind, SlotId, StaticTargetRef, TargetSlot, TurretMode, WeaponType};
 use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
@@ -55,11 +56,14 @@ struct HitscanShotSpec {
 }
 
 /// Выполняет фазу `hitscan`-стрельбы всех Турелей и дронов-Стрелков на шаге `dt_sec`.
-/// Бой работает с плоским срезом `static_targets` и возвращает `static_hits` без прямой мутации целей.
+/// Бой работает с плоским срезом `static_targets` и готовыми сетками `SpatialGrid` без прямой мутации целей.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_hitscan(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     static_targets: &mut [StaticTarget],
+    drone_grid: &SpatialGrid<usize>,
+    static_grid: &SpatialGrid<usize>,
     dt_sec: f32,
     balance: &BalanceConfig,
     mut events: Option<&mut Vec<CoreEvent>>,
@@ -67,6 +71,7 @@ pub(crate) fn step_hitscan(
     let mut shots = Vec::new();
     let mut hits = Vec::new();
     let mut static_hits = Vec::new();
+    let mut query_buf = Vec::new();
 
     // 1. За один проход тикаем перезарядку Турелей без промежуточных аллокаций.
     let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
@@ -107,6 +112,9 @@ pub(crate) fn step_hitscan(
             bases,
             drones,
             static_targets,
+            drone_grid,
+            static_grid,
+            &mut query_buf,
             balance,
         ) else {
             continue;
@@ -139,6 +147,8 @@ pub(crate) fn step_hitscan(
             },
             drones,
             static_targets,
+            drone_grid,
+            &mut query_buf,
             &mut hits,
             &mut static_hits,
             events.as_deref_mut(),
@@ -184,6 +194,9 @@ pub(crate) fn step_hitscan(
             bases,
             drones,
             static_targets,
+            drone_grid,
+            static_grid,
+            &mut query_buf,
             balance,
         ) else {
             continue;
@@ -202,6 +215,8 @@ pub(crate) fn step_hitscan(
             },
             drones,
             static_targets,
+            drone_grid,
+            &mut query_buf,
             &mut hits,
             &mut static_hits,
             events.as_deref_mut(),
@@ -272,7 +287,7 @@ pub(super) fn apply_drone_damage(
     pos
 }
 
-/// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)`.
+/// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)` через `SpatialGrid`.
 #[allow(clippy::too_many_arguments)]
 fn apply_turret_splash(
     attacker_id: u32,
@@ -283,13 +298,16 @@ fn apply_turret_splash(
     splash_dmg: f32,
     skip_drone_idx: Option<usize>,
     drones: &mut [Drone],
+    drone_grid: &SpatialGrid<usize>,
+    query_buf: &mut Vec<usize>,
     hits: &mut Vec<HitAttribution>,
     mut events: Option<&mut Vec<CoreEvent>>,
 ) {
     if splash_radius <= 0.0 || splash_dmg <= 0.0 {
         return;
     }
-    for idx in 0..drones.len() {
+    drone_grid.query_circle(cx, cy, splash_radius, query_buf);
+    for &idx in query_buf.iter() {
         let d = &drones[idx];
         if d.owner_id == attacker_id || d.hp <= 0.0 || skip_drone_idx == Some(idx) {
             continue;
@@ -347,10 +365,13 @@ pub(super) fn apply_static_damage(
     (target.x, target.y)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_hitscan_damage(
     shot: HitscanShotSpec,
     drones: &mut [Drone],
     static_targets: &mut [StaticTarget],
+    drone_grid: &SpatialGrid<usize>,
+    query_buf: &mut Vec<usize>,
     hits: &mut Vec<HitAttribution>,
     static_hits: &mut Vec<StaticDamageHit>,
     mut events: Option<&mut Vec<CoreEvent>>,
@@ -390,6 +411,8 @@ fn apply_hitscan_damage(
             shot.base_damage * shot.splash_dmg_ratio,
             skip_drone_idx,
             drones,
+            drone_grid,
+            query_buf,
             hits,
             events,
         );

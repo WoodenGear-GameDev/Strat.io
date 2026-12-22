@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
+use crate::spatial::SpatialGrid;
 use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::vision::{self, VisionArea};
 use crate::world::{DroneState, PlayerBase, WorldState};
@@ -98,26 +99,31 @@ pub struct BotView<'a> {
     pub red_fog: Vec<Point>,
 }
 
-/// Строит честный срез `BotView` для бота `me` и обновляет его память `seen_bases`.
+/// Строит честный срез `BotView` для бота `me` поверх единого `vision::collect_visible_world`
+/// и обновляет его память `seen_bases`.
 pub fn build_view<'a>(
     world: &WorldState,
     me: &'a PlayerBase,
+    drone_grid: &SpatialGrid<usize>,
+    crystal_grid: &SpatialGrid<usize>,
     seen_bases: &mut BTreeMap<u32, SeenBase>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> BotView<'a> {
-    let vision_areas = vision::collect_player_vision(
-        me.id,
-        me.x,
-        me.y,
-        &me.grid,
-        &world.drones.items,
+    let pad = balance.world.server_fog_pad;
+    let visible = vision::collect_visible_world(me.id, world, drone_grid, crystal_grid, balance)
+        .expect("база живого PvP-бота должна присутствовать в world.bases");
+    let (my_drones, enemy_drones) = split_visible_drones(world, me.id, &visible.drone_indices);
+    let visible_bases = collect_visible_bases(
+        world,
+        me,
+        &visible.base_ids,
+        &enemy_drones,
+        &visible.vision,
+        pad,
         balance,
     );
-    let pad = balance.world.server_fog_pad;
-    let (my_drones, enemy_drones) = collect_visible_drones(world, me.id, &vision_areas, pad);
-    let visible_bases = collect_visible_bases(world, me, &enemy_drones, &vision_areas, pad, balance);
-    update_seen_bases(world, &visible_bases, &vision_areas, pad, seen_bases, dt_sec, balance);
+    update_seen_bases(world, &visible_bases, &visible.vision, pad, seen_bases, dt_sec, balance);
 
     let attractors = world
         .attractors
@@ -132,15 +138,16 @@ pub fn build_view<'a>(
             is_active: a.is_active(),
         })
         .collect();
-    let crystals = world
-        .crystals
-        .items
+    let crystals = visible
+        .crystal_indices
         .iter()
-        .filter(|c| c.hp > 0.0 && vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision_areas))
-        .map(|c| VisibleCrystal {
-            id: c.id,
-            pos: Point { x: c.x, y: c.y },
-            is_large: c.is_large,
+        .map(|&idx| {
+            let c = &world.crystals.items[idx];
+            VisibleCrystal {
+                id: c.id,
+                pos: Point { x: c.x, y: c.y },
+                is_large: c.is_large,
+            }
         })
         .collect();
     let red_fog = world
@@ -152,7 +159,7 @@ pub fn build_view<'a>(
 
     BotView {
         me,
-        vision: vision_areas,
+        vision: visible.vision,
         my_drones,
         enemy_drones,
         visible_bases,
@@ -178,16 +185,16 @@ pub fn turret_power_of_level(level: u8, balance: &BalanceConfig) -> f32 {
     balance.ai.tactics.turret_power[idx]
 }
 
-/// Собирает всех своих дронов и только видимых вражеских дронов (`vision + pad`).
-fn collect_visible_drones(
+/// Делит уже отфильтрованные `visible.drone_indices` на своих и вражеских дронов.
+fn split_visible_drones(
     world: &WorldState,
     my_id: u32,
-    vision_areas: &[VisionArea],
-    pad: f32,
+    drone_indices: &[usize],
 ) -> (Vec<VisibleDrone>, Vec<VisibleDrone>) {
     let mut mine = Vec::new();
     let mut enemies = Vec::new();
-    for d in &world.drones.items {
+    for &idx in drone_indices {
+        let d = &world.drones.items[idx];
         let entry = VisibleDrone {
             owner_id: d.owner_id,
             kind: d.kind,
@@ -196,17 +203,18 @@ fn collect_visible_drones(
         };
         if d.owner_id == my_id {
             mine.push(entry);
-        } else if vision::is_point_visible(d.x, d.y, vision_areas, pad) {
+        } else {
             enemies.push(entry);
         }
     }
     (mine, enemies)
 }
 
-/// Собирает все чужие базы, у которых виден центр либо хотя бы один живой модуль.
+/// Собирает все чужие базы из отфильтрованного `visible_base_ids`, у которых виден центр либо хотя бы один живой модуль.
 fn collect_visible_bases(
     world: &WorldState,
     me: &PlayerBase,
+    visible_base_ids: &[u32],
     enemy_drones: &[VisibleDrone],
     vision_areas: &[VisionArea],
     pad: f32,
@@ -215,10 +223,13 @@ fn collect_visible_bases(
     let hex_size = balance.world.hex_size;
     let mut result = Vec::new();
 
-    for (&other_id, other) in &world.bases {
+    for &other_id in visible_base_ids {
         if other_id == me.id {
             continue;
         }
+        let Some(other) = world.bases.get(&other_id) else {
+            continue;
+        };
         let center_visible = vision::is_point_visible(other.x, other.y, vision_areas, pad);
         let mut visible_modules = Vec::new();
         let mut visible_turret_count = 0usize;

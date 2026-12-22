@@ -1,10 +1,9 @@
-//! Боевая система Stratio: выталкивание из щитов, `hitscan` (3 режима Турели + Стрелок),
+//! Боевая система Stratio: `hitscan` (3 режима Турели + Стрелок),
 //! контактный бой, разрушения, каскад и смерть Ядра (`docs/architecture.md` §6–§8).
 
 mod destroy;
 mod hitscan;
 mod melee;
-mod shields;
 
 use crate::config::BalanceConfig;
 use crate::world::RedFogSpot;
@@ -13,7 +12,6 @@ pub(crate) use destroy::resolve_destructions;
 pub use hitscan::{HitAttribution, StaticDamageHit};
 pub(crate) use hitscan::{HitTarget, step_hitscan};
 pub(crate) use melee::step_melee;
-pub(crate) use shields::push_drones_out_of_shields;
 
 /// Обновляет и записывает пятна «красного тумана» по боевым попаданиям (без кристаллов).
 pub(crate) fn step_red_fog(

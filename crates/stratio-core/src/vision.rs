@@ -7,15 +7,24 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
+use crate::spatial::SpatialGrid;
 use stratio_types::BuildingKind;
-use crate::world::Drone;
+use crate::world::{Attractor, Drone, WorldState};
 
-/// Один круг обзора игрока (Ядро с бонусом Турелей, Узел или живой дрон).
+/// Один круг обзора игрока (Ядро с бонусом Турелей, Узел, живой дрон или активный маяк).
 #[derive(Clone, Copy)]
 pub struct VisionArea {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
+}
+
+/// Единый результат расчёта видимого мира для игрока или PvP-бота (только индексы/ID, без сетевых DTO).
+pub struct VisibleWorld {
+    pub vision: Vec<VisionArea>,
+    pub base_ids: Vec<u32>,
+    pub drone_indices: Vec<usize>,
+    pub crystal_indices: Vec<usize>,
 }
 
 /// Собирает круги обзора только от зданий базы (`Ядро + бонус Турелей` и `Узлы`).
@@ -74,6 +83,106 @@ pub fn collect_player_vision(
     areas
 }
 
+/// Добавляет круги подсветки всех активных маяков-Аттракторов поверх тумана войны.
+pub fn append_attractor_vision(
+    areas: &mut Vec<VisionArea>,
+    attractors: &[Attractor],
+    balance: &BalanceConfig,
+) {
+    let beacon_r = balance.pve.attractor.vision_radius;
+    for a in attractors {
+        if a.is_active() {
+            areas.push(VisionArea {
+                x: a.x,
+                y: a.y,
+                radius: beacon_r,
+            });
+        }
+    }
+}
+
+/// Единый сбор видимых баз, дронов и кристаллов для игрока или PvP-бота поверх готовых `SpatialGrid`.
+/// Возвращает `None`, если база `viewer_id` отсутствует в `world.bases`.
+pub fn collect_visible_world(
+    viewer_id: u32,
+    world: &WorldState,
+    drone_grid: &SpatialGrid<usize>,
+    crystal_grid: &SpatialGrid<usize>,
+    balance: &BalanceConfig,
+) -> Option<VisibleWorld> {
+    let my_base = world.bases.get(&viewer_id)?;
+    let pad = balance.world.server_fog_pad;
+
+    let mut vision = collect_player_vision(
+        viewer_id,
+        my_base.x,
+        my_base.y,
+        &my_base.grid,
+        &world.drones.items,
+        balance,
+    );
+    append_attractor_vision(&mut vision, &world.attractors.items, balance);
+
+    // 1. Базы: своя всегда видна; чужая — по кругу Вельцля с допуском `server_fog_pad`.
+    let mut base_ids = Vec::new();
+    for (&other_id, base) in &world.bases {
+        let is_own = other_id == viewer_id;
+        let welzl = base.grid.welzl();
+        if is_own
+            || is_circle_visible(
+                base.x + welzl.x,
+                base.y + welzl.y,
+                welzl.radius + pad,
+                &vision,
+            )
+        {
+            base_ids.push(other_id);
+        }
+    }
+
+    // 2. Дроны: отбор кандидатов через `drone_grid` по кругам обзора (+ свои дроны всегда входят в `vision`).
+    let mut query_buf = Vec::new();
+    let mut drone_candidates = Vec::new();
+    for v in &vision {
+        drone_grid.query_circle(v.x, v.y, v.radius + pad, &mut query_buf);
+        drone_candidates.extend_from_slice(&query_buf);
+    }
+    drone_candidates.sort_unstable();
+    drone_candidates.dedup();
+
+    let mut drone_indices = Vec::with_capacity(drone_candidates.len());
+    for idx in drone_candidates {
+        let d = &world.drones.items[idx];
+        if d.owner_id == viewer_id || is_circle_visible(d.x, d.y, pad, &vision) {
+            drone_indices.push(idx);
+        }
+    }
+
+    // 3. Живые кристаллы: отбор кандидатов через `crystal_grid` по кругам обзора.
+    let mut crystal_candidates = Vec::new();
+    for v in &vision {
+        crystal_grid.query_circle(v.x, v.y, v.radius + pad, &mut query_buf);
+        crystal_candidates.extend_from_slice(&query_buf);
+    }
+    crystal_candidates.sort_unstable();
+    crystal_candidates.dedup();
+
+    let mut crystal_indices = Vec::with_capacity(crystal_candidates.len());
+    for idx in crystal_candidates {
+        let c = &world.crystals.items[idx];
+        if c.hp > 0.0 && is_circle_visible(c.x, c.y, c.radius + pad, &vision) {
+            crystal_indices.push(idx);
+        }
+    }
+
+    Some(VisibleWorld {
+        vision,
+        base_ids,
+        drone_indices,
+        crystal_indices,
+    })
+}
+
 /// Проверяет попадание точки `(x, y)` в круги обзора игрока с допуском `pad`.
 pub fn is_point_visible(x: f32, y: f32, vision: &[VisionArea], pad: f32) -> bool {
     is_circle_visible(x, y, pad, vision)
@@ -81,7 +190,10 @@ pub fn is_point_visible(x: f32, y: f32, vision: &[VisionArea], pad: f32) -> bool
 
 /// Проверяет пересечение круга `(x, y, radius)` хотя бы с одним кругом обзора игрока.
 pub fn is_circle_visible(x: f32, y: f32, radius: f32, vision: &[VisionArea]) -> bool {
-    vision
-        .iter()
-        .any(|v| (x - v.x).hypot(y - v.y) <= v.radius + radius)
+    vision.iter().any(|v| {
+        let r = v.radius + radius;
+        let dx = x - v.x;
+        let dy = y - v.y;
+        dx * dx + dy * dy <= r * r
+    })
 }

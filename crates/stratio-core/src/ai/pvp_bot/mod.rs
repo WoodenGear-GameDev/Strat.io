@@ -17,6 +17,7 @@ use crate::arena;
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
+use crate::spatial::SpatialGrid;
 use crate::world::{SquadOrder, WorldState};
 
 use memory::{BotMemory, BuildTool, FocusArea};
@@ -26,19 +27,24 @@ use perception::BotView;
 /// Доменная соль потока случайности PvP-ботов (архетипы, фазовый сдвиг, углы разведки, ТП).
 const PVP_BOT_SALT: u64 = 0xD1B5_4A32_D192_ED03;
 
-/// Хранилище памяти всех живых PvP-ботов в комнате.
+/// Хранилище памяти всех живых PvP-ботов в комнате и переиспользуемых сеток видимости.
 pub struct PvpBotState {
     memories: HashMap<u32, BotMemory>,
     rng_seed: u64,
+    drone_grid: SpatialGrid<usize>,
+    crystal_grid: SpatialGrid<usize>,
 }
 
 impl PvpBotState {
-    pub fn with_seed(match_seed: u64) -> Self {
+    pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         let mut rng_seed = match_seed ^ PVP_BOT_SALT;
         arena::next_u64(&mut rng_seed);
+        let w = &balance.world;
         Self {
             memories: HashMap::new(),
             rng_seed,
+            drone_grid: SpatialGrid::new(w.map_radius, w.spatial_cell_size),
+            crystal_grid: SpatialGrid::new(w.map_radius, w.spatial_cell_size),
         }
     }
 
@@ -73,6 +79,18 @@ pub fn step(
         .collect();
     bot_ids.sort_unstable();
 
+    // Собираем сетки дронов и кристаллов один раз за тик для всех ботов (zero-alloc).
+    state.drone_grid.clear();
+    for (idx, d) in world.drones.items.iter().enumerate() {
+        state.drone_grid.insert(idx, d.x, d.y, 0.0);
+    }
+    state.crystal_grid.clear();
+    for (idx, c) in world.crystals.items.iter().enumerate() {
+        if c.hp > 0.0 {
+            state.crystal_grid.insert(idx, c.x, c.y, c.radius);
+        }
+    }
+
     let pacing = &balance.ai.pacing;
     for bot_id in bot_ids {
         let Some(base) = world.bases.get(&bot_id) else {
@@ -101,7 +119,15 @@ pub fn step(
             scout_angle: arena::next_unit_f32(&mut state.rng_seed) * TAU,
         });
 
-        let view = perception::build_view(world, base, &mut mem.seen_bases, dt_sec, balance);
+        let view = perception::build_view(
+            world,
+            base,
+            &state.drone_grid,
+            &state.crystal_grid,
+            &mut mem.seen_bases,
+            dt_sec,
+            balance,
+        );
         update_combat_readiness(&view, mem, dt_sec, balance);
         mem.barracks_adapt_timer_sec = (mem.barracks_adapt_timer_sec - dt_sec).max(0.0);
         mem.turret_mode_cooldown_sec = (mem.turret_mode_cooldown_sec - dt_sec).max(0.0);

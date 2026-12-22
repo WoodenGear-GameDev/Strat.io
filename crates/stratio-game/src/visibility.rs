@@ -5,7 +5,8 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
-use stratio_core::vision::{self, VisionArea};
+use stratio_core::spatial::SpatialGrid;
+use stratio_core::vision;
 use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
@@ -14,14 +15,16 @@ use stratio_protocol::{
 };
 use stratio_types::{DroneKind, DroneRole, TurretMode};
 
-/// Глобальные маркеры поверх тумана войны (вычисляются один раз за тик на всю комнату).
+/// Глобальные маркеры и пространственные сетки поверх тумана войны (вычисляются один раз за тик на всю комнату).
 pub struct GlobalMarkers {
     pub attractors: Vec<AttractorSnapshot>,
     pub red_fog: Vec<RedFogMarker>,
+    pub drone_grid: SpatialGrid<usize>,
+    pub crystal_grid: SpatialGrid<usize>,
 }
 
-/// Собирает глобальные маркеры (Аттракторы и красный туман) один раз за тик.
-pub fn collect_global_markers(world: &WorldState) -> GlobalMarkers {
+/// Собирает глобальные маркеры (Аттракторы, красный туман) и сетки дронов/кристаллов один раз за тик.
+pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> GlobalMarkers {
     let attractors = world
         .attractors
         .items
@@ -46,7 +49,27 @@ pub fn collect_global_markers(world: &WorldState) -> GlobalMarkers {
             y: spot.y,
         })
         .collect();
-    GlobalMarkers { attractors, red_fog }
+
+    let mut drone_grid =
+        SpatialGrid::new(balance.world.map_radius, balance.world.spatial_cell_size);
+    for (idx, d) in world.drones.items.iter().enumerate() {
+        drone_grid.insert(idx, d.x, d.y, 0.0);
+    }
+
+    let mut crystal_grid =
+        SpatialGrid::new(balance.world.map_radius, balance.world.spatial_cell_size);
+    for (idx, c) in world.crystals.items.iter().enumerate() {
+        if c.hp > 0.0 {
+            crystal_grid.insert(idx, c.x, c.y, c.radius);
+        }
+    }
+
+    GlobalMarkers {
+        attractors,
+        red_fog,
+        drone_grid,
+        crystal_grid,
+    }
 }
 
 /// Собирает персональный `WorldSnapshot` для игрока `player_id`,
@@ -60,50 +83,27 @@ pub fn build_player_snapshot(
 ) -> Option<WorldSnapshot> {
     let my_base = world.bases.get(&player_id)?;
     let pad = balance.world.server_fog_pad;
-
-    let mut vision = vision::collect_player_vision(
+    let visible = vision::collect_visible_world(
         player_id,
-        my_base.x,
-        my_base.y,
-        &my_base.grid,
-        &world.drones.items,
+        world,
+        &global.drone_grid,
+        &global.crystal_grid,
         balance,
-    );
-    let beacon_vision_r = balance.pve.attractor.vision_radius;
-    for a in &global.attractors {
-        if a.telegraph_remaining_sec <= 0.0 {
-            vision.push(VisionArea {
-                x: a.x,
-                y: a.y,
-                radius: beacon_vision_r,
-            });
+    )?;
+    let vision = &visible.vision;
+
+    // 1. Базы: своя всегда видна полностью; чужая — без приватных полей.
+    let mut visible_bases = Vec::with_capacity(visible.base_ids.len());
+    for &other_id in &visible.base_ids {
+        if let Some(base) = world.bases.get(&other_id) {
+            visible_bases.push(build_base_snapshot(base, other_id == player_id, balance));
         }
     }
 
-    // 1. Базы: своя всегда видна полностью; чужая — по кругу Вельцля, но без приватных полей.
-    let mut visible_bases = Vec::new();
-    for (&other_id, base) in &world.bases {
-        let is_own = other_id == player_id;
-        let welzl = base.grid.welzl();
-        let visible = is_own
-            || vision::is_circle_visible(
-                base.x + welzl.x,
-                base.y + welzl.y,
-                welzl.radius + pad,
-                &vision,
-            );
-        if visible {
-            visible_bases.push(build_base_snapshot(base, is_own, balance));
-        }
-    }
-
-    // 2. Дроны: свои всегда видны; чужие — только внутри кругов обзора.
-    let mut visible_drones = Vec::new();
-    for d in &world.drones.items {
-        let visible = d.owner_id == player_id || vision::is_circle_visible(d.x, d.y, pad, &vision);
-        if !visible {
-            continue;
-        }
+    // 2. Дроны: упаковываем уже отфильтрованные `visible.drone_indices`.
+    let mut visible_drones = Vec::with_capacity(visible.drone_indices.len());
+    for &idx in &visible.drone_indices {
+        let d = &world.drones.items[idx];
         let color_id = world.bases.get(&d.owner_id).map_or(0, |b| b.color_id);
         let role = if d.state.is_squad() {
             DroneRole::Squad
@@ -123,20 +123,21 @@ pub fn build_player_snapshot(
         });
     }
 
-    // 3. Кристаллы: только внутри кругов обзора (туман войны).
-    let visible_crystals: Vec<CrystalSnapshot> = world
-        .crystals
-        .items
+    // 3. Кристаллы: упаковываем уже отфильтрованные `visible.crystal_indices`.
+    let visible_crystals: Vec<CrystalSnapshot> = visible
+        .crystal_indices
         .iter()
-        .filter(|c| c.hp > 0.0 && vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision))
-        .map(|c| CrystalSnapshot {
-            id: c.id,
-            x: c.x,
-            y: c.y,
-            radius: c.radius,
-            hp: c.hp,
-            max_hp: c.max_hp,
-            is_large: c.is_large,
+        .map(|&idx| {
+            let c = &world.crystals.items[idx];
+            CrystalSnapshot {
+                id: c.id,
+                x: c.x,
+                y: c.y,
+                radius: c.radius,
+                hp: c.hp,
+                max_hp: c.max_hp,
+                is_large: c.is_large,
+            }
         })
         .collect();
 
@@ -160,8 +161,8 @@ pub fn build_player_snapshot(
         .last_hitscan_shots
         .iter()
         .filter(|s| {
-            vision::is_circle_visible(s.from_x, s.from_y, pad, &vision)
-                || vision::is_circle_visible(s.to_x, s.to_y, pad, &vision)
+            vision::is_circle_visible(s.from_x, s.from_y, pad, vision)
+                || vision::is_circle_visible(s.to_x, s.to_y, pad, vision)
         })
         .map(|s| HitscanShot {
             from_x: s.from_x,
@@ -177,7 +178,7 @@ pub fn build_player_snapshot(
         .combat
         .last_melee_hits
         .iter()
-        .filter(|m| vision::is_circle_visible(m.x, m.y, pad, &vision))
+        .filter(|m| vision::is_circle_visible(m.x, m.y, pad, vision))
         .map(|m| MeleeHit {
             drone_id: m.drone_id,
             dir_u8: m.dir_u8,

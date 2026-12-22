@@ -6,6 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::arena;
 use crate::config::BalanceConfig;
+use crate::spatial::SpatialGrid;
 use crate::targeting;
 use stratio_types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
@@ -18,7 +19,6 @@ const SQUAD_ORBIT_SINGLE_R: f32 = 52.0;
 const SQUAD_ORBIT_RAD_PER_SEC: f32 = 1.15;
 /// Повышенный потолок линейной скорости только при перестроении в орбите (на боевой `Approach` не влияет).
 const ORBIT_REFORM_SPEED_MULT: f32 = 1.4;
-const SEPARATION_PUSH_PER_SEC: f32 = 6.0;
 
 /// Единая цель движения одного дрона на текущем тике (либо орбита, либо сближение к цели).
 enum MoveGoal {
@@ -49,11 +49,14 @@ struct OrbitEntry {
 }
 
 /// Продвигает всех живых дронов комнаты на шаг `dt_sec`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_drones(
     drones: &mut [Drone],
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
     crystals: &[Crystal],
+    drone_grid: &mut SpatialGrid<usize>,
+    crystal_grid: &mut SpatialGrid<usize>,
     world_time_sec: f32,
     dt_sec: f32,
     balance: &BalanceConfig,
@@ -62,7 +65,22 @@ pub(crate) fn step_drones(
         return;
     }
 
+    drone_grid.clear();
+    for (idx, d) in drones.iter().enumerate() {
+        if d.hp > 0.0 {
+            drone_grid.insert(idx, d.x, d.y, balance.drones.spec(d.kind).radius);
+        }
+    }
+    crystal_grid.clear();
+    for (idx, c) in crystals.iter().enumerate() {
+        if c.hp > 0.0 {
+            crystal_grid.insert(idx, c.x, c.y, c.radius);
+        }
+    }
+
     let mut flow_cache = FlowCache::new();
+    let mut query_buf = Vec::new();
+    let mut ally_buf = Vec::new();
     let mut next_positions: Vec<(f32, f32)> = drones.iter().map(|d| (d.x, d.y)).collect();
     let mut orbit_groups: BTreeMap<(u32, bool, u8), Vec<OrbitEntry>> = BTreeMap::new();
 
@@ -101,6 +119,10 @@ pub(crate) fn step_drones(
             bases,
             attractors,
             crystals,
+            drone_grid,
+            crystal_grid,
+            &mut query_buf,
+            &mut ally_buf,
             balance,
         );
 
@@ -197,15 +219,6 @@ pub(crate) fn step_drones(
         drone.x = nx;
         drone.y = ny;
     }
-
-    apply_neighbor_separation(drones, dt_sec, balance);
-    apply_building_pushout(drones, bases, balance);
-
-    let map_radius = balance.world.map_radius;
-    for drone in drones.iter_mut() {
-        let max_r = (map_radius - balance.drones.spec(drone.kind).radius).max(1.0);
-        (drone.x, drone.y) = arena::clamp_to_radius(drone.x, drone.y, max_r);
-    }
 }
 
 /// Наносит урон от давления колец живым дронам вне иммунной зоны базы.
@@ -250,6 +263,7 @@ fn ring_intruder_tiers(drone: &Drone, base: &PlayerBase, balance: &BalanceConfig
 }
 
 /// Выбирает единую цель движения `MoveGoal` для дрона по его текущему приказу или роли гарнизона.
+#[allow(clippy::too_many_arguments)]
 fn pick_move_goal(
     drone: &Drone,
     base: &PlayerBase,
@@ -257,6 +271,10 @@ fn pick_move_goal(
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
     crystals: &[Crystal],
+    drone_grid: &SpatialGrid<usize>,
+    crystal_grid: &SpatialGrid<usize>,
+    query_buf: &mut Vec<usize>,
+    ally_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
 ) -> MoveGoal {
     let spec = balance.drones.spec(drone.kind);
@@ -282,6 +300,9 @@ fn pick_move_goal(
                 drones,
                 attractors,
                 crystals,
+                drone_grid,
+                crystal_grid,
+                query_buf,
                 balance,
             ) {
                 MoveGoal::Approach {
@@ -362,7 +383,17 @@ fn pick_move_goal(
             }
         }
         None => {
-            if let Some(goal) = targeting::find_garrison_goal(drone, base, drones, crystals, balance) {
+            if let Some(goal) = targeting::find_garrison_goal(
+                drone,
+                base,
+                drones,
+                crystals,
+                drone_grid,
+                crystal_grid,
+                query_buf,
+                ally_buf,
+                balance,
+            ) {
                 MoveGoal::Approach {
                     x: goal.x,
                     y: goal.y,
@@ -398,90 +429,4 @@ fn approach_stop_dist(kind: DroneKind, spec_range: f32, drone_r: f32, target_r: 
 /// Нормализует произвольный угол в радианах в диапазон `[-PI, PI]`.
 fn wrap_pi(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
-}
-
-fn apply_neighbor_separation(drones: &mut [Drone], dt_sec: f32, balance: &BalanceConfig) {
-    let len = drones.len();
-    let mut offsets: Vec<(f32, f32)> = vec![(0.0, 0.0); len];
-    let push_factor = 0.5 * (SEPARATION_PUSH_PER_SEC * dt_sec).min(0.5);
-
-    for i in 0..len {
-        if drones[i].hp <= 0.0 {
-            continue;
-        }
-        let r_i = balance.drones.spec(drones[i].kind).radius;
-        for j in (i + 1)..len {
-            if drones[j].hp <= 0.0 {
-                continue;
-            }
-            let r_j = balance.drones.spec(drones[j].kind).radius;
-            let min_dist = r_i + r_j;
-            let dx = drones[j].x - drones[i].x;
-            let dy = drones[j].y - drones[i].y;
-            let dist_sq = dx * dx + dy * dy;
-            if dist_sq >= min_dist * min_dist {
-                continue;
-            }
-
-            let dist = dist_sq.sqrt();
-            let push = (min_dist - dist) * push_factor;
-            let (nx, ny) = if dist > 1e-3 {
-                (dx / dist, dy / dist)
-            } else {
-                let angle = (i as f32) * 1.618;
-                (angle.cos(), angle.sin())
-            };
-
-            offsets[i].0 -= nx * push;
-            offsets[i].1 -= ny * push;
-            offsets[j].0 += nx * push;
-            offsets[j].1 += ny * push;
-        }
-    }
-
-    for (drone, (ox, oy)) in drones.iter_mut().zip(offsets) {
-        drone.x += ox;
-        drone.y += oy;
-    }
-}
-
-/// Выталкивание дронов от живых модулей баз вплотную (`br + my_r`, `docs/architecture.md` §10).
-/// Broad-phase по кэшированному кругу Вельцля пропускает далёкие базы за O(1).
-fn apply_building_pushout(
-    drones: &mut [Drone],
-    bases: &BTreeMap<u32, PlayerBase>,
-    balance: &BalanceConfig,
-) {
-    let hex_size = balance.world.hex_size;
-    for d in drones.iter_mut() {
-        if d.hp <= 0.0 {
-            continue;
-        }
-        let my_r = balance.drones.spec(d.kind).radius;
-        for base in bases.values() {
-            // Свои дроны могут спокойно пролетать над своей базой при спавне/гарнизоне.
-            if base.id == d.owner_id {
-                continue;
-            }
-            let welzl = base.grid.welzl();
-            let broad_r = welzl.radius + my_r + 36.0;
-            let bdx = d.x - (base.x + welzl.x);
-            let bdy = d.y - (base.y + welzl.y);
-            if bdx * bdx + bdy * bdy > broad_r * broad_r {
-                continue;
-            }
-
-            for (&slot, b) in base.grid.buildings() {
-                if b.hp <= 0.0 {
-                    continue;
-                }
-                let min_dist = balance.buildings.spec(b.kind).radius + my_r;
-                let (bx, by) = arena::slot_world_pos(base.x, base.y, slot, hex_size);
-                if let Some((nx, ny, _)) = arena::circle_overlap(d.x, d.y, bx, by, min_dist) {
-                    d.x = bx + nx * min_dist;
-                    d.y = by + ny * min_dist;
-                }
-            }
-        }
-    }
 }

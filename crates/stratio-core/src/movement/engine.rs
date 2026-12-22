@@ -11,12 +11,14 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::building::BaseGrid;
+use crate::collisions;
 use crate::config::BalanceConfig;
 use crate::grid::Circle;
+use crate::spatial::SpatialGrid;
 use stratio_types::{BuildingKind, OrderTarget, StaticTargetRef};
 use crate::world::{Attractor, BaseMotion, Crystal, Drone, DroneState, PlayerBase};
 
-use super::{push, teleport};
+use super::teleport;
 
 /// Порог прибытия базы к цели `Point` (px).
 const BASE_ARRIVE_EPS_PX: f32 = 2.0;
@@ -42,12 +44,13 @@ pub(crate) fn clamp_base_target(
     }
 }
 
-/// Двигает все базы комнаты (Гиперпрыжок, Движки, выталкивание дисками, гравитация, перенос патруля и кристаллов).
+/// Двигает все базы комнаты (Гиперпрыжок, Движки, коллизии баз, гравитация и перенос патруля).
 pub(crate) fn step_base_movements(
     bases: &mut BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     attractors: &[Attractor],
-    crystals: &mut [Crystal],
+    crystals: &[Crystal],
+    collider_grid: &mut SpatialGrid<usize>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -137,28 +140,8 @@ pub(crate) fn step_base_movements(
         }
     }
 
-    // 2. Мягкое выталкивание пересекающихся баз по дискам Ядра и Узлов без зазоров.
-    // Заряжающие телепорт базы не сдвигаются чужим давлением.
-    let mut all_disks: Vec<push::BaseDisk> = Vec::with_capacity(bases.len() * 2);
-    let mut step1_pos: BTreeMap<u32, (f32, f32)> = BTreeMap::new();
-    for (&id, base) in bases.iter() {
-        step1_pos.insert(id, (base.x, base.y));
-        all_disks.extend(push::collect_base_disks(
-            id,
-            base.x,
-            base.y,
-            &base.grid,
-            balance,
-        ));
-    }
-    for (id, dx, dy) in push::compute_base_push_deltas(&all_disks, dt_sec, balance) {
-        if let Some(base) = bases.get_mut(&id)
-            && !base.motion.is_teleporting()
-        {
-            base.x += dx;
-            base.y += dy;
-        }
-    }
+    // 2. Единое разрешение коллизий баз (BaseDisk ↔ BaseDisk и BaseDisk ↔ Attractor) до переноса патруля.
+    collisions::resolve_base_collisions(bases, attractors, collider_grid, dt_sec, balance);
 
     // 3. Гравитация колец + финальный зажим внутри арены + один перенос патруля.
     for (id, old_x, old_y, welzl) in old_positions {
@@ -183,16 +166,6 @@ pub(crate) fn step_base_movements(
             drones,
         );
     }
-
-    for disk in &mut all_disks {
-        if let (Some(&(sx, sy)), Some(base)) =
-            (step1_pos.get(&disk.owner_id), bases.get(&disk.owner_id))
-        {
-            disk.x += base.x - sx;
-            disk.y += base.y - sy;
-        }
-    }
-    push::push_crystals_out_of_bases(&all_disks, crystals, dt_sec, balance);
 }
 
 fn resolve_focus_stop_goal(
