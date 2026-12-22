@@ -369,6 +369,11 @@ impl VisualSmoother {
         if resynced {
             self.render_time = server_time - TARGET_BUFFER_SEC;
             self.extrap_time = 0.0;
+        } else if was_extrapolating {
+            // Подтягиваем время рендера к целевой глубине буфера, чтобы `reanchor` не откатывал
+            // дрон назад к старому `render_time` позади CTRV-позиции.
+            self.render_time = self.render_time.max(server_time - TARGET_BUFFER_SEC);
+            self.extrap_time = 0.0;
         }
         if tick_reset {
             self.bases.clear();
