@@ -49,6 +49,8 @@ const TURRET_TURN_SPEED: f32 = 14.0;
 const BUILDING_HIT_SEC: f32 = 0.22;
 /// Амплитуда тряски здания при попадании (px).
 const BUILDING_SHAKE_PX: f32 = 3.5;
+/// Длительность плавного проявления нового дрона после выхода из буфера спавна (с).
+const SPAWN_FADE_SEC: f32 = 0.20;
 /// Сколько последних снапшотов сохраняем даже после ухода `render_time` (для оценки скорости/дуги).
 const MIN_HISTORY_SAMPLES: usize = 3;
 
@@ -80,6 +82,7 @@ struct Sample {
 #[derive(Clone)]
 struct SmoothedPos {
     samples: VecDeque<Sample>,
+    born_at: f32,
     cur: (f32, f32),
     visual_offset: (f32, f32),
     speed: f32,
@@ -95,6 +98,7 @@ impl SmoothedPos {
         samples.push_back(Sample { t, x: pos.0, y: pos.1 });
         Self {
             samples,
+            born_at: t,
             cur: pos,
             visual_offset: (0.0, 0.0),
             speed: 0.0,
@@ -103,6 +107,20 @@ impl SmoothedPos {
             omega: 0.0,
             has_vel: false,
         }
+    }
+
+    /// Время первого снапшота (сохраняется даже после `pop_front()` из буфера).
+    fn birth_time(&self) -> f32 {
+        self.born_at
+    }
+
+    /// Начальный курс по первым двум семплам, чтобы новый дрон сразу смотрел по движению.
+    fn initial_heading(&self) -> Option<f32> {
+        let first = self.samples.front()?;
+        let second = self.samples.get(1)?;
+        let dx = second.x - first.x;
+        let dy = second.y - first.y;
+        (dx.hypot(dy) > 1e-4).then(|| dy.atan2(dx))
     }
 
     fn drawn_pos(&self) -> (f32, f32) {
@@ -223,6 +241,8 @@ impl SmoothedPos {
 struct SmoothedDrone {
     pos: SmoothedPos,
     heading: f32,
+    revealed: bool,
+    spawn_age: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -280,6 +300,16 @@ impl VisualSmoother {
             let (x, y) = d.pos.drawn_pos();
             (x, y, d.heading)
         })
+    }
+
+    pub fn is_drone_revealed(&self, drone_id: u32) -> bool {
+        self.drones.get(&drone_id).is_none_or(|d| d.revealed)
+    }
+
+    pub fn drone_spawn_progress(&self, drone_id: u32) -> f32 {
+        self.drones
+            .get(&drone_id)
+            .map_or(1.0, |d| (d.spawn_age / SPAWN_FADE_SEC).clamp(0.0, 1.0))
     }
 
     pub fn turret_angle(&self, key: BuildingKey) -> f32 {
@@ -340,8 +370,20 @@ impl VisualSmoother {
         }
         for d in self.drones.values_mut() {
             let (dx, dy) = d.pos.step(dt_sec, self.render_time, extrapolating, self.extrap_time);
-            if dx.hypot(dy) > HEADING_MIN_STEP {
-                d.heading = lerp_angle(d.heading, dy.atan2(dx), heading_alpha);
+            if !d.revealed {
+                // Показываем новый дрон только когда `render_time` догнал его `born_at`:
+                // в буфере уже есть 2+ семпла, поэтому дрон сразу движется и смотрит по курсу.
+                if self.render_time >= d.pos.birth_time() {
+                    d.revealed = true;
+                    if let Some(heading) = d.pos.initial_heading() {
+                        d.heading = heading;
+                    }
+                }
+            } else {
+                d.spawn_age = (d.spawn_age + dt_sec).min(SPAWN_FADE_SEC);
+                if dx.hypot(dy) > HEADING_MIN_STEP {
+                    d.heading = lerp_angle(d.heading, dy.atan2(dx), heading_alpha);
+                }
             }
         }
         for turret in self.turrets.values_mut() {
@@ -401,9 +443,15 @@ impl VisualSmoother {
                     entry.pos.push_sample(server_time, (d.x, d.y), self.render_time, reanchor, false);
                 }
                 None => {
+                    let born_during_match = !was_empty && !tick_reset;
                     self.drones.insert(
                         d.id,
-                        SmoothedDrone { pos: SmoothedPos::new(server_time, (d.x, d.y)), heading: -FRAC_PI_2 },
+                        SmoothedDrone {
+                            pos: SmoothedPos::new(server_time, (d.x, d.y)),
+                            heading: -FRAC_PI_2,
+                            revealed: !born_during_match,
+                            spawn_age: if born_during_match { 0.0 } else { SPAWN_FADE_SEC },
+                        },
                     );
                 }
             }

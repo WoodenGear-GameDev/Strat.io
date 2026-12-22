@@ -279,6 +279,8 @@ pub struct AttractorConfig {
     pub spawn_interval_sec: f32,
     pub telegraph_sec: f32,
     pub radius: f32,
+    /// Радиус собственной подсветки активного маяка сквозь туман войны.
+    pub vision_radius: f32,
     /// Запас HP Аттрактора по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
     pub hp_by_ring: [f32; 3],
     /// Награда в Эссенции по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.

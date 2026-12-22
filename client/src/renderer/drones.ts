@@ -74,13 +74,15 @@ export function drawDrones(
       drawOverheat(graphics, x, y, d.kind === 2 ? 22 : 15, d.overheat, animTime);
     }
 
+    const p = Math.max(0, Math.min(1, d.spawn_progress));
+    const spawnScale = 0.5 + 0.5 * p;
     const theme = getPlayerTheme(d.is_mine, d.color_id);
     if (d.kind === 0) {
-      drawRaider(graphics, x, y, d.heading, theme);
+      drawRaider(graphics, x, y, d.heading, theme, spawnScale, p);
     } else if (d.kind === 1) {
-      drawShooter(graphics, x, y, theme);
+      drawShooter(graphics, x, y, theme, spawnScale, p);
     } else {
-      drawTitan(graphics, x, y, theme);
+      drawTitan(graphics, x, y, theme, spawnScale, p);
     }
 
     if (d.hp_ratio < 0.995) {
@@ -91,7 +93,15 @@ export function drawDrones(
   }
 }
 
-function drawRaider(g: Graphics, x: number, y: number, heading: number, theme: PlayerTheme): void {
+function drawRaider(
+  g: Graphics,
+  x: number,
+  y: number,
+  heading: number,
+  theme: PlayerTheme,
+  scale = 1,
+  alpha = 1,
+): void {
   const cos = Math.cos(heading);
   const sin = Math.sin(heading);
   const px = -sin;
@@ -99,44 +109,58 @@ function drawRaider(g: Graphics, x: number, y: number, heading: number, theme: P
 
   // Истребитель-стрелка с вырезом хвоста (нос вперёд по `heading`).
   const hull = [
-    x + cos * 11,
-    y + sin * 11,
-    x - cos * 8.5 + px * 7.8,
-    y - sin * 8.5 + py * 7.8,
-    x - cos * 4.5,
-    y - sin * 4.5,
-    x - cos * 8.5 - px * 7.8,
-    y - sin * 8.5 - py * 7.8,
+    x + cos * 11 * scale,
+    y + sin * 11 * scale,
+    x + (-cos * 8.5 + px * 7.8) * scale,
+    y + (-sin * 8.5 + py * 7.8) * scale,
+    x - cos * 4.5 * scale,
+    y - sin * 4.5 * scale,
+    x + (-cos * 8.5 - px * 7.8) * scale,
+    y + (-sin * 8.5 - py * 7.8) * scale,
   ];
   const inner = [
-    x + cos * 5.5,
-    y + sin * 5.5,
-    x - cos * 3.5 + px * 3,
-    y - sin * 3.5 + py * 3,
-    x - cos * 3.5 - px * 3,
-    y - sin * 3.5 - py * 3,
+    x + cos * 5.5 * scale,
+    y + sin * 5.5 * scale,
+    x + (-cos * 3.5 + px * 3) * scale,
+    y + (-sin * 3.5 + py * 3) * scale,
+    x + (-cos * 3.5 - px * 3) * scale,
+    y + (-sin * 3.5 - py * 3) * scale,
   ];
   g.poly(hull)
-    .fill({ color: theme.drone, alpha: 0.96 })
-    .stroke({ width: 2.4, color: DRONE_STROKE })
+    .fill({ color: theme.drone, alpha: 0.96 * alpha })
+    .stroke({ width: 2.4, color: DRONE_STROKE, alpha })
     .poly(inner)
-    .fill({ color: theme.gleam, alpha: 0.9 });
+    .fill({ color: theme.gleam, alpha: 0.9 * alpha });
 }
 
-function drawShooter(g: Graphics, x: number, y: number, theme: PlayerTheme): void {
+function drawShooter(
+  g: Graphics,
+  x: number,
+  y: number,
+  theme: PlayerTheme,
+  scale = 1,
+  alpha = 1,
+): void {
   // Стрелок: ромб в цвете игрока + тёмная оправа и светлый ромб-прицел в центре.
-  drawPolygon(g, x, y, 11.5, 4, 0, theme.drone, 2.4);
-  drawPolygon(g, x, y, 6.4, 4, 0, theme.dark, 1.1);
-  g.circle(x, y, 2.8).fill({ color: SHOOTER_SIGHT, alpha: 0.96 });
+  drawPolygon(g, x, y, 11.5 * scale, 4, 0, theme.drone, 2.4, alpha);
+  drawPolygon(g, x, y, 6.4 * scale, 4, 0, theme.dark, 1.1, alpha);
+  g.circle(x, y, 2.8 * scale).fill({ color: SHOOTER_SIGHT, alpha: 0.96 * alpha });
 }
 
-function drawTitan(g: Graphics, x: number, y: number, theme: PlayerTheme): void {
+function drawTitan(
+  g: Graphics,
+  x: number,
+  y: number,
+  theme: PlayerTheme,
+  scale = 1,
+  alpha = 1,
+): void {
   // Титан: массивный гекс в цвете игрока + тёмная броня с золотой окантовкой и светлое ядро.
-  drawPolygon(g, x, y, 16.5, 6, 0, theme.drone, 3.2);
-  g.poly(regularPoly(x, y, 10.6, 6, 0))
-    .fill({ color: theme.dark, alpha: 0.95 })
-    .stroke({ width: 1.5, color: TITAN_ARMOR_TRIM, alpha: 0.9 });
-  drawPolygon(g, x, y, 5.4, 6, 0, theme.gleam, 1.1);
+  drawPolygon(g, x, y, 16.5 * scale, 6, 0, theme.drone, 3.2, alpha);
+  g.poly(regularPoly(x, y, 10.6 * scale, 6, 0))
+    .fill({ color: theme.dark, alpha: 0.95 * alpha })
+    .stroke({ width: 1.5, color: TITAN_ARMOR_TRIM, alpha: 0.9 * alpha });
+  drawPolygon(g, x, y, 5.4 * scale, 6, 0, theme.gleam, 1.1, alpha);
 }
 
 function drawOverheat(
@@ -172,9 +196,10 @@ function drawPolygon(
   angleOffset: number,
   fill: number,
   strokeWidth: number,
+  alpha = 1,
 ): void {
-  g.poly(regularPoly(cx, cy, r, sides, angleOffset)).fill({ color: fill, alpha: 0.96 });
+  g.poly(regularPoly(cx, cy, r, sides, angleOffset)).fill({ color: fill, alpha: 0.96 * alpha });
   if (strokeWidth > 0) {
-    g.stroke({ width: strokeWidth, color: DRONE_STROKE });
+    g.stroke({ width: strokeWidth, color: DRONE_STROKE, alpha });
   }
 }

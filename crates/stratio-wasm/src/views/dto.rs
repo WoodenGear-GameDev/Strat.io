@@ -81,6 +81,7 @@ pub struct DroneView {
     pub is_mine: bool,
     pub color_id: u8,
     pub overheat: u8,
+    pub spawn_progress: f32,
 }
 
 #[derive(Tsify, Serialize)]

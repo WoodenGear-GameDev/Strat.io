@@ -43,6 +43,12 @@ pub fn rebuild_vision_cache(s: &mut ClientState) {
             s.vision_cache.push(VisionArea { x: dx, y: dy, radius: unit_r });
         }
     }
+    let beacon_vision_r = s.balance.pve.attractor.vision_radius;
+    for a in &s.net.data.attractors {
+        if a.telegraph_remaining_sec <= 0.0 {
+            s.vision_cache.push(VisionArea { x: a.x, y: a.y, radius: beacon_vision_r });
+        }
+    }
 }
 
 /// Собирает физические диски всех чужих баз (Ядро + Узлы) для проверок телепорта.

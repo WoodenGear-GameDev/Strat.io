@@ -5,7 +5,7 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
-use stratio_core::vision;
+use stratio_core::vision::{self, VisionArea};
 use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,
@@ -61,7 +61,7 @@ pub fn build_player_snapshot(
     let my_base = world.bases.get(&player_id)?;
     let pad = balance.world.server_fog_pad;
 
-    let vision = vision::collect_player_vision(
+    let mut vision = vision::collect_player_vision(
         player_id,
         my_base.x,
         my_base.y,
@@ -69,6 +69,16 @@ pub fn build_player_snapshot(
         &world.drones.items,
         balance,
     );
+    let beacon_vision_r = balance.pve.attractor.vision_radius;
+    for a in &global.attractors {
+        if a.telegraph_remaining_sec <= 0.0 {
+            vision.push(VisionArea {
+                x: a.x,
+                y: a.y,
+                radius: beacon_vision_r,
+            });
+        }
+    }
 
     // 1. Базы: своя всегда видна полностью; чужая — по кругу Вельцля, но без приватных полей.
     let mut visible_bases = Vec::new();

@@ -41,6 +41,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         .data
         .drones
         .iter()
+        .filter(|d| s.smoother.is_drone_revealed(d.id))
         .map(|d| {
             let (x, y, heading) = s.smoother.drone_state(d.id, (d.x, d.y));
             DroneView {
@@ -53,6 +54,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
                 is_mine: Some(d.owner_id) == my_id,
                 color_id: d.color_id,
                 overheat: arena_view::drone_overheat(s, d),
+                spawn_progress: s.smoother.drone_spawn_progress(d.id),
             }
         })
         .collect();
