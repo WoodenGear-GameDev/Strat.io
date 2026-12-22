@@ -144,8 +144,10 @@ pub(crate) fn step_drones(
         }
     }
 
-    // Равномерное распределение дронов на каждой орбите: считаем круговой средний угол
-    // группы (anchor) и назначаем каждому дрону идеальный слот с угловой скоростью [0.05x; 3.0x].
+    // Равномерное распределение дронов на каждой орбите:
+    // - если группа сбилась в кучу (clump_strength > 0.15) — быстро раскрываем от anchor
+    //   с сортировкой по обёрнутой разнице wrap_pi (без шва ±180°) и полом скорости 0.25x;
+    // - иначе — плавная локальная доводка по зазорам до переднего и заднего соседа [0.45x; 1.55x].
     for group in orbit_groups.values_mut() {
         let n = group.len();
         if n == 1 {
@@ -159,29 +161,46 @@ pub(crate) fn step_drones(
             continue;
         }
 
-        group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
         let (sum_sin, sum_cos) = group
             .iter()
             .fold((0.0_f32, 0.0_f32), |(ss, sc), e| (ss + e.angle.sin(), sc + e.angle.cos()));
-        let anchor = if sum_sin.hypot(sum_cos) > 0.1 {
-            sum_sin.atan2(sum_cos)
-        } else {
-            group[0].angle
-        };
+        let clump_strength = sum_sin.hypot(sum_cos) / (n as f32);
         let ideal_gap = TAU / (n as f32);
-        for i in 0..n {
-            let ideal_angle = anchor + ((i as f32) - (n as f32 - 1.0) * 0.5) * ideal_gap;
-            // Знаковая кратчайшая ошибка в диапазоне [-PI, PI].
-            let err = (ideal_angle - group[i].angle + std::f32::consts::PI).rem_euclid(TAU)
-                - std::f32::consts::PI;
-            let speed_factor = (1.0 + 2.8 * err).clamp(0.05, 3.0);
-            let entry = &group[i];
-            next_positions[entry.idx] = step_orbit_at(
-                (drones[entry.idx].x, drones[entry.idx].y),
-                entry,
-                speed_factor,
-                dt_sec,
-            );
+
+        if clump_strength > 0.15 {
+            let anchor = sum_sin.atan2(sum_cos);
+            group.sort_by(|a, b| {
+                wrap_pi(a.angle - anchor)
+                    .total_cmp(&wrap_pi(b.angle - anchor))
+                    .then_with(|| a.drone_id.cmp(&b.drone_id))
+            });
+            for i in 0..n {
+                let ideal_angle = anchor + ((i as f32) - (n as f32 - 1.0) * 0.5) * ideal_gap;
+                let err = wrap_pi(ideal_angle - group[i].angle);
+                let speed_factor = (1.0 + 2.2 * err).clamp(0.25, 2.8);
+                let entry = &group[i];
+                next_positions[entry.idx] = step_orbit_at(
+                    (drones[entry.idx].x, drones[entry.idx].y),
+                    entry,
+                    speed_factor,
+                    dt_sec,
+                );
+            }
+        } else {
+            group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
+            for i in 0..n {
+                let gap_ahead = (group[(i + 1) % n].angle - group[i].angle).rem_euclid(TAU);
+                let gap_behind = (group[i].angle - group[(i + n - 1) % n].angle).rem_euclid(TAU);
+                let diff = (gap_ahead - gap_behind).clamp(-ideal_gap, ideal_gap);
+                let speed_factor = (1.0 + 0.8 * (diff / ideal_gap)).clamp(0.45, 1.55);
+                let entry = &group[i];
+                next_positions[entry.idx] = step_orbit_at(
+                    (drones[entry.idx].x, drones[entry.idx].y),
+                    entry,
+                    speed_factor,
+                    dt_sec,
+                );
+            }
         }
     }
 
@@ -478,4 +497,9 @@ fn apply_building_pushout(
             }
         }
     }
+}
+
+/// Нормализует угол в диапазон `[-PI, PI]` для безопасного сравнения и сортировки через шов `±180°`.
+fn wrap_pi(a: f32) -> f32 {
+    (a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI
 }
