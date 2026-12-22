@@ -15,9 +15,9 @@ manual_arrive_radius = 160.0
 # Дополнительный запас `R_dock = welzl_r + dock_extra_hexes * hex_size`.
 dock_extra_hexes = 1.5
 
-# Тревога гарнизона: если по базе ударили за последние `2.2` с, гарнизон реагирует в `base_r + 385`.
+# Тревога гарнизона: если по базе ударили за последние `2.2` с, гарнизон реагирует в `base_r + 210`.
 garrison_alarm_sec = 2.2
-garrison_alarm_extra_radius = 385.0
+garrison_alarm_extra_radius = 210.0
 
 [raider]
 cost = 12.0

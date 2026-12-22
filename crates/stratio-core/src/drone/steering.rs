@@ -16,6 +16,8 @@ const GARRISON_ORBIT_EXTRA: f32 = 14.0;
 const GARRISON_ORBIT_RAD_PER_SEC: f32 = 0.85;
 const SQUAD_ORBIT_SINGLE_R: f32 = 52.0;
 const SQUAD_ORBIT_RAD_PER_SEC: f32 = 1.15;
+const ORBIT_SPREAD_GAIN: f32 = 1.8;
+const ORBIT_MAX_SPREAD_DELTA: f32 = 0.45;
 const SEPARATION_PUSH_PER_SEC: f32 = 6.0;
 
 /// Единая цель движения одного дрона на текущем тике (либо орбита, либо сближение к цели).
@@ -61,7 +63,7 @@ pub(crate) fn step_drones(
 
     let mut flow_cache = FlowCache::new();
     let mut next_positions: Vec<(f32, f32)> = drones.iter().map(|d| (d.x, d.y)).collect();
-    let mut orbit_groups: BTreeMap<(u32, bool), Vec<OrbitEntry>> = BTreeMap::new();
+    let mut orbit_groups: BTreeMap<(u32, bool, u8), Vec<OrbitEntry>> = BTreeMap::new();
 
     for idx in 0..drones.len() {
         let mut drone_copy = drones[idx];
@@ -108,10 +110,8 @@ pub(crate) fn step_drones(
                 radius,
                 angular_speed,
             } => {
-                // Берём реальный текущий угол вокруг центра орбиты, чтобы дроны сами распределялись
-                // по окружности вместо слипания по личному `orbit_angle`.
                 let angle = (drone_copy.y - cy).atan2(drone_copy.x - cx);
-                let key = (drone_copy.owner_id, drone_copy.state.is_squad());
+                let key = (drone_copy.owner_id, drone_copy.state.is_squad(), drone_copy.kind as u8);
                 orbit_groups.entry(key).or_default().push(OrbitEntry {
                     idx,
                     drone_id: drone_copy.id,
@@ -144,63 +144,48 @@ pub(crate) fn step_drones(
         }
     }
 
-    // Равномерное распределение дронов на каждой орбите:
-    // - если группа сбилась в кучу (clump_strength > 0.15) — быстро раскрываем от anchor
-    //   с сортировкой по обёрнутой разнице wrap_pi (без шва ±180°) и полом скорости 0.25x;
-    // - иначе — плавная локальная доводка по зазорам до переднего и заднего соседа [0.45x; 1.55x].
+    // Равномерное распределение дронов на каждой орбите (внутри своего класса):
+    // считаем безопасную общую базовую угловую скорость `base_omega` так, чтобы даже при
+    // максимальном ускорении `1.0 + ORBIT_MAX_SPREAD_DELTA` шаг не обрезался потолком `entry.step`,
+    // и симметрично подправляем скорость по зазорам до переднего и заднего соседа [0.55x; 1.45x].
     for group in orbit_groups.values_mut() {
         let n = group.len();
+        let min_linear_speed = group
+            .iter()
+            .map(|e| e.step / dt_sec)
+            .fold(f32::INFINITY, f32::min);
+        let ref_entry = &group[0];
+        let max_omega = min_linear_speed
+            / (ref_entry.radius.max(1.0) * (1.0 + ORBIT_MAX_SPREAD_DELTA));
+        let base_omega = ref_entry.angular_speed.min(max_omega).max(0.15);
+
         if n == 1 {
             let entry = &group[0];
             next_positions[entry.idx] = step_orbit_at(
                 (drones[entry.idx].x, drones[entry.idx].y),
                 entry,
+                base_omega,
                 1.0,
                 dt_sec,
             );
             continue;
         }
 
-        let (sum_sin, sum_cos) = group
-            .iter()
-            .fold((0.0_f32, 0.0_f32), |(ss, sc), e| (ss + e.angle.sin(), sc + e.angle.cos()));
-        let clump_strength = sum_sin.hypot(sum_cos) / (n as f32);
-        let ideal_gap = TAU / (n as f32);
-
-        if clump_strength > 0.15 {
-            let anchor = sum_sin.atan2(sum_cos);
-            group.sort_by(|a, b| {
-                wrap_pi(a.angle - anchor)
-                    .total_cmp(&wrap_pi(b.angle - anchor))
-                    .then_with(|| a.drone_id.cmp(&b.drone_id))
-            });
-            for i in 0..n {
-                let ideal_angle = anchor + ((i as f32) - (n as f32 - 1.0) * 0.5) * ideal_gap;
-                let err = wrap_pi(ideal_angle - group[i].angle);
-                let speed_factor = (1.0 + 2.2 * err).clamp(0.25, 2.8);
-                let entry = &group[i];
-                next_positions[entry.idx] = step_orbit_at(
-                    (drones[entry.idx].x, drones[entry.idx].y),
-                    entry,
-                    speed_factor,
-                    dt_sec,
-                );
-            }
-        } else {
-            group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
-            for i in 0..n {
-                let gap_ahead = (group[(i + 1) % n].angle - group[i].angle).rem_euclid(TAU);
-                let gap_behind = (group[i].angle - group[(i + n - 1) % n].angle).rem_euclid(TAU);
-                let diff = (gap_ahead - gap_behind).clamp(-ideal_gap, ideal_gap);
-                let speed_factor = (1.0 + 0.8 * (diff / ideal_gap)).clamp(0.45, 1.55);
-                let entry = &group[i];
-                next_positions[entry.idx] = step_orbit_at(
-                    (drones[entry.idx].x, drones[entry.idx].y),
-                    entry,
-                    speed_factor,
-                    dt_sec,
-                );
-            }
+        group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
+        for i in 0..n {
+            let gap_ahead = (group[(i + 1) % n].angle - group[i].angle).rem_euclid(TAU);
+            let gap_behind = (group[i].angle - group[(i + n - 1) % n].angle).rem_euclid(TAU);
+            let bias = ((gap_ahead - gap_behind) / TAU).clamp(-1.0, 1.0);
+            let delta = (bias * ORBIT_SPREAD_GAIN).clamp(-ORBIT_MAX_SPREAD_DELTA, ORBIT_MAX_SPREAD_DELTA);
+            let speed_factor = 1.0 + delta;
+            let entry = &group[i];
+            next_positions[entry.idx] = step_orbit_at(
+                (drones[entry.idx].x, drones[entry.idx].y),
+                entry,
+                base_omega,
+                speed_factor,
+                dt_sec,
+            );
         }
     }
 
@@ -406,8 +391,14 @@ fn approach_stop_dist(kind: DroneKind, spec_range: f32, drone_r: f32, target_r: 
     }
 }
 
-fn step_orbit_at(pos: (f32, f32), entry: &OrbitEntry, speed_factor: f32, dt_sec: f32) -> (f32, f32) {
-    let next_angle = entry.angle + entry.angular_speed * speed_factor * dt_sec;
+fn step_orbit_at(
+    pos: (f32, f32),
+    entry: &OrbitEntry,
+    base_omega: f32,
+    speed_factor: f32,
+    dt_sec: f32,
+) -> (f32, f32) {
+    let next_angle = entry.angle + base_omega * speed_factor * dt_sec;
     let (sin_a, cos_a) = next_angle.sin_cos();
     let goal = (entry.cx + entry.radius * cos_a, entry.cy + entry.radius * sin_a);
     navigation::move_toward_stop(pos, goal, 0.0, entry.step)
@@ -497,9 +488,4 @@ fn apply_building_pushout(
             }
         }
     }
-}
-
-/// Нормализует угол в диапазон `[-PI, PI]` для безопасного сравнения и сортировки через шов `±180°`.
-fn wrap_pi(a: f32) -> f32 {
-    (a + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI
 }

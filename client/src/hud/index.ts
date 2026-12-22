@@ -53,6 +53,8 @@ export function mountHudPanel(actions: HudActions): HudBridge {
   const syncLeaderboard = mountLeaderboard();
   const syncTacticalBar = mountTacticalBar(actions);
   const syncToolbar = mountToolbar(actions);
+  let unlockHintHideTimer: number | null = null;
+  let lastUnlockHintText = "";
 
   return {
     sync(s: UiState): void {
@@ -63,9 +65,25 @@ export function mountHudPanel(actions: HudActions): HudBridge {
         setText(toastEl, s.toast_text);
       }
 
-      unlockHintEl.hidden = !s.unlock_hint_text;
       if (s.unlock_hint_text) {
+        if (unlockHintHideTimer !== null) {
+          window.clearTimeout(unlockHintHideTimer);
+          unlockHintHideTimer = null;
+        }
+        unlockHintEl.classList.remove("is-hiding");
+        unlockHintEl.hidden = false;
         setText(unlockHintEl, s.unlock_hint_text);
+        lastUnlockHintText = s.unlock_hint_text;
+      } else if (!unlockHintEl.hidden && !unlockHintEl.classList.contains("is-hiding")) {
+        if (lastUnlockHintText) {
+          setText(unlockHintEl, lastUnlockHintText);
+        }
+        unlockHintEl.classList.add("is-hiding");
+        unlockHintHideTimer = window.setTimeout(() => {
+          unlockHintEl.hidden = true;
+          unlockHintEl.classList.remove("is-hiding");
+          unlockHintHideTimer = null;
+        }, 260);
       }
 
       const hasConfirm = s.teleport_confirm_cost !== null && s.teleport_confirm_cost !== undefined;

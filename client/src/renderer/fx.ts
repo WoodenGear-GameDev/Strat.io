@@ -95,16 +95,17 @@ export function drawAttractors(
     // Две заметные волны со сдвигом фазы 0.5 и мягким ореолом, обрезанные по границам кольца маяка.
     const period = isTelegraph ? 2.2 : 3.6;
     const maxWaveR = isTelegraph ? 2200 : 2600;
-    const mainWidth = isTelegraph ? 3.5 : 2.6;
-    const haloWidth = isTelegraph ? 10 : 8;
+    const mainWidth = isTelegraph ? 4.5 : 3.4;
+    const haloWidth = isTelegraph ? 14 : 11;
     for (const offset of [0, 0.5]) {
       const phase = (((animTime / period) + offset) % 1 + 1) % 1;
-      const mainAlpha = (1 - phase) * (isTelegraph ? 0.55 : 0.38);
+      const fade = Math.pow(1 - phase, 0.8);
+      const mainAlpha = fade * (isTelegraph ? 0.78 : 0.60);
       if (mainAlpha <= 0.01) {
         continue;
       }
       const waveR = phase * maxWaveR;
-      drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, haloWidth, color, mainAlpha * 0.25);
+      drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, haloWidth, color, mainAlpha * 0.32);
       drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, mainWidth, color, mainAlpha);
     }
 

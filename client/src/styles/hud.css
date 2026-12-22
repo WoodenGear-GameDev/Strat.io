@@ -894,6 +894,21 @@ canvas {
   }
 }
 
+.unlock-hint.is-hiding {
+  animation: unlock-hint-out 260ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes unlock-hint-out {
+  from {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.95);
+  }
+}
+
 #confirm-bar {
   position: fixed;
   left: 50%;

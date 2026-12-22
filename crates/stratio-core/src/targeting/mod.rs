@@ -529,30 +529,59 @@ pub(crate) fn find_garrison_goal(
     let (wcx, wcy) = (base.x + welzl.x, base.y + welzl.y);
     let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
     let leash = welzl.radius + balance.drones.garrison_alarm_extra_radius;
+    let close_r = welzl.radius + 110.0;
     let search_r = if alarm { leash } else { spec.aggro_range };
 
-    let mut best_enemy: Option<(PointZoneGoal, f32)> = None;
+    // Две ступени приоритета: если враг уже в критической зоне у стен базы (`close_r`),
+    // выбираем цель только среди таких врагов по дистанции до центра базы; иначе — в `search_r`.
+    // Мягкий anti-overkill (+28 px за каждого более близкого своего гарнизонного дрона) делит оборону.
+    let mut best_close: Option<(PointZoneGoal, f32)> = None;
+    let mut best_normal: Option<(PointZoneGoal, f32)> = None;
     for d in drones {
         if d.owner_id == drone.owner_id || d.hp <= 0.0 {
             continue;
         }
-        if (d.x - wcx).hypot(d.y - wcy) > leash {
+        let dist_to_base = (d.x - wcx).hypot(d.y - wcy);
+        if dist_to_base > leash {
             continue;
         }
-        let dist = (d.x - drone.x).hypot(d.y - drone.y);
-        if dist <= search_r && best_enemy.is_none_or(|(_, bd)| dist < bd) {
-            best_enemy = Some((
-                PointZoneGoal {
-                    x: d.x,
-                    y: d.y,
-                    radius: 0.0,
-                    building: None,
-                },
-                dist,
-            ));
+        let dist_to_drone = (d.x - drone.x).hypot(d.y - drone.y);
+        let is_close = dist_to_base <= close_r;
+        if !is_close && (best_close.is_some() || dist_to_drone > search_r) {
+            continue;
+        }
+
+        let closer_allies = drones
+            .iter()
+            .filter(|ally| {
+                ally.id != drone.id
+                    && ally.owner_id == drone.owner_id
+                    && ally.hp > 0.0
+                    && !ally.state.is_squad()
+                    && (d.x - ally.x).hypot(d.y - ally.y) + 1e-3 < dist_to_drone
+            })
+            .count();
+        let penalty = (closer_allies as f32) * 28.0;
+        let goal = PointZoneGoal {
+            x: d.x,
+            y: d.y,
+            radius: 0.0,
+            building: None,
+        };
+
+        if is_close {
+            let score = dist_to_base + penalty;
+            if best_close.is_none_or(|(_, bd)| score < bd) {
+                best_close = Some((goal, score));
+            }
+        } else {
+            let score = dist_to_drone + penalty;
+            if best_normal.is_none_or(|(_, bd)| score < bd) {
+                best_normal = Some((goal, score));
+            }
         }
     }
-    if let Some((goal, _)) = best_enemy {
+    if let Some((goal, _)) = best_close.or(best_normal) {
         return Some(goal);
     }
 
