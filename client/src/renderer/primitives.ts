@@ -21,18 +21,19 @@ export function drawDashedCircle(
   const count = Math.max(12, Math.round((Math.PI * 2 * radius) / step));
   const arcStep = (Math.PI * 2) / count;
   const dashArc = arcStep * (dashPx / step);
+  // Аппроксимируем каждый штрих обычными отрезками без `Graphics.arc()`, чтобы
+  // избежать артефактов тесселяции (веер лучей) на старых мобильных WebView/Chrome.
+  const segs = Math.max(1, Math.ceil(dashArc / 0.25));
 
   for (let i = 0; i < count; i += 1) {
     const a0 = i * arcStep;
-    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius).arc(
-      cx,
-      cy,
-      radius,
-      a0,
-      a0 + dashArc,
-    );
+    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius);
+    for (let s = 1; s <= segs; s += 1) {
+      const a = a0 + (dashArc * s) / segs;
+      g.lineTo(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+    }
   }
-  g.stroke({ width, color, alpha });
+  g.stroke({ width, color, alpha, join: "round" });
 }
 
 /** Рисует пунктирный отрезок от `(x0, y0)` до `(x1, y1)`. */
@@ -105,10 +106,20 @@ export function drawProgressArc(
   color: number,
   alpha: number,
 ): void {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (clamped <= 0.001) {
+    return;
+  }
   const start = -Math.PI / 2;
-  g.moveTo(cx, cy - radius)
-    .arc(cx, cy, radius, start, start + Math.PI * 2 * ratio)
-    .stroke({ width, color, alpha });
+  const sweep = Math.PI * 2 * clamped;
+  // Ломаная вместо `Graphics.arc()`: предотвращает вылеты вершин на старых GPU/WebView.
+  const steps = Math.max(2, Math.ceil((sweep * Math.max(radius, 12)) / 10));
+  g.moveTo(cx, cy - radius);
+  for (let i = 1; i <= steps; i += 1) {
+    const a = start + (sweep * i) / steps;
+    g.lineTo(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+  }
+  g.stroke({ width, color, alpha, cap: "round", join: "round" });
 }
 
 /** Рисует полоску HP по центру `(cx, y)` с фоновой подложкой и заливкой `ratio`. */

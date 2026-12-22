@@ -419,32 +419,33 @@ class GameStage implements StageHandle {
  * - `borderLayer` (в `topWorld`, поверх тумана): контрастные двойные границы колец, `r_eq` и 4 подписи по часам. */
 function buildArenaStaticLayers(arena: ArenaConfigView): { bgLayer: Container; borderLayer: Container } {
   const bgLayer = new Container();
-  const bg = new Graphics();
   const r = arena.map_radius;
 
-  // Квадратная сетка `100 px` внутри круга `map_radius`.
+  // Отдельный буфер для квадратной сетки `100 px` внутри круга `map_radius`.
+  const grid = new Graphics();
   const maxStep = Math.floor(r / GRID_STEP_PX) * GRID_STEP_PX;
   for (let x = -maxStep; x <= maxStep; x += GRID_STEP_PX) {
     const h = Math.sqrt(Math.max(0, r * r - x * x));
-    bg.moveTo(x, -h).lineTo(x, h);
+    grid.moveTo(x, -h).lineTo(x, h);
   }
   for (let y = -maxStep; y <= maxStep; y += GRID_STEP_PX) {
     const w = Math.sqrt(Math.max(0, r * r - y * y));
-    bg.moveTo(-w, y).lineTo(w, y);
+    grid.moveTo(-w, y).lineTo(w, y);
   }
-  bg.stroke({ width: 1, color: 0x1a1d23, alpha: 1 });
+  grid.stroke({ width: 1, color: 0x1a1d23, alpha: 1 });
+  bgLayer.addChild(grid);
 
-  // Непересекающиеся кольцевые заливки зон, чтобы кольца различались фоном и при скрытой границе.
-  bg.circle(0, 0, arena.ring1_radius).fill({ color: 0x81c995, alpha: 0.065 });
-  bg.circle(0, 0, arena.ring2_radius)
-    .fill({ color: 0xbaa5e0, alpha: 0.045 })
-    .circle(0, 0, arena.ring1_radius)
-    .cut();
-  bg.circle(0, 0, r)
-    .fill({ color: 0xc95b62, alpha: 0.03 })
-    .circle(0, 0, arena.ring2_radius)
-    .cut();
-  bgLayer.addChild(bg);
+  // Непересекающиеся кольцевые заливки в отдельном Graphics: толстый stroke по среднему
+  // радиусу вместо `.cut()` убирает earcut-триангуляцию на старых мобильных WebView.
+  const ringFills = new Graphics();
+  ringFills.circle(0, 0, arena.ring1_radius).fill({ color: 0x81c995, alpha: 0.065 });
+  ringFills
+    .circle(0, 0, (arena.ring1_radius + arena.ring2_radius) * 0.5)
+    .stroke({ width: arena.ring2_radius - arena.ring1_radius, color: 0xbaa5e0, alpha: 0.045 });
+  ringFills
+    .circle(0, 0, (arena.ring2_radius + r) * 0.5)
+    .stroke({ width: r - arena.ring2_radius, color: 0xc95b62, alpha: 0.03 });
+  bgLayer.addChild(ringFills);
 
   const borderLayer = new Container();
   const border = new Graphics();
