@@ -343,12 +343,14 @@ fn broadcast_snapshots(
         return;
     }
     let global = visibility::collect_global_markers(world, balance);
+    let mut stamp = stratio_core::spatial::QueryStamp::new();
     for (&player_id, session) in clients {
         let Some(snap) = visibility::build_player_snapshot(
             player_id,
             session.last_ack_seq,
             world,
             &global,
+            &mut stamp,
             balance,
         ) else {
             continue;

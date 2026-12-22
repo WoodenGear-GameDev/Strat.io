@@ -14,7 +14,7 @@ use crate::building::BaseGrid;
 use crate::collisions;
 use crate::config::BalanceConfig;
 use crate::grid::Circle;
-use crate::spatial::SpatialGrid;
+use crate::spatial::SpatialScratch;
 use stratio_types::{BuildingKind, OrderTarget, StaticTargetRef};
 use crate::world::{Attractor, BaseMotion, Crystal, Drone, DroneState, PlayerBase};
 
@@ -50,7 +50,7 @@ pub(crate) fn step_base_movements(
     drones: &mut [Drone],
     attractors: &[Attractor],
     crystals: &[Crystal],
-    collider_grid: &mut SpatialGrid<usize>,
+    scratch: &mut SpatialScratch,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -141,7 +141,7 @@ pub(crate) fn step_base_movements(
     }
 
     // 2. Единое разрешение коллизий баз (BaseDisk ↔ BaseDisk и BaseDisk ↔ Attractor) до переноса патруля.
-    collisions::resolve_base_collisions(bases, attractors, collider_grid, dt_sec, balance);
+    collisions::resolve_base_collisions(bases, attractors, scratch, dt_sec, balance);
 
     // 3. Гравитация колец + финальный зажим внутри арены + один перенос патруля.
     for (id, old_x, old_y, welzl) in old_positions {

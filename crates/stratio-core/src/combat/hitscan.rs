@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use crate::targeting::{self, CombatTarget, DroneCombatMode, StaticTarget};
 use stratio_types::{DroneKind, SlotId, StaticTargetRef, TargetSlot, TurretMode, WeaponType};
 use crate::world::{CoreEvent, DamageSource, Drone, HitscanShotEvent, PlayerBase};
@@ -64,6 +64,8 @@ pub(crate) fn step_hitscan(
     static_targets: &mut [StaticTarget],
     drone_grid: &SpatialGrid<usize>,
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
+    query_buf: &mut Vec<usize>,
     dt_sec: f32,
     balance: &BalanceConfig,
     mut events: Option<&mut Vec<CoreEvent>>,
@@ -71,7 +73,6 @@ pub(crate) fn step_hitscan(
     let mut shots = Vec::new();
     let mut hits = Vec::new();
     let mut static_hits = Vec::new();
-    let mut query_buf = Vec::new();
 
     // 1. За один проход тикаем перезарядку Турелей без промежуточных аллокаций.
     let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
@@ -114,7 +115,8 @@ pub(crate) fn step_hitscan(
             static_targets,
             drone_grid,
             static_grid,
-            &mut query_buf,
+            stamp,
+            query_buf,
             balance,
         ) else {
             continue;
@@ -148,7 +150,8 @@ pub(crate) fn step_hitscan(
             drones,
             static_targets,
             drone_grid,
-            &mut query_buf,
+            stamp,
+            query_buf,
             &mut hits,
             &mut static_hits,
             events.as_deref_mut(),
@@ -196,7 +199,8 @@ pub(crate) fn step_hitscan(
             static_targets,
             drone_grid,
             static_grid,
-            &mut query_buf,
+            stamp,
+            query_buf,
             balance,
         ) else {
             continue;
@@ -216,7 +220,8 @@ pub(crate) fn step_hitscan(
             drones,
             static_targets,
             drone_grid,
-            &mut query_buf,
+            stamp,
+            query_buf,
             &mut hits,
             &mut static_hits,
             events.as_deref_mut(),
@@ -287,7 +292,7 @@ pub(super) fn apply_drone_damage(
     pos
 }
 
-/// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)` через `SpatialGrid`.
+/// Применяет сплеш Плазменной Турели по вражеским дронам вокруг точки `(cx, cy)` через `SpatialGrid` со `stamp`.
 #[allow(clippy::too_many_arguments)]
 fn apply_turret_splash(
     attacker_id: u32,
@@ -299,6 +304,7 @@ fn apply_turret_splash(
     skip_drone_idx: Option<usize>,
     drones: &mut [Drone],
     drone_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     hits: &mut Vec<HitAttribution>,
     mut events: Option<&mut Vec<CoreEvent>>,
@@ -306,7 +312,7 @@ fn apply_turret_splash(
     if splash_radius <= 0.0 || splash_dmg <= 0.0 {
         return;
     }
-    drone_grid.query_circle(cx, cy, splash_radius, query_buf);
+    drone_grid.query_circle_stamped(cx, cy, splash_radius, stamp, query_buf);
     for &idx in query_buf.iter() {
         let d = &drones[idx];
         if d.owner_id == attacker_id || d.hp <= 0.0 || skip_drone_idx == Some(idx) {
@@ -371,6 +377,7 @@ fn apply_hitscan_damage(
     drones: &mut [Drone],
     static_targets: &mut [StaticTarget],
     drone_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     hits: &mut Vec<HitAttribution>,
     static_hits: &mut Vec<StaticDamageHit>,
@@ -412,6 +419,7 @@ fn apply_hitscan_damage(
             skip_drone_idx,
             drones,
             drone_grid,
+            stamp,
             query_buf,
             hits,
             events,

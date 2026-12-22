@@ -17,7 +17,7 @@ use crate::arena;
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use crate::world::{SquadOrder, WorldState};
 
 use memory::{BotMemory, BuildTool, FocusArea};
@@ -33,6 +33,7 @@ pub struct PvpBotState {
     rng_seed: u64,
     drone_grid: SpatialGrid<usize>,
     crystal_grid: SpatialGrid<usize>,
+    stamp: QueryStamp,
 }
 
 impl PvpBotState {
@@ -45,6 +46,7 @@ impl PvpBotState {
             rng_seed,
             drone_grid: SpatialGrid::new(w.map_radius, w.spatial_cell_size),
             crystal_grid: SpatialGrid::new(w.map_radius, w.spatial_cell_size),
+            stamp: QueryStamp::new(),
         }
     }
 
@@ -124,6 +126,7 @@ pub fn step(
             base,
             &state.drone_grid,
             &state.crystal_grid,
+            &mut state.stamp,
             &mut mem.seen_bases,
             dt_sec,
             balance,

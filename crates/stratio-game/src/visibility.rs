@@ -5,7 +5,7 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
-use stratio_core::spatial::SpatialGrid;
+use stratio_core::spatial::{QueryStamp, SpatialGrid};
 use stratio_core::vision;
 use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
@@ -79,6 +79,7 @@ pub fn build_player_snapshot(
     last_ack_seq: u32,
     world: &WorldState,
     global: &GlobalMarkers,
+    stamp: &mut QueryStamp,
     balance: &BalanceConfig,
 ) -> Option<WorldSnapshot> {
     let my_base = world.bases.get(&player_id)?;
@@ -88,6 +89,7 @@ pub fn build_player_snapshot(
         world,
         &global.drone_grid,
         &global.crystal_grid,
+        stamp,
         balance,
     )?;
     let vision = &visible.vision;

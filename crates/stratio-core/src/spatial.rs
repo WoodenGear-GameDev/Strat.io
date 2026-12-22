@@ -1,6 +1,6 @@
 //! Детерминированная пространственная сетка `SpatialGrid<T>` (`docs/architecture.md` §3, §8).
 //! Построена поверх плоского `Vec<Vec<T>>` без `HashMap`/`BTreeMap` и без сторонних крейтов.
-//! Сортировка и дедупликация результатов `query_circle` гарантируют 100% детерминизм для `stratio-sim`.
+//! Дедупликация через массив поколений (`QueryStamp`) гарантирует 100% детерминизм без `sort_unstable` и `dedup`.
 
 /// Универсальная равномерная 2D-сетка для быстрого поиска объектов в круге (broad-phase).
 /// Хранит плоскую решётку `side × side` с центром арены `(0, 0)` в середине.
@@ -11,22 +11,97 @@ pub struct SpatialGrid<T> {
     cells: Vec<Vec<T>>,
 }
 
-/// Набор переиспользуемых сеток на уровне `WorldState` (zero-alloc между тиками).
+/// Массив поколений (`stamp`) для O(1) дедупликации индексов без сортировки и аллокаций.
+pub struct QueryStamp {
+    marks: Vec<u32>,
+    epoch: u32,
+}
+
+impl QueryStamp {
+    /// Создаёт пустой буфер поколений (расширяется лениво по максимальному индексу).
+    pub fn new() -> Self {
+        Self {
+            marks: Vec::new(),
+            epoch: 0,
+        }
+    }
+
+    /// Выдаёт следующее уникальное поколение; при переполнении `u32` безопасно сбрасывает метки.
+    pub fn next_gen(&mut self) -> u32 {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.marks.fill(0);
+            self.epoch = 1;
+        }
+        self.epoch
+    }
+
+    /// Отмечает индекс `idx` текущим поколением `epoch`; возвращает `true`, если индекс встречен впервые.
+    #[inline]
+    pub fn mark(&mut self, idx: usize, epoch: u32) -> bool {
+        if self.marks.len() <= idx {
+            self.marks.resize(idx + 1, 0);
+        }
+        if self.marks[idx] == epoch {
+            false
+        } else {
+            self.marks[idx] = epoch;
+            true
+        }
+    }
+}
+
+/// Тип временного коллайдера в едином проходе физики (`collisions.rs`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColliderKind {
+    BaseDisk,
+    Building,
+    Shield,
+    Attractor,
+    Drone,
+    Crystal,
+}
+
+/// Временная плоская проекция физического круга на один шаг разрешения коллизий (`collisions.rs`).
+#[derive(Clone, Copy)]
+pub(crate) struct Collider {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) radius: f32,
+    pub(crate) owner_id: Option<u32>,
+    pub(crate) kind: ColliderKind,
+    pub(crate) is_static: bool,
+    pub(crate) entity_idx: usize,
+}
+
+/// Набор переиспользуемых сеток и рабочих буферов на уровне `WorldState` (zero-alloc между тиками).
 pub(crate) struct SpatialScratch {
     pub(crate) colliders: SpatialGrid<usize>,
     pub(crate) drones: SpatialGrid<usize>,
     pub(crate) crystals: SpatialGrid<usize>,
     pub(crate) statics: SpatialGrid<usize>,
+    pub(crate) stamp: QueryStamp,
+    pub(crate) query_buf: Vec<usize>,
+    pub(crate) ally_buf: Vec<usize>,
+    pub(crate) collider_items: Vec<Collider>,
+    pub(crate) collider_deltas: Vec<(f32, f32)>,
+    pub(crate) collider_base_ids: Vec<u32>,
 }
 
 impl SpatialScratch {
-    /// Создаёт набор сеток под геометрию арены из `BalanceConfig`.
+    /// Создаёт набор сеток и пустых рабочих буферов под геометрию арены из `BalanceConfig`.
     pub(crate) fn new(map_radius: f32, cell_size: f32) -> Self {
         Self {
             colliders: SpatialGrid::new(map_radius, cell_size),
             drones: SpatialGrid::new(map_radius, cell_size),
             crystals: SpatialGrid::new(map_radius, cell_size),
             statics: SpatialGrid::new(map_radius, cell_size),
+            stamp: QueryStamp::new(),
+            query_buf: Vec::new(),
+            ally_buf: Vec::new(),
+            collider_items: Vec::new(),
+            collider_deltas: Vec::new(),
+            collider_base_ids: Vec::new(),
         }
     }
 }
@@ -90,5 +165,48 @@ impl<T: Copy + Ord> SpatialGrid<T> {
         let hi = (((max_val + self.map_radius) / self.cell_size).floor() as isize)
             .clamp(0, max_idx) as usize;
         (lo, hi)
+    }
+}
+
+impl SpatialGrid<usize> {
+    /// Очищает `out` и собирает уникальные индексы в квадрате `[x - radius, x + radius]²`
+    /// за O(1) на кандидата через массив поколений `stamp` (без `sort_unstable` и `dedup`).
+    pub fn query_circle_stamped(
+        &self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        stamp: &mut QueryStamp,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        let epoch = stamp.next_gen();
+        self.extend_circle_stamped(x, y, radius, stamp, epoch, out);
+    }
+
+    /// Добавляет в `out` уникальные индексы в квадрате `[x - radius, x + radius]²`,
+    /// разделяя одно поколение `epoch` между несколькими последовательными запросами (например, круги обзора).
+    pub fn extend_circle_stamped(
+        &self,
+        x: f32,
+        y: f32,
+        radius: f32,
+        stamp: &mut QueryStamp,
+        epoch: u32,
+        out: &mut Vec<usize>,
+    ) {
+        let r = radius.max(0.0);
+        let (min_cx, max_cx) = self.axis_range(x - r, x + r);
+        let (min_cy, max_cy) = self.axis_range(y - r, y + r);
+        for cy in min_cy..=max_cy {
+            let row = cy * self.side;
+            for cx in min_cx..=max_cx {
+                for &idx in &self.cells[row + cx] {
+                    if stamp.mark(idx, epoch) {
+                        out.push(idx);
+                    }
+                }
+            }
+        }
     }
 }

@@ -7,7 +7,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::grid;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use stratio_types::BuildingKind;
 use crate::world::{Attractor, Drone, WorldState};
 
@@ -108,6 +108,7 @@ pub fn collect_visible_world(
     world: &WorldState,
     drone_grid: &SpatialGrid<usize>,
     crystal_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     balance: &BalanceConfig,
 ) -> Option<VisibleWorld> {
     let my_base = world.bases.get(&viewer_id)?;
@@ -140,15 +141,12 @@ pub fn collect_visible_world(
         }
     }
 
-    // 2. Дроны: отбор кандидатов через `drone_grid` по кругам обзора (+ свои дроны всегда входят в `vision`).
-    let mut query_buf = Vec::new();
+    // 2. Дроны: дедупликация кандидатов через одно поколение `stamp` по всем кругам обзора (без `sort`/`dedup`).
     let mut drone_candidates = Vec::new();
+    let drone_gen = stamp.next_gen();
     for v in &vision {
-        drone_grid.query_circle(v.x, v.y, v.radius + pad, &mut query_buf);
-        drone_candidates.extend_from_slice(&query_buf);
+        drone_grid.extend_circle_stamped(v.x, v.y, v.radius + pad, stamp, drone_gen, &mut drone_candidates);
     }
-    drone_candidates.sort_unstable();
-    drone_candidates.dedup();
 
     let mut drone_indices = Vec::with_capacity(drone_candidates.len());
     for idx in drone_candidates {
@@ -158,14 +156,19 @@ pub fn collect_visible_world(
         }
     }
 
-    // 3. Живые кристаллы: отбор кандидатов через `crystal_grid` по кругам обзора.
+    // 3. Живые кристаллы: дедупликация кандидатов через `stamp` по всем кругам обзора.
     let mut crystal_candidates = Vec::new();
+    let crystal_gen = stamp.next_gen();
     for v in &vision {
-        crystal_grid.query_circle(v.x, v.y, v.radius + pad, &mut query_buf);
-        crystal_candidates.extend_from_slice(&query_buf);
+        crystal_grid.extend_circle_stamped(
+            v.x,
+            v.y,
+            v.radius + pad,
+            stamp,
+            crystal_gen,
+            &mut crystal_candidates,
+        );
     }
-    crystal_candidates.sort_unstable();
-    crystal_candidates.dedup();
 
     let mut crystal_indices = Vec::with_capacity(crystal_candidates.len());
     for idx in crystal_candidates {

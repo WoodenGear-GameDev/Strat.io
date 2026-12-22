@@ -5,7 +5,7 @@ use std::f32::consts::TAU;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use crate::targeting::{self, ArmorClass, StaticTarget};
 use stratio_types::DroneKind;
 use crate::world::{CoreEvent, DamageSource, Drone, MeleeHitEvent, PlayerBase};
@@ -24,25 +24,28 @@ struct MeleePairHit {
 }
 
 /// Выполняет фазу контактного боя Рейдеров и Титанов (симметричный размен по дронам и удар по статичным целям).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_melee(
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     static_targets: &mut [StaticTarget],
     drone_grid: &SpatialGrid<usize>,
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
+    query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
     mut core_events: Option<&mut Vec<CoreEvent>>,
 ) -> (Vec<MeleeHitEvent>, Vec<HitAttribution>, Vec<StaticDamageHit>) {
     let mut events = Vec::new();
     let mut hits = Vec::new();
     let mut static_hits = Vec::new();
-    let mut query_buf = Vec::new();
 
     step_drone_vs_drone_melee(
         bases,
         drones,
         drone_grid,
-        &mut query_buf,
+        stamp,
+        query_buf,
         balance,
         &mut events,
         &mut hits,
@@ -53,7 +56,8 @@ pub(crate) fn step_melee(
         drones,
         static_targets,
         static_grid,
-        &mut query_buf,
+        stamp,
+        query_buf,
         balance,
         &mut events,
         &mut static_hits,
@@ -68,6 +72,7 @@ fn step_drone_vs_drone_melee(
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &mut [Drone],
     drone_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
@@ -80,10 +85,11 @@ fn step_drone_vs_drone_melee(
             continue;
         }
         let spec_i = balance.drones.spec(drones[i].kind);
-        drone_grid.query_circle(
+        drone_grid.query_circle_stamped(
             drones[i].x,
             drones[i].y,
             spec_i.radius + MELEE_CONTACT_GAP_PX,
+            stamp,
             query_buf,
         );
         for &j in query_buf.iter() {
@@ -152,6 +158,7 @@ fn step_drone_vs_static_melee(
     drones: &mut [Drone],
     static_targets: &mut [StaticTarget],
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
     events: &mut Vec<MeleeHitEvent>,
@@ -165,7 +172,13 @@ fn step_drone_vs_static_melee(
         let spec = balance.drones.spec(d.kind);
         let mode = targeting::drone_combat_mode(d, bases, balance);
 
-        static_grid.query_circle(d.x, d.y, spec.radius + MELEE_CONTACT_GAP_PX, query_buf);
+        static_grid.query_circle_stamped(
+            d.x,
+            d.y,
+            spec.radius + MELEE_CONTACT_GAP_PX,
+            stamp,
+            query_buf,
+        );
         let mut best_hit: Option<(usize, f32, f32, f32, f32, f32)> = None;
         for &idx in query_buf.iter() {
             let target = &static_targets[idx];

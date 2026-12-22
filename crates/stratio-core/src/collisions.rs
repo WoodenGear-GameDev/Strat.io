@@ -1,13 +1,13 @@
 //! Единый слой круговых коллизий поверх `SpatialGrid<usize>` и `arena::circle_overlap` (`docs/architecture.md` §8).
 //! Сами игровые сущности (`Drone`, `Crystal`, `Attractor`, `PlayerBase`, `Building`) не изменяются:
-//! на время шага строится плоский список `Collider`, все правила пар сведены в одну функцию `collision_mode`.
+//! все буферы (`collider_items`, `collider_deltas`, `query_buf`, `stamp`) переиспользуются из `SpatialScratch`.
 
 use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::movement;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{Collider, ColliderKind, SpatialScratch};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
 /// Интенсивность мягкого расталкивания дронов и кристаллов (`1/с`).
@@ -16,17 +16,6 @@ const SEPARATION_PUSH_PER_SEC: f32 = 6.0;
 const CRYSTAL_PUSH_SPEED_PX_PER_SEC: f32 = 240.0;
 /// Минимальный зазор сверх радиуса активного щита базы (`px`).
 const SHIELD_PUSH_EPS_PX: f32 = 1.0;
-
-/// Тип временного коллайдера в едином проходе физики.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ColliderKind {
-    BaseDisk,
-    Building,
-    Shield,
-    Attractor,
-    Drone,
-    Crystal,
-}
 
 /// Режим разрешения пересечения двух коллайдеров.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,25 +26,13 @@ enum CollisionMode {
     Hard,
 }
 
-/// Временная плоская проекция физического круга на один шаг разрешения коллизий.
-#[derive(Clone, Copy)]
-struct Collider {
-    x: f32,
-    y: f32,
-    radius: f32,
-    owner_id: Option<u32>,
-    kind: ColliderKind,
-    is_static: bool,
-    entity_idx: usize,
-}
-
 /// Разрешает пересечения баз друг с другом и с активными Аттракторами.
 /// Вызывается внутри `movement::step_base_movements` строго ДО `carry_patrol_drones`,
 /// чтобы гарнизон переносился вместе со скользящей базой.
 pub(crate) fn resolve_base_collisions(
     bases: &mut BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
-    grid: &mut SpatialGrid<usize>,
+    scratch: &mut SpatialScratch,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -63,15 +40,15 @@ pub(crate) fn resolve_base_collisions(
         return;
     }
 
-    let mut base_ids: Vec<u32> = Vec::with_capacity(bases.len());
-    let mut colliders: Vec<Collider> = Vec::with_capacity(bases.len() * 2 + attractors.len());
+    scratch.collider_base_ids.clear();
+    scratch.collider_items.clear();
 
     for (&id, base) in bases.iter() {
-        let base_idx = base_ids.len();
-        base_ids.push(id);
+        let base_idx = scratch.collider_base_ids.len();
+        scratch.collider_base_ids.push(id);
         let is_static = base.motion.is_teleporting();
         for disk in movement::collect_base_disks(id, base.x, base.y, &base.grid, balance) {
-            colliders.push(Collider {
+            scratch.collider_items.push(Collider {
                 x: disk.x,
                 y: disk.y,
                 radius: disk.radius,
@@ -87,7 +64,7 @@ pub(crate) fn resolve_base_collisions(
         if !attr.is_active() {
             continue;
         }
-        colliders.push(Collider {
+        scratch.collider_items.push(Collider {
             x: attr.x,
             y: attr.y,
             radius: attr.radius,
@@ -98,12 +75,16 @@ pub(crate) fn resolve_base_collisions(
         });
     }
 
-    let deltas = solve_colliders(&colliders, grid, dt_sec, balance);
-    for (c, (dx, dy)) in colliders.iter().zip(deltas) {
+    solve_colliders(scratch, dt_sec, balance);
+    for (c, &(dx, dy)) in scratch
+        .collider_items
+        .iter()
+        .zip(scratch.collider_deltas.iter())
+    {
         if c.kind == ColliderKind::BaseDisk
             && !c.is_static
             && (dx != 0.0 || dy != 0.0)
-            && let Some(base) = bases.get_mut(&base_ids[c.entity_idx])
+            && let Some(base) = bases.get_mut(&scratch.collider_base_ids[c.entity_idx])
         {
             base.x += dx;
             base.y += dy;
@@ -119,7 +100,7 @@ pub(crate) fn resolve_unit_collisions(
     drones: &mut [Drone],
     attractors: &[Attractor],
     crystals: &mut [Crystal],
-    grid: &mut SpatialGrid<usize>,
+    scratch: &mut SpatialScratch,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -129,16 +110,14 @@ pub(crate) fn resolve_unit_collisions(
 
     let hex_size = balance.world.hex_size;
     let shield_extra = balance.world.shield_push_extra_radius + SHIELD_PUSH_EPS_PX;
-    let mut colliders: Vec<Collider> = Vec::with_capacity(
-        drones.len() + crystals.len() + bases.len() * 10 + attractors.len(),
-    );
+    scratch.collider_items.clear();
 
     // 1. Динамичные объекты: дроны и кристаллы.
     for (idx, d) in drones.iter().enumerate() {
         if d.hp <= 0.0 {
             continue;
         }
-        colliders.push(Collider {
+        scratch.collider_items.push(Collider {
             x: d.x,
             y: d.y,
             radius: balance.drones.spec(d.kind).radius,
@@ -152,7 +131,7 @@ pub(crate) fn resolve_unit_collisions(
         if c.hp <= 0.0 {
             continue;
         }
-        colliders.push(Collider {
+        scratch.collider_items.push(Collider {
             x: c.x,
             y: c.y,
             radius: c.radius,
@@ -166,7 +145,7 @@ pub(crate) fn resolve_unit_collisions(
     // 2. Статичные препятствия: диски баз, модули, активные щиты и Аттракторы.
     for (&id, base) in bases.iter() {
         for disk in movement::collect_base_disks(id, base.x, base.y, &base.grid, balance) {
-            colliders.push(Collider {
+            scratch.collider_items.push(Collider {
                 x: disk.x,
                 y: disk.y,
                 radius: disk.radius,
@@ -181,7 +160,7 @@ pub(crate) fn resolve_unit_collisions(
                 continue;
             }
             let (bx, by) = arena::slot_world_pos(base.x, base.y, slot, hex_size);
-            colliders.push(Collider {
+            scratch.collider_items.push(Collider {
                 x: bx,
                 y: by,
                 radius: balance.buildings.spec(b.kind).radius,
@@ -192,7 +171,7 @@ pub(crate) fn resolve_unit_collisions(
             });
         }
         if base.combat.has_shield() {
-            colliders.push(Collider {
+            scratch.collider_items.push(Collider {
                 x: base.x,
                 y: base.y,
                 radius: arena::zone_radius(base.grid.hq_level(), balance) + shield_extra,
@@ -207,7 +186,7 @@ pub(crate) fn resolve_unit_collisions(
         if !attr.is_active() {
             continue;
         }
-        colliders.push(Collider {
+        scratch.collider_items.push(Collider {
             x: attr.x,
             y: attr.y,
             radius: attr.radius,
@@ -218,10 +197,14 @@ pub(crate) fn resolve_unit_collisions(
         });
     }
 
-    let deltas = solve_colliders(&colliders, grid, dt_sec, balance);
+    solve_colliders(scratch, dt_sec, balance);
     let max_crystal_step = CRYSTAL_PUSH_SPEED_PX_PER_SEC * dt_sec;
 
-    for (c, (dx, dy)) in colliders.iter().zip(deltas) {
+    for (c, &(dx, dy)) in scratch
+        .collider_items
+        .iter()
+        .zip(scratch.collider_deltas.iter())
+    {
         if dx == 0.0 && dy == 0.0 {
             continue;
         }
@@ -290,28 +273,29 @@ fn collision_mode(a: &Collider, b: &Collider) -> Option<CollisionMode> {
     }
 }
 
-/// Вычисляет суммарные сдвиги `(dx, dy)` для всех коллайдеров за один детерминированный проход по `SpatialGrid`.
-fn solve_colliders(
-    colliders: &[Collider],
-    grid: &mut SpatialGrid<usize>,
-    dt_sec: f32,
-    balance: &BalanceConfig,
-) -> Vec<(f32, f32)> {
+/// Вычисляет суммарные сдвиги `scratch.collider_deltas` за один детерминированный проход по `SpatialGrid` со `stamp`.
+fn solve_colliders(scratch: &mut SpatialScratch, dt_sec: f32, balance: &BalanceConfig) {
+    let colliders = &scratch.collider_items;
+    let grid = &mut scratch.colliders;
     grid.clear();
     for (i, c) in colliders.iter().enumerate() {
         grid.insert(i, c.x, c.y, c.radius);
     }
 
-    let mut deltas = vec![(0.0_f32, 0.0_f32); colliders.len()];
-    let mut candidates = Vec::new();
+    let deltas = &mut scratch.collider_deltas;
+    deltas.clear();
+    deltas.resize(colliders.len(), (0.0_f32, 0.0_f32));
+
+    let stamp = &mut scratch.stamp;
+    let candidates = &mut scratch.query_buf;
 
     for i in 0..colliders.len() {
         let a = colliders[i];
         if a.is_static {
             continue;
         }
-        grid.query_circle(a.x, a.y, a.radius, &mut candidates);
-        for &j in &candidates {
+        grid.query_circle_stamped(a.x, a.y, a.radius, stamp, candidates);
+        for &j in candidates.iter() {
             let b = colliders[j];
             // Для пары двух динамичных объектов проверяем строго `j > i` (ровно 1 раз);
             // статичный `b` в верхнем цикле пропускается, поэтому пара `(dynamic, static)` тоже идёт 1 раз.
@@ -348,8 +332,6 @@ fn solve_colliders(
             }
         }
     }
-
-    deltas
 }
 
 /// Подбирает величину выталкивания `push` для режима `Soft` / `Hard` с учётом плавного шага баз и кристаллов.

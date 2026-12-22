@@ -6,7 +6,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid, SpatialScratch};
 use crate::targeting;
 use stratio_types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
@@ -55,8 +55,7 @@ pub(crate) fn step_drones(
     bases: &BTreeMap<u32, PlayerBase>,
     attractors: &[Attractor],
     crystals: &[Crystal],
-    drone_grid: &mut SpatialGrid<usize>,
-    crystal_grid: &mut SpatialGrid<usize>,
+    scratch: &mut SpatialScratch,
     world_time_sec: f32,
     dt_sec: f32,
     balance: &BalanceConfig,
@@ -65,22 +64,22 @@ pub(crate) fn step_drones(
         return;
     }
 
-    drone_grid.clear();
+    scratch.drones.clear();
     for (idx, d) in drones.iter().enumerate() {
         if d.hp > 0.0 {
-            drone_grid.insert(idx, d.x, d.y, balance.drones.spec(d.kind).radius);
+            scratch
+                .drones
+                .insert(idx, d.x, d.y, balance.drones.spec(d.kind).radius);
         }
     }
-    crystal_grid.clear();
+    scratch.crystals.clear();
     for (idx, c) in crystals.iter().enumerate() {
         if c.hp > 0.0 {
-            crystal_grid.insert(idx, c.x, c.y, c.radius);
+            scratch.crystals.insert(idx, c.x, c.y, c.radius);
         }
     }
 
     let mut flow_cache = FlowCache::new();
-    let mut query_buf = Vec::new();
-    let mut ally_buf = Vec::new();
     let mut next_positions: Vec<(f32, f32)> = drones.iter().map(|d| (d.x, d.y)).collect();
     let mut orbit_groups: BTreeMap<(u32, bool, u8), Vec<OrbitEntry>> = BTreeMap::new();
 
@@ -119,10 +118,11 @@ pub(crate) fn step_drones(
             bases,
             attractors,
             crystals,
-            drone_grid,
-            crystal_grid,
-            &mut query_buf,
-            &mut ally_buf,
+            &scratch.drones,
+            &scratch.crystals,
+            &mut scratch.stamp,
+            &mut scratch.query_buf,
+            &mut scratch.ally_buf,
             balance,
         );
 
@@ -273,6 +273,7 @@ fn pick_move_goal(
     crystals: &[Crystal],
     drone_grid: &SpatialGrid<usize>,
     crystal_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     ally_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
@@ -302,6 +303,7 @@ fn pick_move_goal(
                 crystals,
                 drone_grid,
                 crystal_grid,
+                stamp,
                 query_buf,
                 balance,
             ) {
@@ -390,6 +392,7 @@ fn pick_move_goal(
                 crystals,
                 drone_grid,
                 crystal_grid,
+                stamp,
                 query_buf,
                 ally_buf,
                 balance,

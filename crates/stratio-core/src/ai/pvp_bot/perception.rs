@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::vision::{self, VisionArea};
 use crate::world::{DroneState, PlayerBase, WorldState};
@@ -101,18 +101,21 @@ pub struct BotView<'a> {
 
 /// Строит честный срез `BotView` для бота `me` поверх единого `vision::collect_visible_world`
 /// и обновляет его память `seen_bases`.
+#[allow(clippy::too_many_arguments)]
 pub fn build_view<'a>(
     world: &WorldState,
     me: &'a PlayerBase,
     drone_grid: &SpatialGrid<usize>,
     crystal_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     seen_bases: &mut BTreeMap<u32, SeenBase>,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> BotView<'a> {
     let pad = balance.world.server_fog_pad;
-    let visible = vision::collect_visible_world(me.id, world, drone_grid, crystal_grid, balance)
-        .expect("база живого PvP-бота должна присутствовать в world.bases");
+    let visible =
+        vision::collect_visible_world(me.id, world, drone_grid, crystal_grid, stamp, balance)
+            .expect("база живого PvP-бота должна присутствовать в world.bases");
     let (my_drones, enemy_drones) = split_visible_drones(world, me.id, &visible.drone_indices);
     let visible_bases = collect_visible_bases(
         world,

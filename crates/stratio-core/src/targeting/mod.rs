@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use crate::spatial::SpatialGrid;
+use crate::spatial::{QueryStamp, SpatialGrid};
 use stratio_types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
@@ -236,6 +236,7 @@ pub(crate) fn pick_hitscan_target(
     static_targets: &[StaticTarget],
     drone_grid: &SpatialGrid<usize>,
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
 ) -> Option<CombatTarget> {
@@ -267,9 +268,9 @@ pub(crate) fn pick_hitscan_target(
         return None;
     }
 
-    if let Some(idx) =
-        find_nearest_enemy_drone(owner_id, from_x, from_y, range, drones, drone_grid, query_buf)
-    {
+    if let Some(idx) = find_nearest_enemy_drone(
+        owner_id, from_x, from_y, range, drones, drone_grid, stamp, query_buf,
+    ) {
         return Some(CombatTarget::DroneIndex(idx));
     }
 
@@ -282,16 +283,33 @@ pub(crate) fn pick_hitscan_target(
             bases,
             static_targets,
             static_grid,
+            stamp,
             query_buf,
             balance,
         )
         .or_else(|| {
-            find_nearest_neutral_static(from_x, from_y, range, static_targets, static_grid, query_buf)
+            find_nearest_neutral_static(
+                from_x,
+                from_y,
+                range,
+                static_targets,
+                static_grid,
+                stamp,
+                query_buf,
+            )
         })
         .map(CombatTarget::StaticIndex)
     } else {
-        find_nearest_crystal_static(from_x, from_y, range, static_targets, static_grid, query_buf)
-            .map(CombatTarget::StaticIndex)
+        find_nearest_crystal_static(
+            from_x,
+            from_y,
+            range,
+            static_targets,
+            static_grid,
+            stamp,
+            query_buf,
+        )
+        .map(CombatTarget::StaticIndex)
     }
 }
 
@@ -304,10 +322,11 @@ fn pick_nearest_enemy_building(
     bases: &BTreeMap<u32, PlayerBase>,
     static_targets: &[StaticTarget],
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
 ) -> Option<usize> {
-    static_grid.query_circle(from_x, from_y, range, query_buf);
+    static_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
     let mut best: Option<(TargetSlot, f32)> = None;
     for &idx in query_buf.iter() {
         let target = &static_targets[idx];
@@ -376,9 +395,10 @@ fn find_nearest_neutral_static(
     range: f32,
     static_targets: &[StaticTarget],
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
 ) -> Option<usize> {
-    static_grid.query_circle(from_x, from_y, range, query_buf);
+    static_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
     let mut best: Option<(usize, f32)> = None;
     for &idx in query_buf.iter() {
         let target = &static_targets[idx];
@@ -400,9 +420,10 @@ fn find_nearest_crystal_static(
     range: f32,
     static_targets: &[StaticTarget],
     static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
 ) -> Option<usize> {
-    static_grid.query_circle(from_x, from_y, range, query_buf);
+    static_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
     let mut best: Option<(usize, f32)> = None;
     for &idx in query_buf.iter() {
         let target = &static_targets[idx];
@@ -435,6 +456,7 @@ pub(crate) fn find_point_zone_goal(
     crystals: &[Crystal],
     drone_grid: &SpatialGrid<usize>,
     crystal_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
 ) -> Option<PointZoneGoal> {
@@ -443,7 +465,7 @@ pub(crate) fn find_point_zone_goal(
     let leash_r = (zone_r - 20.0).max(40.0);
 
     // 1. Вражеские дроны в зоне точки.
-    drone_grid.query_circle(point_x, point_y, leash_r, query_buf);
+    drone_grid.query_circle_stamped(point_x, point_y, leash_r, stamp, query_buf);
     let mut best_drone: Option<(PointZoneGoal, f32)> = None;
     for &idx in query_buf.iter() {
         let d = &drones[idx];
@@ -531,7 +553,7 @@ pub(crate) fn find_point_zone_goal(
             ));
         }
     }
-    crystal_grid.query_circle(point_x, point_y, leash_r, query_buf);
+    crystal_grid.query_circle_stamped(point_x, point_y, leash_r, stamp, query_buf);
     for &idx in query_buf.iter() {
         let c = &crystals[idx];
         if c.hp <= 0.0 || (c.x - point_x).hypot(c.y - point_y) > leash_r + c.radius {
@@ -563,6 +585,7 @@ pub(crate) fn find_garrison_goal(
     crystals: &[Crystal],
     drone_grid: &SpatialGrid<usize>,
     crystal_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
     ally_buf: &mut Vec<usize>,
     balance: &BalanceConfig,
@@ -578,7 +601,7 @@ pub(crate) fn find_garrison_goal(
     // Две ступени приоритета: если враг уже в критической зоне у стен базы (`close_r`),
     // выбираем цель только среди таких врагов по дистанции до центра базы; иначе — в `search_r`.
     // Мягкий anti-overkill (+28 px за каждого более близкого своего гарнизонного дрона) делит оборону.
-    drone_grid.query_circle(wcx, wcy, leash, query_buf);
+    drone_grid.query_circle_stamped(wcx, wcy, leash, stamp, query_buf);
     let mut best_close: Option<(PointZoneGoal, f32)> = None;
     let mut best_normal: Option<(PointZoneGoal, f32)> = None;
     for &idx in query_buf.iter() {
@@ -596,7 +619,7 @@ pub(crate) fn find_garrison_goal(
             continue;
         }
 
-        drone_grid.query_circle(d.x, d.y, dist_to_drone, ally_buf);
+        drone_grid.query_circle_stamped(d.x, d.y, dist_to_drone, stamp, ally_buf);
         let closer_allies = ally_buf
             .iter()
             .filter(|&&ally_idx| {
@@ -633,7 +656,7 @@ pub(crate) fn find_garrison_goal(
     }
 
     let crystal_leash = welzl.radius + balance.drones.manual_arrive_radius;
-    crystal_grid.query_circle(wcx, wcy, crystal_leash, query_buf);
+    crystal_grid.query_circle_stamped(wcx, wcy, crystal_leash, stamp, query_buf);
     let mut best_crystal: Option<(PointZoneGoal, f32)> = None;
     for &idx in query_buf.iter() {
         let c = &crystals[idx];
@@ -656,7 +679,8 @@ pub(crate) fn find_garrison_goal(
     best_crystal.map(|(goal, _)| goal)
 }
 
-/// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range` через `SpatialGrid`.
+/// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range` через `SpatialGrid` со `stamp`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn find_nearest_enemy_drone(
     owner_id: u32,
     x: f32,
@@ -664,9 +688,10 @@ pub(crate) fn find_nearest_enemy_drone(
     max_range: f32,
     drones: &[Drone],
     drone_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
 ) -> Option<usize> {
-    drone_grid.query_circle(x, y, max_range, query_buf);
+    drone_grid.query_circle_stamped(x, y, max_range, stamp, query_buf);
     let mut best: Option<(usize, f32)> = None;
     for &idx in query_buf.iter() {
         let d = &drones[idx];
