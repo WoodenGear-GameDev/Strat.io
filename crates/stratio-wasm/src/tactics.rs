@@ -294,8 +294,15 @@ fn handle_touch_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms
             return true;
         }
         if has_mode_carousel_at(s, wx, wy) {
-            // Быстрые 2 тапа для прокрутки Ур. 3 не должны вызывать «Домой».
-            s.controls.clear_double_tap();
+            if count_squad_drones(s) > 0 || s.pred.squad_target.is_some() {
+                if s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
+                    recall_home(s);
+                    return true;
+                }
+            } else {
+                // Без активного отряда быстрые тапы для прокрутки Ур. 3 не копят двойной тап.
+                s.controls.clear_double_tap();
+            }
             return cycle_building_mode_at(s, wx, wy);
         }
         if s.controls.record_touch_tap(now_ms, tap.x, tap.y) {

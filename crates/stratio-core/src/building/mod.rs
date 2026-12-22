@@ -7,8 +7,9 @@ mod model;
 mod placement;
 
 pub use actions::{
-    ActionPreview, BaseAction, BaseActionOutcome, apply_base_action, build, can_upgrade,
-    check_base_action, sell, set_barracks_mode, set_turret_mode, start_repair, upgrade,
+    ActionPreview, BaseAction, BaseActionOutcome, BuildToolStatus, apply_base_action, build,
+    can_upgrade, check_base_action, check_build_tool, sell, set_barracks_mode, set_turret_mode,
+    start_repair, upgrade,
 };
 pub(crate) use actions::step_repairs;
 pub use costs::{
@@ -18,4 +19,4 @@ pub use costs::{
 pub use destruction::is_safe_to_sell;
 pub(crate) use destruction::{destroy_building, step_ruins};
 pub use model::{BaseGrid, Building, ModuleState, RepairProgress, compute_open_hexes};
-pub use placement::{HEX_EDGE_OFFSETS, can_place};
+pub use placement::{HEX_EDGE_OFFSETS, can_place, required_hq_level};

@@ -2,7 +2,7 @@
 //! Все операции возвращают `Result<_, ActionError>`, исключая двойную валидацию в сетевом слое.
 
 use crate::config::BalanceConfig;
-use crate::economy::EconomyState;
+use crate::economy::{EconomyState, ResourceCost};
 use crate::types::{ActionError};
 use stratio_types::{BuildingKind, DroneKind, SlotId, TurretMode};
 
@@ -29,6 +29,35 @@ pub struct ActionPreview {
     pub energy_delta: f32,
     pub essence_delta: f32,
     pub affordable: bool,
+}
+
+/// Статус доступности кнопки стройки для HUD (единый источник правды уровня Ядра и цены).
+#[derive(Clone, Copy, Debug)]
+pub struct BuildToolStatus {
+    pub cost: ResourceCost,
+    pub required_hq_level: u8,
+    pub unlocked: bool,
+    pub can_afford: bool,
+}
+
+/// Рассчитывает цену, требуемый уровень Ядра, факт открытия и доступность кнопки стройки.
+pub fn check_build_tool(
+    grid: &BaseGrid,
+    economy: &EconomyState,
+    is_teleporting: bool,
+    kind: BuildingKind,
+    balance: &BalanceConfig,
+) -> BuildToolStatus {
+    let cost = costs::build_cost(grid, kind, balance);
+    let required_hq_level = placement::required_hq_level(kind);
+    let unlocked = grid.hq_level() >= required_hq_level;
+    let can_afford = !is_teleporting && unlocked && economy.can_afford(cost);
+    BuildToolStatus {
+        cost,
+        required_hq_level,
+        unlocked,
+        can_afford,
+    }
 }
 
 /// Побочный эффект применения `apply_base_action` для серверной комнаты (`command.rs`).

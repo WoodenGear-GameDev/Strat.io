@@ -7,7 +7,7 @@ use crate::config::BalanceConfig;
 use crate::types::ActionError;
 
 /// Стоимость действия в двух ресурсах (возвращается формулами конкретных доменов).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct ResourceCost {
     pub energy: f32,
     pub essence: f32,

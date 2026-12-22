@@ -35,7 +35,12 @@ export function mountToolbar(actions: HudActions): (state: UiState) => void {
         const cost = s.build_costs[item.code];
         item.btn.classList.toggle("unaffordable", !cost.can_afford);
         if (item.costEl) {
-          setText(item.costEl, formatCost(cost.energy, cost.essence));
+          setText(
+            item.costEl,
+            cost.unlocked
+              ? formatCost(cost.energy, cost.essence)
+              : `Ядро ${cost.required_hq_level}`,
+          );
         }
       }
     }

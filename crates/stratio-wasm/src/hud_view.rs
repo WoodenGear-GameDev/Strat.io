@@ -27,6 +27,8 @@ const BUILD_TOOL_KINDS: [BuildingKind; 5] = [
 pub struct ToolCostView {
     pub energy: f32,
     pub essence: f32,
+    pub required_hq_level: u8,
+    pub unlocked: bool,
     pub can_afford: bool,
 }
 
@@ -103,11 +105,19 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
     let build_costs = BUILD_TOOL_KINDS
         .iter()
         .map(|&kind| {
-            let cost = building::build_cost(&s.pred.base, kind, &s.balance);
+            let status = building::check_build_tool(
+                &s.pred.base,
+                &s.pred.economy,
+                is_teleporting,
+                kind,
+                &s.balance,
+            );
             ToolCostView {
-                energy: cost.energy,
-                essence: cost.essence,
-                can_afford: !is_teleporting && s.pred.economy.can_afford(cost),
+                energy: status.cost.energy,
+                essence: status.cost.essence,
+                required_hq_level: status.required_hq_level,
+                unlocked: status.unlocked,
+                can_afford: status.can_afford,
             }
         })
         .collect();

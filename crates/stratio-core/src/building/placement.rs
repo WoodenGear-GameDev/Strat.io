@@ -31,13 +31,22 @@ const OPPOSITE_RHOMBUSES: [Rhombus; 6] = [
     Rhombus::Sector1,
 ];
 
+/// Минимальный уровень Ядра, необходимый для постройки модуля `kind`.
+pub fn required_hq_level(kind: BuildingKind) -> u8 {
+    match kind {
+        BuildingKind::Engine => 2,
+        BuildingKind::Node => 3,
+        _ => 1,
+    }
+}
+
 /// Проверяет, можно ли построить модуль `kind` в слот `slot` на базе `grid`.
 pub fn can_place(grid: &BaseGrid, slot: SlotId, kind: BuildingKind) -> bool {
-    // 1. Ядро нельзя построить вручную; Узел открывается только с Ядра Lv3.
+    // 1. Ядро нельзя построить вручную; остальные модули открываются по уровню Ядра.
     if kind == BuildingKind::Hq {
         return false;
     }
-    if kind == BuildingKind::Node && grid.hq_level() < 3 {
+    if grid.hq_level() < required_hq_level(kind) {
         return false;
     }
 
