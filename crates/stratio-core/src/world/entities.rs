@@ -143,7 +143,6 @@ pub struct Drone {
     pub hp: f32,
     pub max_hp: f32,
     pub attack_cooldown_sec: f32,
-    pub orbit_angle: f32,
 }
 
 /// Данные отряда уровня одного игрока (хранятся прямо в `PlayerBase`).

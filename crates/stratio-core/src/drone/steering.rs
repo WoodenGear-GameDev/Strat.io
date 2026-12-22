@@ -2,6 +2,7 @@
 //! тревога гарнизона (только по дронам), расталкивание и давление колец (`docs/architecture.md` §4, §8).
 
 use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 
 use crate::arena;
 use crate::config::BalanceConfig;
@@ -33,6 +34,18 @@ enum MoveGoal {
     },
 }
 
+/// Данные одного дрона, выбравшего в этом тике движение по орбите `(owner_id, is_squad)`.
+struct OrbitEntry {
+    idx: usize,
+    drone_id: u32,
+    angle: f32,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    angular_speed: f32,
+    step: f32,
+}
+
 /// Продвигает всех живых дронов комнаты на шаг `dt_sec`.
 pub(crate) fn step_drones(
     drones: &mut [Drone],
@@ -47,15 +60,15 @@ pub(crate) fn step_drones(
     }
 
     let mut flow_cache = FlowCache::new();
-    let mut next_positions: Vec<(f32, f32)> = Vec::with_capacity(drones.len());
+    let mut next_positions: Vec<(f32, f32)> = drones.iter().map(|d| (d.x, d.y)).collect();
+    let mut orbit_groups: BTreeMap<(u32, bool), Vec<OrbitEntry>> = BTreeMap::new();
+
     for idx in 0..drones.len() {
         let mut drone_copy = drones[idx];
         if drone_copy.hp <= 0.0 {
-            next_positions.push((drone_copy.x, drone_copy.y));
             continue;
         }
         let Some(base) = bases.get(&drone_copy.owner_id) else {
-            next_positions.push((drone_copy.x, drone_copy.y));
             continue;
         };
 
@@ -88,31 +101,81 @@ pub(crate) fn step_drones(
             balance,
         );
 
-        let drone = &mut drones[idx];
-        let (nx, ny) = match move_goal {
+        match move_goal {
             MoveGoal::Orbit {
                 cx,
                 cy,
                 radius,
                 angular_speed,
-            } => step_orbit(drone, (cx, cy), radius, angular_speed, step, dt_sec),
+            } => {
+                // Берём реальный текущий угол вокруг центра орбиты, чтобы дроны сами распределялись
+                // по окружности вместо слипания по личному `orbit_angle`.
+                let angle = (drone_copy.y - cy).atan2(drone_copy.x - cx);
+                let key = (drone_copy.owner_id, drone_copy.state.is_squad());
+                orbit_groups.entry(key).or_default().push(OrbitEntry {
+                    idx,
+                    drone_id: drone_copy.id,
+                    angle,
+                    cx,
+                    cy,
+                    radius,
+                    angular_speed,
+                    step,
+                });
+            }
             MoveGoal::Approach {
                 x,
                 y,
                 stop_dist,
                 target_building,
-            } => navigation::step_approach(
-                drone,
-                (x, y),
-                stop_dist,
-                target_building,
-                step,
-                bases,
-                &mut flow_cache,
-                balance,
-            ),
-        };
-        next_positions.push((nx, ny));
+            } => {
+                let drone = &mut drones[idx];
+                next_positions[idx] = navigation::step_approach(
+                    drone,
+                    (x, y),
+                    stop_dist,
+                    target_building,
+                    step,
+                    bases,
+                    &mut flow_cache,
+                    balance,
+                );
+            }
+        }
+    }
+
+    // Равномерное распределение дронов на каждой орбите: модулируем угловую скорость вперёд
+    // в пределах [0.45x; 1.55x] от разницы зазоров до переднего и заднего соседа.
+    for group in orbit_groups.values_mut() {
+        let n = group.len();
+        if n == 1 {
+            let entry = &group[0];
+            next_positions[entry.idx] = step_orbit_at(
+                (drones[entry.idx].x, drones[entry.idx].y),
+                entry,
+                1.0,
+                dt_sec,
+            );
+            continue;
+        }
+
+        group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
+        let ideal_gap = TAU / (n as f32);
+        for i in 0..n {
+            let prev = (i + n - 1) % n;
+            let next = (i + 1) % n;
+            let gap_ahead = (group[next].angle - group[i].angle).rem_euclid(TAU);
+            let gap_behind = (group[i].angle - group[prev].angle).rem_euclid(TAU);
+            let diff = (gap_ahead - gap_behind).clamp(-ideal_gap, ideal_gap);
+            let speed_factor = (1.0 + 0.5 * (diff / ideal_gap)).clamp(0.45, 1.55);
+            let entry = &group[i];
+            next_positions[entry.idx] = step_orbit_at(
+                (drones[entry.idx].x, drones[entry.idx].y),
+                entry,
+                speed_factor,
+                dt_sec,
+            );
+        }
     }
 
     for (drone, (nx, ny)) in drones.iter_mut().zip(next_positions) {
@@ -317,18 +380,11 @@ fn approach_stop_dist(kind: DroneKind, spec_range: f32, drone_r: f32, target_r: 
     }
 }
 
-fn step_orbit(
-    drone: &mut Drone,
-    center: (f32, f32),
-    orbit_r: f32,
-    angular_speed: f32,
-    max_step: f32,
-    dt_sec: f32,
-) -> (f32, f32) {
-    drone.orbit_angle = arena::shortest_angle_diff(0.0, drone.orbit_angle + angular_speed * dt_sec);
-    let (sin_a, cos_a) = drone.orbit_angle.sin_cos();
-    let goal = (center.0 + orbit_r * cos_a, center.1 + orbit_r * sin_a);
-    navigation::move_toward_stop((drone.x, drone.y), goal, 0.0, max_step)
+fn step_orbit_at(pos: (f32, f32), entry: &OrbitEntry, speed_factor: f32, dt_sec: f32) -> (f32, f32) {
+    let next_angle = entry.angle + entry.angular_speed * speed_factor * dt_sec;
+    let (sin_a, cos_a) = next_angle.sin_cos();
+    let goal = (entry.cx + entry.radius * cos_a, entry.cy + entry.radius * sin_a);
+    navigation::move_toward_stop(pos, goal, 0.0, entry.step)
 }
 
 fn apply_neighbor_separation(drones: &mut [Drone], dt_sec: f32, balance: &BalanceConfig) {

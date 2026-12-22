@@ -41,7 +41,8 @@ pub struct BaseActionOutcome {
 }
 
 /// Чистая проверка правила и расчёт стоимости/возврата для `BaseAction` без мутации мира.
-/// Во время активной зарядки Гиперпрыжка (`is_teleporting == true`) любые действия над базой запрещены.
+/// Во время активной зарядки Гиперпрыжка (`is_teleporting == true`) цены возвращаются для HUD,
+/// но `affordable` принудительно выставляется в `false`.
 pub fn check_base_action(
     grid: &BaseGrid,
     economy: &EconomyState,
@@ -49,10 +50,7 @@ pub fn check_base_action(
     action: BaseAction,
     balance: &BalanceConfig,
 ) -> Result<ActionPreview, ActionError> {
-    if is_teleporting {
-        return Err(ActionError::InvalidSlot);
-    }
-    match action {
+    let preview = match action {
         BaseAction::Build(slot, kind) => {
             if !placement::can_place(grid, slot, kind) {
                 return Err(ActionError::InvalidSlot);
@@ -78,7 +76,9 @@ pub fn check_base_action(
         }
         BaseAction::Repair(slot) => {
             let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
-            if building.repair.is_some() || building.hp >= building.max_hp {
+            if building.repair.is_some()
+                || building.max_hp - building.hp < costs::MIN_REPAIR_HEAL_HP
+            {
                 return Err(ActionError::InvalidSlot);
             }
             let missing_hp = building.max_hp - building.hp;
@@ -137,7 +137,13 @@ pub fn check_base_action(
                 affordable: true,
             })
         }
-    }
+    };
+    preview.map(|mut p| {
+        if is_teleporting {
+            p.affordable = false;
+        }
+        p
+    })
 }
 
 /// Единое применение `BaseAction` к сетке и экономике (используется и сервером, и WASM-предиктом).
@@ -274,7 +280,7 @@ pub fn start_repair(
     let Some(building) = grid.buildings_mut().get_mut(&slot) else {
         return Err(ActionError::InvalidSlot);
     };
-    if building.repair.is_some() || building.hp >= building.max_hp {
+    if building.repair.is_some() || building.max_hp - building.hp < costs::MIN_REPAIR_HEAL_HP {
         return Err(ActionError::InvalidSlot);
     }
 
@@ -312,6 +318,10 @@ pub(crate) fn step_repairs(grid: &mut BaseGrid, dt_sec: f32) {
         progress.remaining_hp -= delta_hp;
 
         if progress.remaining_hp <= 1e-3 || building.hp >= building.max_hp {
+            // Дотягиваем `f32`-хвост вроде `99.999 / 100`, чтобы здание считалось полностью целым.
+            if building.max_hp - building.hp <= 0.05 {
+                building.hp = building.max_hp;
+            }
             building.repair = None;
         } else {
             building.repair = Some(progress);

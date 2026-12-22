@@ -249,7 +249,7 @@ fn build_selected_card(s: &ClientState, slot: SlotId, b: &Building) -> SelectedC
         BaseAction::Sell(slot),
         &s.balance,
     );
-    let can_sell = sell_preview.is_ok();
+    let can_sell = sell_preview.is_ok_and(|p| p.affordable);
     let (sell_energy, sell_essence) = match sell_preview {
         Ok(preview) => (preview.energy_delta, preview.essence_delta),
         Err(_) => (0.0, 0.0),

@@ -6,9 +6,6 @@ use crate::grid;
 use stratio_types::{BuildingKind, SlotId};
 use crate::world::{Drone, DroneState, DronesState, PlayerBase};
 
-/// Золотой угол в радианах — равномерно распределяет стартовые углы орбиты новых дронов.
-const GOLDEN_ANGLE_RAD: f32 = 2.3999632;
-
 /// Суммарный лимит снабжения `supply_cap` по всем живым Казармам базы (для HUD и ИИ).
 pub fn total_supply_cap(grid: &BaseGrid, balance: &BalanceConfig) -> usize {
     grid.buildings()
@@ -85,7 +82,6 @@ pub(crate) fn step_barracks_for_base(
             hp: drone_spec.hp,
             max_hp: drone_spec.hp,
             attack_cooldown_sec: 0.0,
-            orbit_angle: (id as f32) * GOLDEN_ANGLE_RAD,
         });
     }
 }

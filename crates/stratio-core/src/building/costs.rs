@@ -8,7 +8,7 @@ use stratio_types::{BuildingKind, SlotId};
 use super::model::{BaseGrid, Building};
 
 /// Минимальный объём ремонта (HP), ниже которого микро-ремонт не запускается.
-const MIN_REPAIR_HEAL_HP: f32 = 0.5;
+pub(crate) const MIN_REPAIR_HEAL_HP: f32 = 0.5;
 
 /// Суммарный базовый лимит Энергии `energy_cap` по всем живым модулям базы.
 pub fn energy_cap(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
@@ -104,7 +104,7 @@ pub fn can_start_repair(
     let Some(building) = grid.buildings().get(&slot) else {
         return false;
     };
-    if building.repair.is_some() || building.hp >= building.max_hp {
+    if building.repair.is_some() || building.max_hp - building.hp < MIN_REPAIR_HEAL_HP {
         return false;
     }
     repair_heal_amount(building.max_hp - building.hp, economy.energy(), balance).is_some()
