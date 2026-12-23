@@ -105,7 +105,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         arena::sample_ring_avoid_path(start.0, start.1, target.0, target.1, drone_forbidden_r, 24)
     });
     let base_arc = build_arc(s.pred.base_target, s.my_render_origin(), base_forbidden_r);
-    let long_press = if matches!(s.mode, InteractionMode::Neutral) {
+    let long_press = if matches!(s.mode, InteractionMode::Neutral | InteractionMode::Edit(_)) {
         s.gesture.long_press_progress().and_then(|(sx, sy, progress)| {
             let (wx, wy) = s.camera.screen_to_world(sx, sy);
             tactics::can_long_press_base_order(s, wx, wy).then_some(LongPressView {

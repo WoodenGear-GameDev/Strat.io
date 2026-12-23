@@ -143,11 +143,12 @@ impl ClientApp {
             );
         }
         self.s.smoother.step(dt);
-        if matches!(self.s.mode, InteractionMode::Neutral)
+        if matches!(self.s.mode, InteractionMode::Neutral | InteractionMode::Edit(_))
             && let Some((sx, sy)) = self.s.gesture.tick_long_press(dt)
         {
             let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
             if tactics::can_long_press_base_order(&self.s, wx, wy) {
+                self.s.mode = InteractionMode::neutral();
                 self.s.controls.clear_double_tap();
                 tactics::issue_base_order(&mut self.s, wx, wy, false, true);
                 self.s.pending_haptic = true;
@@ -348,6 +349,7 @@ impl ClientApp {
             }
             InteractionMode::Edit(_) => {
                 self.s.mode = InteractionMode::neutral();
+                let _ = tactics::handle_neutral_tap(&mut self.s, tap, wx, wy, now_ms);
                 true
             }
             InteractionMode::Neutral => tactics::handle_neutral_tap(&mut self.s, tap, wx, wy, now_ms),
