@@ -361,13 +361,46 @@ pub fn count_squad_drones(s: &ClientState) -> u32 {
         .count() as u32
 }
 
-/// Возвращает центроид живых отрядных дронов (или центр базы, если в отряде никого нет).
-pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
+/// Проверяет, доступен ли игроку режим «Дроны»: есть хотя бы 1 Казарма или хотя бы 1 живой свой дрон.
+pub fn has_drone_capability(s: &ClientState) -> bool {
+    if s.pred.base.count_kind(BuildingKind::Barracks) > 0 {
+        return true;
+    }
     let my_id = s.net.my_player_id();
-    let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
+    s.net.data.drones.iter().any(|d| Some(d.owner_id) == my_id)
+}
+
+/// Возвращает точку старта линии отряда: центроид локального кластера (`<= 280 px`)
+/// вокруг дрона, ближайшего к `target` (сначала `Squad`, иначе `Garrison`, иначе центр базы).
+pub fn squad_route_origin(s: &ClientState, target: (f32, f32)) -> (f32, f32) {
+    const CLUSTER_RADIUS_SQ: f32 = 280.0 * 280.0;
+    let my_id = s.net.my_player_id();
+    let mut points: Vec<(f32, f32)> = Vec::new();
     for d in &s.net.data.drones {
         if Some(d.owner_id) == my_id && d.role == DroneRole::Squad {
             let (x, y, _) = s.smoother.drone_state(d.id, (d.x, d.y));
+            points.push((x, y));
+        }
+    }
+    if points.is_empty() {
+        for d in &s.net.data.drones {
+            if Some(d.owner_id) == my_id && d.role == DroneRole::Garrison {
+                let (x, y, _) = s.smoother.drone_state(d.id, (d.x, d.y));
+                points.push((x, y));
+            }
+        }
+    }
+    let Some(&anchor) = points.iter().min_by(|a, b| {
+        let da = (a.0 - target.0).powi(2) + (a.1 - target.1).powi(2);
+        let db = (b.0 - target.0).powi(2) + (b.1 - target.1).powi(2);
+        da.total_cmp(&db)
+    }) else {
+        return s.my_render_origin();
+    };
+
+    let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
+    for &(x, y) in &points {
+        if (x - anchor.0).powi(2) + (y - anchor.1).powi(2) <= CLUSTER_RADIUS_SQ {
             sx += x;
             sy += y;
             count += 1;
@@ -376,7 +409,7 @@ pub fn squad_centroid(s: &ClientState) -> (f32, f32) {
     if count > 0 {
         (sx / count as f32, sy / count as f32)
     } else {
-        s.my_render_origin()
+        anchor
     }
 }
 
@@ -437,6 +470,9 @@ pub fn find_crystal_at(s: &ClientState, wx: f32, wy: f32) -> Option<u32> {
 
 /// Отправляет приказ отряду на сервер с мгновенным клиентским предиктом цели и камеры.
 pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
+    if !has_drone_capability(s) {
+        return;
+    }
     s.mode = InteractionMode::neutral();
     s.pred.squad_target = Some((wx, wy));
     s.camera.focus_drones(Some((wx, wy)));

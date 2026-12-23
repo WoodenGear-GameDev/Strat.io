@@ -27,6 +27,7 @@ export function drawBuildings(
 ): void {
   g.clear();
 
+  let hqReadyPos: [number, number] | null = null;
   for (const b of buildings) {
     const verts = b.rhombus >= 0 ? unitRhombuses[b.rhombus] : unitHex;
     const ox = b.center_x + b.shake_x;
@@ -63,11 +64,9 @@ export function drawBuildings(
     // Слой 3: функциональные детали по виду здания.
     drawBuildingDetails(g, b, theme, midX, midY, unitHex, hexSize, animTime);
 
-    // Золотой пульсирующий гекс поверх Ядра при готовности апа.
+    // Запоминаем позицию готового к апу Ядра, чтобы нарисовать пульсирующий гекс поверх всех зданий.
     if (b.hq_upgrade_ready) {
-      const pulse = 0.5 + 0.5 * Math.sin(animTime * 4.5);
-      const readyPoly = scalePoly(unitHex, ox, oy, hexSize + 1.5 + pulse * 2.5);
-      g.poly(readyPoly).stroke({ width: 2.8, color: HQ_READY_GOLD, alpha: 0.65 + pulse * 0.35 });
+      hqReadyPos = [ox, oy];
     }
 
     // Вспышка при попадании (`220` мс).
@@ -88,6 +87,13 @@ export function drawBuildings(
       const barY = midY - (isRhombus ? 13 : hexSize * 0.62);
       drawHpBar(g, midX, barY, barW, 4, b.hp_ratio, b.hp_ratio > 0.4 ? HP_GOOD : HP_LOW);
     }
+  }
+
+  // Золотой пульсирующий гекс поверх всех зданий при готовности апгрейда Ядра.
+  if (hqReadyPos !== null) {
+    const pulse = 0.5 + 0.5 * Math.sin(animTime * 4.5);
+    const readyPoly = scalePoly(unitHex, hqReadyPos[0], hqReadyPos[1], hexSize + 1.5 + pulse * 2.5);
+    g.poly(readyPoly).stroke({ width: 2.8, color: HQ_READY_GOLD, alpha: 0.65 + pulse * 0.35 });
   }
 }
 

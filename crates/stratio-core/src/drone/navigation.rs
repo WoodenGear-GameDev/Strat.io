@@ -14,8 +14,6 @@ use crate::world::{Drone, PlayerBase};
 
 /// Дистанция проверки препятствий вперёд вдоль траектории (не дальше самой точки остановки).
 const OBSTACLE_LOOKAHEAD: f32 = 360.0;
-/// Запас сверх `stop_dist`, после которого свободный перелёт идёт по полярной дуге колец.
-const POLAR_ARC_MIN_DIST: f32 = 260.0;
 const ORIGIN: AxialCoord = AxialCoord { q: 0, r: 0 };
 
 /// Эфемерный кэш обратного BFS (flow field) на один тик по ключу `(base_id, goal_hex)`.
@@ -57,11 +55,9 @@ pub(super) fn step_approach(
     }
 
     let remaining = (dist - stop_dist).max(0.0);
-    let (dir_x, dir_y) = if remaining > POLAR_ARC_MIN_DIST {
-        arena::polar_step_direction(from.0, from.1, goal.0, goal.1)
-    } else {
-        (dx / dist, dy / dist)
-    };
+    let hq_level = bases.get(&drone.owner_id).map_or(1, |b| b.grid.hq_level());
+    let forbidden_r = arena::drone_ring_avoid_radius(hq_level, balance);
+    let (dir_x, dir_y) = arena::ring_avoid_step_direction(from.0, from.1, goal.0, goal.1, forbidden_r);
 
     let lookahead = remaining.min(OBSTACLE_LOOKAHEAD);
     let probe = (from.0 + dir_x * lookahead, from.1 + dir_y * lookahead);
@@ -85,7 +81,7 @@ pub(super) fn step_approach(
         let detour_to = if is_target_base {
             goal
         } else {
-            detour_exit_point(from, stop_point, blocking)
+            detour_exit_point(from, stop_point, blocking, forbidden_r)
         };
         if let Some(wp) = find_hex_detour(ctx, from, detour_to, blocking, goal_hex, flow_cache) {
             return move_toward_stop(from, wp, 0.0, step);
@@ -120,8 +116,13 @@ pub(super) fn move_toward_stop(
     (from.0 + (dx / dist) * step, from.1 + (dy / dist) * step)
 }
 
-/// Точка выхода за промежуточную базу `blocking` вдоль полярной дуги к `goal`.
-fn detour_exit_point(from: (f32, f32), goal: (f32, f32), blocking: &PlayerBase) -> (f32, f32) {
+/// Точка выхода за промежуточную базу `blocking` вдоль маршрута к `goal`.
+fn detour_exit_point(
+    from: (f32, f32),
+    goal: (f32, f32),
+    blocking: &PlayerBase,
+    forbidden_r: f32,
+) -> (f32, f32) {
     let dist = (goal.0 - from.0).hypot(goal.1 - from.1);
     if dist <= OBSTACLE_LOOKAHEAD {
         return goal;
@@ -129,7 +130,7 @@ fn detour_exit_point(from: (f32, f32), goal: (f32, f32), blocking: &PlayerBase) 
     let welzl = blocking.grid.welzl();
     let base_dist = (blocking.x + welzl.x - from.0).hypot(blocking.y + welzl.y - from.1);
     let exit_dist = dist.min(base_dist + welzl.radius + 120.0);
-    let (dx, dy) = arena::polar_step_direction(from.0, from.1, goal.0, goal.1);
+    let (dx, dy) = arena::ring_avoid_step_direction(from.0, from.1, goal.0, goal.1, forbidden_r);
     (from.0 + dx * exit_dist, from.1 + dy * exit_dist)
 }
 

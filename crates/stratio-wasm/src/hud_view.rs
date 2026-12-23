@@ -177,7 +177,7 @@ pub fn build_ui_state(s: &ClientState) -> UiState {
 
     UiState {
         context_is_drones: s.camera.is_drones(),
-        drones_enabled: true,
+        drones_enabled: tactics::has_drone_capability(s),
         auto_reinforce: s.pred.auto_reinforce,
         recall_enabled: squad_count > 0 || s.pred.squad_target.is_some(),
         active_tool_code: s.mode.active_tool_code(),

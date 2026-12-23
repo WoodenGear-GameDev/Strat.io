@@ -250,7 +250,13 @@ class GameStage implements StageHandle {
 
     this.fxLayer.clear();
     drawCrystals(this.fxLayer, frame.crystals, frame.anim_time);
-    this.fxState.draw(this.fxLayer, frame.shields, frame.teleport, frame.vision_circles);
+    this.fxState.draw(
+      this.fxLayer,
+      frame.shields,
+      frame.teleport,
+      frame.enemy_teleports,
+      frame.vision_circles,
+    );
     this.attractorsLayer.clear();
     drawAttractors(this.attractorsLayer, frame.attractors, this.arena, frame.anim_time);
     this.fxState.drawHudParticles(this.hudFxLayer);

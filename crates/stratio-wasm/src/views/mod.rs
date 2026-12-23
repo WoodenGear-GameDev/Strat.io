@@ -18,8 +18,9 @@ use crate::tools::{EditTool, InteractionMode};
 
 pub use dto::{ArenaConfigView, FrameView, MinimapView};
 use dto::{
-    AttractorView, CameraView, CrystalView, DroneView, HitscanShotView, HoverSnapView,
-    MeleeHitView, MinimapAttractorView, MinimapPoint, RewardBurstView, ShieldView, TeleportView,
+    AttractorView, CameraView, CrystalView, DroneView, EnemyTeleportView, HitscanShotView,
+    HoverSnapView, MeleeHitView, MinimapAttractorView, MinimapPoint, RewardBurstView, ShieldView,
+    TeleportView,
 };
 
 pub fn arena_config(s: &ClientState) -> ArenaConfigView {
@@ -95,6 +96,16 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         })
         .collect();
 
+    let hq_level = s.pred.base.hq_level();
+    let base_forbidden_r =
+        stratio_core::movement::min_ring_target_radius(hq_level, s.pred.base.welzl(), &s.balance);
+    let drone_forbidden_r = arena::drone_ring_avoid_radius(hq_level, &s.balance);
+    let squad_arc = s.pred.squad_target.map_or_else(Vec::new, |target| {
+        let start = tactics::squad_route_origin(s, target);
+        arena::sample_ring_avoid_path(start.0, start.1, target.0, target.1, drone_forbidden_r, 24)
+    });
+    let base_arc = build_arc(s.pred.base_target, s.my_render_origin(), base_forbidden_r);
+
     FrameView {
         anim_time: s.smoother.anim_time,
         grid_mode,
@@ -108,9 +119,10 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         crystals: build_crystals(s),
         shields: build_shields(s),
         teleport: build_teleport(s),
+        enemy_teleports: build_enemy_teleports(s),
         vision_circles: build_vision_circles(s),
-        squad_arc: build_arc(s.pred.squad_target, tactics::squad_centroid(s)),
-        base_arc: build_arc(s.pred.base_target, s.my_render_origin()),
+        squad_arc,
+        base_arc,
         hitscan_shots,
         melee_hits,
         reward_bursts,
@@ -160,8 +172,10 @@ pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
     grid::unit_rhombus_vertices(Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0)).to_vec()
 }
 
-fn build_arc(target: Option<(f32, f32)>, start: (f32, f32)) -> Vec<f32> {
-    target.map_or_else(Vec::new, |(tx, ty)| arena::sample_polar_arc(start.0, start.1, tx, ty, 24))
+fn build_arc(target: Option<(f32, f32)>, start: (f32, f32), forbidden_r: f32) -> Vec<f32> {
+    target.map_or_else(Vec::new, |(tx, ty)| {
+        arena::sample_ring_avoid_path(start.0, start.1, tx, ty, forbidden_r, 24)
+    })
 }
 
 fn build_vision_circles(s: &ClientState) -> Vec<f32> {
@@ -324,6 +338,27 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
         valid,
         zone_radius: s.net.data.my_zone_radius,
     })
+}
+
+fn build_enemy_teleports(s: &ClientState) -> Vec<EnemyTeleportView> {
+    let charge_sec = s.balance.world.teleport_charge_sec.max(0.1);
+    let elapsed = s.net.data.since_snapshot_sec;
+    let mut out = Vec::new();
+    for other in &s.net.data.other_bases {
+        if let Some(tp) = other.teleport {
+            let rem = (tp.remaining_sec - elapsed).max(0.0);
+            let progress = (1.0 - rem / charge_sec).clamp(0.02, 1.0);
+            let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
+            out.push(EnemyTeleportView {
+                x: origin.0,
+                y: origin.1,
+                progress,
+                zone_radius: other.zone_radius,
+                color_id: other.color_id,
+            });
+        }
+    }
+    out
 }
 
 pub(super) fn hp_ratio(hp: f32, max_hp: f32) -> f32 {

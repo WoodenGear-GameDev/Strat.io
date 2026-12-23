@@ -85,6 +85,16 @@ pub fn min_ring_border(hq_level: u8, balance: &BalanceConfig) -> f32 {
     }
 }
 
+/// Запретный внутренний радиус обхода колец для дронов владельца с уровнем Ядра `hq_level`.
+pub fn drone_ring_avoid_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
+    let border = min_ring_border(hq_level, balance);
+    if border > 0.0 {
+        border + 18.0
+    } else {
+        0.0
+    }
+}
+
 /// Равновесный радиус `r_eq` кольца (`1300 / 3200 / 4400` при стандартном конфиге).
 pub fn equilibrium_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
     let w = &balance.world;
@@ -108,35 +118,152 @@ pub fn slot_world_pos(base_x: f32, base_y: f32, slot: SlotId, hex_size: f32) -> 
     }
 }
 
-/// Строит плоский список точек `[x0, y0, ...]` полярной дуги от `from` к `to` для маршрута.
-pub fn sample_polar_arc(
+/// Параметры обхода «касательная → дуга → касательная» вокруг запретного круга `(0, 0)`.
+struct RingDetour {
+    t1_x: f32,
+    t1_y: f32,
+    t2_x: f32,
+    t2_y: f32,
+    theta_1: f32,
+    sign: f32,
+    arc_span: f32,
+}
+
+/// Возвращает `Some(RingDetour)`, если отрезок `A -> B` пересекает запретный круг `forbidden_r`
+/// (и ни старт, ни финиш не лежат уже внутри него).
+fn compute_ring_detour(
     from_x: f32,
     from_y: f32,
     to_x: f32,
     to_y: f32,
+    forbidden_r: f32,
+) -> Option<RingDetour> {
+    if forbidden_r <= 0.0 {
+        return None;
+    }
+    let r_a = from_x.hypot(from_y);
+    let r_b = to_x.hypot(to_y);
+    if r_a < forbidden_r || r_b < forbidden_r {
+        return None;
+    }
+    let dx = to_x - from_x;
+    let dy = to_y - from_y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-6 {
+        return None;
+    }
+    let t_closest = (-(from_x * dx + from_y * dy) / len_sq).clamp(0.0, 1.0);
+    let cx = from_x + dx * t_closest;
+    let cy = from_y + dy * t_closest;
+    if cx * cx + cy * cy >= forbidden_r * forbidden_r {
+        return None;
+    }
+
+    let ang_a = from_y.atan2(from_x);
+    let ang_b = to_y.atan2(to_x);
+    let delta = shortest_angle_diff(ang_a, ang_b);
+    let sign = if delta >= 0.0 { 1.0_f32 } else { -1.0_f32 };
+    let alpha_a = (forbidden_r / r_a).clamp(-1.0, 1.0).acos();
+    let alpha_b = (forbidden_r / r_b).clamp(-1.0, 1.0).acos();
+    let arc_span = (delta.abs() - alpha_a - alpha_b).max(0.0);
+    let theta_1 = ang_a + sign * alpha_a;
+    let theta_2 = theta_1 + sign * arc_span;
+    Some(RingDetour {
+        t1_x: forbidden_r * theta_1.cos(),
+        t1_y: forbidden_r * theta_1.sin(),
+        t2_x: forbidden_r * theta_2.cos(),
+        t2_y: forbidden_r * theta_2.sin(),
+        theta_1,
+        sign,
+        arc_span,
+    })
+}
+
+/// Строит плоский список точек `[x0, y0, ...]` маршрута от `from` к `to`:
+/// прямая, если путь не задевает запретный круг `forbidden_r`, иначе равномерная по длине
+/// траектория «касательная → дуга → касательная».
+pub fn sample_ring_avoid_path(
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    forbidden_r: f32,
     segments: usize,
 ) -> Vec<f32> {
     let steps = segments.max(1);
     let mut out = Vec::with_capacity((steps + 1) * 2);
+    let Some(detour) = compute_ring_detour(from_x, from_y, to_x, to_y, forbidden_r) else {
+        for i in 0..=steps {
+            let t = (i as f32) / (steps as f32);
+            out.push(from_x + (to_x - from_x) * t);
+            out.push(from_y + (to_y - from_y) * t);
+        }
+        return out;
+    };
+
+    let l1 = (detour.t1_x - from_x).hypot(detour.t1_y - from_y);
+    let l2 = forbidden_r * detour.arc_span;
+    let l3 = (to_x - detour.t2_x).hypot(to_y - detour.t2_y);
+    let total = (l1 + l2 + l3).max(1e-4);
+
     for i in 0..=steps {
-        let t = (i as f32) / (steps as f32);
-        let (px, py) = polar_lerp(from_x, from_y, to_x, to_y, t);
+        let s = total * (i as f32) / (steps as f32);
+        let (px, py) = if s <= l1 {
+            let u = s / l1.max(1e-4);
+            (
+                from_x + (detour.t1_x - from_x) * u,
+                from_y + (detour.t1_y - from_y) * u,
+            )
+        } else if s <= l1 + l2 {
+            let theta = detour.theta_1 + detour.sign * ((s - l1) / forbidden_r.max(1e-4));
+            (forbidden_r * theta.cos(), forbidden_r * theta.sin())
+        } else {
+            let u = (s - l1 - l2) / l3.max(1e-4);
+            (
+                detour.t2_x + (to_x - detour.t2_x) * u,
+                detour.t2_y + (to_y - detour.t2_y) * u,
+            )
+        };
         out.push(px);
         out.push(py);
     }
     out
 }
 
-/// Единичный вектор направления следующего шага по полярной дуге из `from` к `to`.
-pub fn polar_step_direction(from_x: f32, from_y: f32, to_x: f32, to_y: f32) -> (f32, f32) {
-    let (nx, ny) = polar_lerp(from_x, from_y, to_x, to_y, 0.15);
-    let dx = nx - from_x;
-    let dy = ny - from_y;
-    let len = dx.hypot(dy);
-    if len < 1e-4 {
-        (0.0, 0.0)
-    } else {
+/// Единичный вектор направления следующего шага от `from` к `to`:
+/// напрямую, если отрезок не пересекает запретный круг `forbidden_r`, иначе вдоль касательной/дуги.
+pub fn ring_avoid_step_direction(
+    from_x: f32,
+    from_y: f32,
+    to_x: f32,
+    to_y: f32,
+    forbidden_r: f32,
+) -> (f32, f32) {
+    let dx = to_x - from_x;
+    let dy = to_y - from_y;
+    let len_sq = dx * dx + dy * dy;
+    if len_sq < 1e-6 {
+        return (0.0, 0.0);
+    }
+    let len = len_sq.sqrt();
+    let Some(detour) = compute_ring_detour(from_x, from_y, to_x, to_y, forbidden_r) else {
+        return (dx / len, dy / len);
+    };
+
+    let d1 = (detour.t1_x - from_x).hypot(detour.t1_y - from_y);
+    if d1 > 12.0 {
+        return ((detour.t1_x - from_x) / d1, (detour.t1_y - from_y) / d1);
+    }
+    let theta_next = detour.theta_1 + detour.sign * detour.arc_span.min(0.18);
+    let nx = (forbidden_r + 1.0) * theta_next.cos();
+    let ny = (forbidden_r + 1.0) * theta_next.sin();
+    let vx = nx - from_x;
+    let vy = ny - from_y;
+    let vlen = vx.hypot(vy);
+    if vlen < 1e-4 {
         (dx / len, dy / len)
+    } else {
+        (vx / vlen, vy / vlen)
     }
 }
 
@@ -251,18 +378,4 @@ pub(crate) fn circle_overlap(
     let dist = dist_sq.sqrt();
     let (nx, ny) = safe_unit_dir(dx, dy, dist);
     Some((nx, ny, min_dist - dist))
-}
-
-fn polar_lerp(from_x: f32, from_y: f32, to_x: f32, to_y: f32, t: f32) -> (f32, f32) {
-    let r1 = from_x.hypot(from_y);
-    let r2 = to_x.hypot(to_y);
-    let theta1 = from_y.atan2(from_x);
-    let dtheta = shortest_angle_diff(theta1, to_y.atan2(to_x));
-
-    if r1 < 1.0 || r2 < 1.0 || dtheta.abs() < 0.05 {
-        return (from_x + (to_x - from_x) * t, from_y + (to_y - from_y) * t);
-    }
-    let r = r1 + (r2 - r1) * t;
-    let (sin_t, cos_t) = (theta1 + dtheta * t).sin_cos();
-    (r * cos_t, r * sin_t)
 }

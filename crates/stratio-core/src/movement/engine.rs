@@ -116,8 +116,10 @@ pub(crate) fn step_base_movements(
                 ..
             } => {
                 let speed = base_move_speed(&base.grid, balance);
+                let forbidden_r =
+                    min_ring_target_radius(base.grid.hq_level(), base.grid.welzl(), balance);
                 if speed <= 0.0
-                    || step_base_move(&mut base.x, &mut base.y, tx, ty, 0.0, speed, dt_sec)
+                    || step_base_move(&mut base.x, &mut base.y, tx, ty, 0.0, forbidden_r, speed, dt_sec)
                 {
                     base.motion = BaseMotion::Idle;
                 }
@@ -130,10 +132,21 @@ pub(crate) fn step_base_movements(
                 if speed > 0.0
                     && let Some(&(gx, gy, target_r)) = focus_goals.get(&id)
                 {
+                    let forbidden_r =
+                        min_ring_target_radius(base.grid.hq_level(), base.grid.welzl(), balance);
                     let (tx, ty) =
                         clamp_base_target(gx, gy, base.grid.hq_level(), base.grid.welzl(), balance);
                     let stop_dist = arena::zone_radius(base.grid.hq_level(), balance) + target_r;
-                    let _ = step_base_move(&mut base.x, &mut base.y, tx, ty, stop_dist, speed, dt_sec);
+                    let _ = step_base_move(
+                        &mut base.x,
+                        &mut base.y,
+                        tx,
+                        ty,
+                        stop_dist,
+                        forbidden_r,
+                        speed,
+                        dt_sec,
+                    );
                 }
             }
             BaseMotion::Idle => {}
@@ -235,7 +248,7 @@ fn step_mass_gravity(
     }
 }
 
-fn min_ring_target_radius(hq_level: u8, welzl: Circle, balance: &BalanceConfig) -> f32 {
+pub fn min_ring_target_radius(hq_level: u8, welzl: Circle, balance: &BalanceConfig) -> f32 {
     let min_border = arena::min_ring_border(hq_level, balance);
     if min_border > 0.0 {
         min_border + welzl.radius + welzl.x.hypot(welzl.y) + GARRISON_BORDER_PAD_PX
@@ -244,14 +257,16 @@ fn min_ring_target_radius(hq_level: u8, welzl: Circle, balance: &BalanceConfig) 
     }
 }
 
-/// Двигает базу `(x, y)` к точке `(tx, ty)` по полярной дуге с остановкой на `stop_dist`;
-/// возвращает `true` при достижении цели.
+/// Двигает базу `(x, y)` к точке `(tx, ty)` (напрямую или в обход запретного круга `forbidden_r`)
+/// с остановкой на `stop_dist`; возвращает `true` при достижении цели.
+#[allow(clippy::too_many_arguments)]
 fn step_base_move(
     x: &mut f32,
     y: &mut f32,
     tx: f32,
     ty: f32,
     stop_dist: f32,
+    forbidden_r: f32,
     speed: f32,
     dt_sec: f32,
 ) -> bool {
@@ -268,7 +283,7 @@ fn step_base_move(
 
     let remaining = dist - stop_dist;
     let step = (speed * dt_sec).min(remaining);
-    let (dir_x, dir_y) = arena::polar_step_direction(*x, *y, tx, ty);
+    let (dir_x, dir_y) = arena::ring_avoid_step_direction(*x, *y, tx, ty, forbidden_r);
     *x += dir_x * step;
     *y += dir_y * step;
     step >= remaining - 1e-3

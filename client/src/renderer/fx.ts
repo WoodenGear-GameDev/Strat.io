@@ -11,6 +11,7 @@ import type {
   AttractorView,
   CrystalView,
   DroneView,
+  EnemyTeleportView,
   HitscanShotView,
   MeleeHitView,
   RewardBurstView,
@@ -567,6 +568,7 @@ export class FxState {
     g: Graphics,
     shields: ReadonlyArray<ShieldView>,
     tp: TeleportView | null | undefined,
+    enemyTeleports: ReadonlyArray<EnemyTeleportView>,
     visionCircles: ReadonlyArray<number>,
   ): void {
     // 1. Купола щитов с тёмным треком и убывающей дугой времени (`-π/2`).
@@ -613,6 +615,14 @@ export class FxState {
           .stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
         drawProgressArc(g, tp.to_x, tp.to_y, ringR, tp.progress, 3.2, 0xbaa5e0, 0.92);
       }
+    }
+
+    for (const et of enemyTeleports) {
+      const ringR = Math.max(36, et.zone_radius);
+      g.circle(et.x, et.y, ringR)
+        .fill({ color: 0xbaa5e0, alpha: 0.14 * et.progress })
+        .stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
+      drawProgressArc(g, et.x, et.y, ringR, et.progress, 3.2, 0xbaa5e0, 0.92);
     }
 
     // 3. Трассеры `hitscan` в палитре прототипа.

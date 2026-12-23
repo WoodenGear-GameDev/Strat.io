@@ -137,6 +137,15 @@ pub struct TeleportView {
 }
 
 #[derive(Tsify, Serialize)]
+pub struct EnemyTeleportView {
+    pub x: f32,
+    pub y: f32,
+    pub progress: f32,
+    pub zone_radius: f32,
+    pub color_id: u8,
+}
+
+#[derive(Tsify, Serialize)]
 pub struct HitscanShotView {
     pub from_x: f32,
     pub from_y: f32,
@@ -168,6 +177,7 @@ pub struct FrameView {
     pub crystals: Vec<CrystalView>,
     pub shields: Vec<ShieldView>,
     pub teleport: Option<TeleportView>,
+    pub enemy_teleports: Vec<EnemyTeleportView>,
     pub vision_circles: Vec<f32>,
     pub squad_arc: Vec<f32>,
     pub base_arc: Vec<f32>,

@@ -153,6 +153,12 @@ impl ClientApp {
             self.s.pending_haptic = true;
         }
         tactics::rebuild_vision_cache(&mut self.s);
+        if !tactics::has_drone_capability(&self.s) {
+            self.s.pred.squad_target = None;
+            if self.s.camera.is_drones() {
+                self.s.camera.reset_to_base();
+            }
+        }
 
         let render_origin = self.s.my_render_origin();
         if let Some((dx, dy)) = self.s.controls.move_direction() {
@@ -178,6 +184,9 @@ impl ClientApp {
     }
 
     pub fn btn_drones(&mut self) {
+        if !tactics::has_drone_capability(&self.s) {
+            return;
+        }
         self.s.mode = InteractionMode::neutral();
         self.s.camera.focus_drones(self.s.pred.squad_target);
     }
