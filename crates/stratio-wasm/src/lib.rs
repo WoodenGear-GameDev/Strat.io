@@ -27,6 +27,26 @@ use views::{ArenaConfigView, FrameView, MinimapView};
 const MAX_FRAME_DT_SEC: f32 = 0.1;
 const BRUSH_STEP_HEX_MULT: f32 = 0.45;
 
+/// Компактная диагностическая сводка сети, сервера и клиента для скрытого оверлея `?dbg=1`.
+#[derive(tsify_next::Tsify, serde::Serialize)]
+#[tsify(into_wasm_abi)]
+pub struct NetDebugView {
+    pub server_tick: u32,
+    pub last_ack_seq: u32,
+    pub pending_cmds: u32,
+    pub rtt_ms: i32,
+    pub server_tps: f32,
+    pub tick_avg_ms: f32,
+    pub tick_max_ms: f32,
+    pub p1_ms: f32,
+    pub step_ms: f32,
+    pub snap_ms: f32,
+    pub bases: u16,
+    pub drones: u16,
+    pub clients: u16,
+    pub fps: f32,
+}
+
 #[wasm_bindgen]
 pub struct ClientApp {
     s: ClientState,
@@ -61,6 +81,26 @@ impl ClientApp {
 
     pub fn rtt_ms(&self) -> i32 {
         self.s.net.rtt_ms.map_or(-1, |ms| ms as i32)
+    }
+
+    pub fn net_debug(&self) -> NetDebugView {
+        let m = self.s.net.server_metrics;
+        NetDebugView {
+            server_tick: self.s.net.data.server_tick,
+            last_ack_seq: self.s.net.last_ack_seq(),
+            pending_cmds: self.s.net.pending_count(),
+            rtt_ms: self.s.net.rtt_ms.map_or(-1, |ms| ms as i32),
+            server_tps: self.s.net.data.server_tps,
+            tick_avg_ms: m.tick_avg_ms,
+            tick_max_ms: m.tick_max_ms,
+            p1_ms: m.p1_ms,
+            step_ms: m.step_ms,
+            snap_ms: m.snap_ms,
+            bases: m.bases,
+            drones: m.drones,
+            clients: m.clients,
+            fps: self.s.fps,
+        }
     }
 
     pub fn take_last_error(&mut self) -> Option<String> {

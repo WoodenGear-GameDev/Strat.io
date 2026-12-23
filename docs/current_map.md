@@ -21,7 +21,7 @@
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, боты и директор. |
 | `crates/stratio-types/src/lib.rs` | Общие `serde`-типы без `Net*` и конвертеров (`AxialCoord`, `Rhombus`, `SlotId`, `BuildingKind`, `DroneKind`, `DroneRole`, `TurretMode`, `WeaponType`, `RewardKind`, `OrderTarget`). |
-| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 10`, `ClientMsg`/`ServerMsg` (`BaseOrder` с `seq`), `WorldSnapshot` (`base_target`), `join_token`. |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 12`, `ClientMsg`/`ServerMsg` (`ServerMetrics` в `Pong`, `BaseOrder` с `seq`), `WorldSnapshot` (`base_target`), `join_token`. |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision,spatial,collisions}.rs` | Чистое ядро (0-cycle DAG): ID/координаты, кольца, `EconomyState`, туман, `SpatialGrid`, единые коллизии. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
 | `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
@@ -43,7 +43,7 @@
 | `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
 | `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |
 | `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), `wasm-pkg/stratio_wasm.d.ts`, DOM-HUD. |
-| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard}.ts}` | Старт WASM/PixiJS, WS, стили B.1, `HudBridge` (`120` мс + мгновенный sync) и модули DOM-HUD. |
+| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard,debug_overlay}.ts}` | Старт WASM/PixiJS, WS, стили B.1, `HudBridge` (`120` мс + мгновенный sync), DOM-HUD и скрытый оверлей `?dbg=1`. |
 | `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,primitives}.ts` | Арена, 6 зданий, 3 дрона, FX + Аттракторы, туман, read-only миникарта, общие примитивы. |
 
 ## Текущий статус

@@ -13,7 +13,7 @@ use stratio_core::movement;
 use stratio_protocol::{
     AttractorSnapshot, BaseSnapshot, ClientMsg, CrystalSnapshot, DroneSnapshot, ErrorCode,
     HitscanShot, LeaderboardEntry, MeleeHit, PROTOCOL_VERSION, RedFogMarker, RewardBurst,
-    ServerMsg, ShieldSnapshot, WorldSnapshot,
+    ServerMetrics, ServerMsg, ShieldSnapshot, WorldSnapshot,
 };
 use stratio_types::{BuildingKind, OrderTarget, WeaponType};
 
@@ -130,6 +130,7 @@ pub struct NetClient {
     pub data: MatchData,
     pub my_nickname: String,
     pub rtt_ms: Option<u32>,
+    pub server_metrics: ServerMetrics,
     pub last_error: Option<String>,
     server_truth: ServerTruth,
     default_zone_radius: f32,
@@ -181,6 +182,7 @@ impl NetClient {
             data,
             my_nickname: String::new(),
             rtt_ms: None,
+            server_metrics: ServerMetrics::default(),
             last_error: None,
             server_truth: ServerTruth::new(balance),
             default_zone_radius,
@@ -217,6 +219,14 @@ impl NetClient {
             NetSession::Active { player_id, .. } => Some(player_id),
             _ => None,
         }
+    }
+
+    pub fn last_ack_seq(&self) -> u32 {
+        self.server_truth.last_ack_seq
+    }
+
+    pub fn pending_count(&self) -> u32 {
+        self.pending.len() as u32
     }
 
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
@@ -300,9 +310,10 @@ impl NetClient {
                 self.session = NetSession::Active { player_id, centered_once: false };
                 PacketOutcome::default()
             }
-            ServerMsg::Pong { client_ts_ms, server_tps, .. } => {
+            ServerMsg::Pong { client_ts_ms, server_tps, metrics, .. } => {
                 self.rtt_ms = Some(now_ms.saturating_sub(client_ts_ms));
                 self.data.server_tps = server_tps;
+                self.server_metrics = metrics;
                 PacketOutcome::default()
             }
             ServerMsg::MatchLeaderboard { entries } => {
@@ -418,6 +429,7 @@ impl NetClient {
         self.data = MatchData { my_zone_radius: self.default_zone_radius, ..MatchData::default() };
         self.server_truth = ServerTruth::new(balance);
         self.rtt_ms = None;
+        self.server_metrics = ServerMetrics::default();
         self.last_error = None;
         self.pending.clear();
         self.outbox.clear();

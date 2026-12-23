@@ -9,8 +9,8 @@ mod snapshot;
 mod token;
 
 pub use messages::{
-    ClientMsg, ErrorCode, LeaderboardEntry, PROTOCOL_VERSION, ServerMsg, decode_client,
-    decode_server, encode_client, encode_server,
+    ClientMsg, ErrorCode, LeaderboardEntry, PROTOCOL_VERSION, ServerMetrics, ServerMsg,
+    decode_client, decode_server, encode_client, encode_server,
 };
 pub use snapshot::{
     AttractorSnapshot, BaseSnapshot, BuildingSnapshot, CrystalSnapshot, DroneSnapshot, HitscanShot,

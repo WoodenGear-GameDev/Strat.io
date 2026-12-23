@@ -15,7 +15,7 @@ use stratio_core::command::{self, GameCommand};
 use stratio_core::tick;
 use stratio_core::types::ActionError;
 use stratio_core::world::WorldState;
-use stratio_protocol::{ClientMsg, ErrorCode, MatchResultPayload, ServerMsg};
+use stratio_protocol::{ClientMsg, ErrorCode, MatchResultPayload, ServerMetrics, ServerMsg};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::meta_client::MetaClient;
@@ -77,6 +77,12 @@ async fn run_room_loop(
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tps_window: Option<(Instant, u32)> = None;
     let mut server_tps: f32 = 20.0;
+    let mut server_metrics = ServerMetrics::default();
+    let mut tick_sum_ms: f32 = 0.0;
+    let mut tick_peak_ms: f32 = 0.0;
+    let mut peak_p1_ms: f32 = 0.0;
+    let mut peak_step_ms: f32 = 0.0;
+    let mut peak_snap_ms: f32 = 0.0;
     let mut last_slow_warn: Option<Instant> = None;
 
     loop {
@@ -91,6 +97,21 @@ async fn run_room_loop(
                         let elapsed = now.duration_since(*start).as_secs_f32();
                         if elapsed >= 1.0 {
                             server_tps = *ticks as f32 / elapsed;
+                            server_metrics = ServerMetrics {
+                                tick_avg_ms: tick_sum_ms / (*ticks).max(1) as f32,
+                                tick_max_ms: tick_peak_ms,
+                                p1_ms: peak_p1_ms,
+                                step_ms: peak_step_ms,
+                                snap_ms: peak_snap_ms,
+                                bases: world.bases.len() as u16,
+                                drones: world.drones.items.len() as u16,
+                                clients: clients.len() as u16,
+                            };
+                            tick_sum_ms = 0.0;
+                            tick_peak_ms = 0.0;
+                            peak_p1_ms = 0.0;
+                            peak_step_ms = 0.0;
+                            peak_snap_ms = 0.0;
                             *start = now;
                             *ticks = 0;
                         }
@@ -127,6 +148,13 @@ async fn run_room_loop(
                 let snap_ms = t_snap.elapsed().as_secs_f32() * 1000.0;
 
                 let total_ms = phase1_ms + step_ms + snap_ms;
+                tick_sum_ms += total_ms;
+                if total_ms >= tick_peak_ms {
+                    tick_peak_ms = total_ms;
+                    peak_p1_ms = phase1_ms;
+                    peak_step_ms = step_ms;
+                    peak_snap_ms = snap_ms;
+                }
                 let can_warn =
                     last_slow_warn.is_none_or(|prev| prev.elapsed() >= SLOW_TICK_THROTTLE);
                 if total_ms > SLOW_TICK_WARN_MS && can_warn {
@@ -148,6 +176,7 @@ async fn run_room_loop(
                     &mut pending_packets,
                     &balance,
                     server_tps,
+                    server_metrics,
                     &players_online,
                     meta_client.as_ref(),
                 );
@@ -165,6 +194,7 @@ fn handle_event(
     pending_packets: &mut Vec<(u32, ClientMsg)>,
     balance: &BalanceConfig,
     server_tps: f32,
+    server_metrics: ServerMetrics,
     players_online: &AtomicU32,
     meta_client: Option<&MetaClient>,
 ) {
@@ -198,6 +228,7 @@ fn handle_event(
                         client_ts_ms,
                         server_tick: world.tick,
                         server_tps,
+                        metrics: server_metrics,
                     };
                     if let Ok(bytes) = stratio_protocol::encode_server(&pong) {
                         session.sender.send_control(bytes);

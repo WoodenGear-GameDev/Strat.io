@@ -7,7 +7,7 @@
 Транспорт игры — бинарный WebSocket, сериализация — `postcard`.
 
 ### Пакеты клиента (`ClientMsg`)
-- **`Join`:** `protocol_version: u16`, `join_token`. Первый обязательный пакет после открытия WS.
+- **`Join`:** `protocol_version: u16` (текущая версия `PROTOCOL_VERSION = 12`), `join_token`. Первый обязательный пакет после открытия WS.
 - **`Build` / `Upgrade` / `Repair` / `Sell` / `SetBuildingMode`:** модификация базы в дискретных координатах `(q, r)` + подслот `Full | Rhombus(0..=2)` (для `SetBuildingMode`: режим Турели `0..=2` либо тип дрона Казармы), с клиентским `seq` для сверки предикта стройки.
 - **`SquadOrder`:** единая цель отряда (`Point(x, y)` или `Entity(id)`).
 - **`SquadSetAutoReinforce(bool)`:** тумблер автоподкрепления.
@@ -25,7 +25,7 @@
   - одноразовые боевые события: `HitscanShot { from_xy, to_xy, weapon_type, owner_color }` и `MeleeHit { drone_id, dir_u8 }` (для резкой клиентской анимации контактного удара).
 - **`MatchLeaderboard` (`~1` Гц):** простой пакет лидерборда текущего матча (`nickname`, `color_id`, `score`, `kills`).
 - **`GameOver` (разово):** `score`, `survival_sec`, `kills`, `buildings_destroyed`, `reason`.
-- **`Pong(client_ts_ms, server_tick: u32, server_tps: f32)`:** ответ на `Ping` с точным серверным TPS.
+- **`Pong(client_ts_ms, server_tick: u32, server_tps: f32, metrics: ServerMetrics)`:** ответ на `Ping` с точным серверным TPS и сводкой времени тика/нагрузки сервера за последнюю секунду (`tick_avg_ms`, `tick_max_ms`, `p1_ms`, `step_ms`, `snap_ms`, `bases`, `drones`, `clients`).
 - **`ActionError(code)`:** короткий код отказа (не хватает Энергии, невалидный слот, кулдаун и т. п.) для обратной связи в UI.
 
 ### Игровая нода (`stratio-game`)

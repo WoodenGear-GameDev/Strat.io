@@ -5,6 +5,7 @@
 import { Application } from "pixi.js";
 import { mountHudPanel } from "./hud";
 import { createWasmHudActions } from "./hud/bridge";
+import { mountDebugOverlay, type DebugOverlayHandle } from "./hud/debug_overlay";
 import type { StartMatchPayload } from "./lobby";
 import { joinGame } from "./lobby/api";
 import { mountMinimap } from "./renderer/minimap";
@@ -29,6 +30,7 @@ interface GameRuntime {
   hudRoot: HTMLDivElement;
   minimapWrap: HTMLDivElement;
   gameOverOverlay: HTMLDivElement;
+  debugOverlay: DebugOverlayHandle | null;
 }
 
 let runtimePromise: Promise<GameRuntime> | null = null;
@@ -87,15 +89,31 @@ export async function startMatch(
         },
         onDisconnect(wasReady, reason) {
           rt.stage.resetFx();
+          rt.debugOverlay?.onDisconnect();
           if (!wasReady && !settled) {
             settled = true;
             reject(new Error(reason || "Не удалось подключиться к игровой ноде"));
           }
         },
+        ...(rt.debugOverlay
+          ? {
+              onDebugPacket: (bytesLen, changed, bufferedAmount, nowMs) =>
+                rt.debugOverlay?.onPacketIn(bytesLen, changed, bufferedAmount, nowMs),
+              onDebugOutgoing: (bufferedAmount, nowMs) =>
+                rt.debugOverlay?.onOutgoingCmd(bufferedAmount, nowMs),
+            }
+          : {}),
       },
       payload
-        ? { wsUrl: payload.wsUrl, nickname: payload.nickname, joinToken: payload.joinToken }
-        : undefined,
+        ? {
+            wsUrl: payload.wsUrl,
+            nickname: payload.nickname,
+            joinToken: payload.joinToken,
+            pingIntervalMs: rt.debugOverlay ? 1000 : undefined,
+          }
+        : rt.debugOverlay
+          ? { pingIntervalMs: 1000 }
+          : undefined,
     );
   });
 }
@@ -133,6 +151,10 @@ async function initRuntime(): Promise<GameRuntime> {
   btnReconnect.addEventListener("click", respawnMatch);
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
+  const debugOverlay = mountDebugOverlay(engine);
+  if (debugOverlay !== null) {
+    app.ticker.add((ticker) => debugOverlay.onFrame(ticker.deltaMS));
+  }
   const arena = engine.arena_config();
   const stage = mountStage(app, engine, arena);
   stage.setActive(false);
@@ -149,7 +171,18 @@ async function initRuntime(): Promise<GameRuntime> {
   );
 
   window.setInterval(syncAll, HUD_SYNC_INTERVAL_MS);
-  return { engine, stage, minimap, hudBridge, connBanner, connText, hudRoot, minimapWrap, gameOverOverlay };
+  return {
+    engine,
+    stage,
+    minimap,
+    hudBridge,
+    connBanner,
+    connText,
+    hudRoot,
+    minimapWrap,
+    gameOverOverlay,
+    debugOverlay,
+  };
 }
 
 function flushOutgoing(): void {

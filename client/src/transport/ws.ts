@@ -13,6 +13,7 @@ export interface GameSocketConfig {
   wsUrl?: string;
   nickname?: string;
   joinToken?: string;
+  pingIntervalMs?: number;
 }
 
 export interface SocketCallbacks {
@@ -20,6 +21,8 @@ export interface SocketCallbacks {
   onStatus(text: string | null): void;
   onTitle(title: string): void;
   onDisconnect(wasReady: boolean, reason?: string): void;
+  onDebugPacket?: (bytesLen: number, changed: boolean, bufferedAmount: number, nowMs: number) => void;
+  onDebugOutgoing?: (bufferedAmount: number, nowMs: number) => void;
 }
 
 /** Управление открытым WebSocket-соединением. */
@@ -49,6 +52,9 @@ export function connectGameSocket(
     }
     for (let packet = engine.take_outgoing(); packet !== undefined; packet = engine.take_outgoing()) {
       ws.send(packet);
+      if (ready) {
+        callbacks.onDebugOutgoing?.(ws.bufferedAmount, performance.now());
+      }
     }
   };
 
@@ -66,7 +72,7 @@ export function connectGameSocket(
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(engine.build_ping_packet(performance.now() >>> 0));
       }
-    }, PING_INTERVAL_MS);
+    }, config?.pingIntervalMs ?? PING_INTERVAL_MS);
   });
 
   ws.addEventListener("message", (event) => {
@@ -74,6 +80,7 @@ export function connectGameSocket(
       return;
     }
     const changed = engine.on_server_packet(new Uint8Array(event.data), performance.now() >>> 0);
+    callbacks.onDebugPacket?.(event.data.byteLength, changed, ws.bufferedAmount, performance.now());
     if (changed && !ready) {
       ready = true;
       callbacks.onReady();

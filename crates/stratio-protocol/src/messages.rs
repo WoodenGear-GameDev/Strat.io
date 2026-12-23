@@ -7,7 +7,20 @@ use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, TurretMode};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 11;
+pub const PROTOCOL_VERSION: u16 = 12;
+
+/// Компактная сводка времени тика и нагрузки сервера за последнюю секунду (для `?dbg=1`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct ServerMetrics {
+    pub tick_avg_ms: f32,
+    pub tick_max_ms: f32,
+    pub p1_ms: f32,
+    pub step_ms: f32,
+    pub snap_ms: f32,
+    pub bases: u16,
+    pub drones: u16,
+    pub clients: u16,
+}
 
 /// Короткий код отказа сервера в ответ на вход или действие игрока.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -93,11 +106,12 @@ pub enum ServerMsg {
         buildings_destroyed: u32,
         killer_name: Option<String>,
     },
-    /// Ответ на `Ping` с эхом клиентской метки времени, номером тика и фактическим TPS сервера.
+    /// Ответ на `Ping` с эхом клиентской метки времени, номером тика, TPS и метриками сервера.
     Pong {
         client_ts_ms: u32,
         server_tick: u32,
         server_tps: f32,
+        metrics: ServerMetrics,
     },
     /// Отказ на конкретное действие `seq` или вход (`seq = 0`).
     ActionError { seq: u32, code: ErrorCode },
