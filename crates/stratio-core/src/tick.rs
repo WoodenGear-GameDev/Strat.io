@@ -101,7 +101,6 @@ pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConf
         &world.attractors.items,
         &world.crystals.items,
         &mut world.spatial,
-        world.tick as f32 * dt_sec,
         dt_sec,
         balance,
     );

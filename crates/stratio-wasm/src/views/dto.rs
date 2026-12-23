@@ -86,6 +86,7 @@ pub struct DroneView {
 
 #[derive(Tsify, Serialize)]
 pub struct AttractorView {
+    pub id: u32,
     pub x: f32,
     pub y: f32,
     pub radius: f32,
@@ -142,6 +143,7 @@ pub struct HitscanShotView {
     pub to_x: f32,
     pub to_y: f32,
     pub weapon_type: u8,
+    pub splash_radius: f32,
 }
 
 #[derive(Tsify, Serialize)]

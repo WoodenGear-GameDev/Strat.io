@@ -233,6 +233,7 @@ pub struct HitscanShotEvent {
     pub to_y: f32,
     pub weapon_type: WeaponType,
     pub owner_color: u8,
+    pub splash_radius: f32,
 }
 
 /// Одноразовое событие контактного удара для резкого клиентского рывка/искр.

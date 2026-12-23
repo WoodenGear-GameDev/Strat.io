@@ -16,6 +16,7 @@ pub struct HitscanShot {
     pub to_y: f32,
     pub weapon_type: WeaponType,
     pub owner_color: u8,
+    pub splash_radius: f32,
 }
 
 /// Одноразовое событие контактного удара дрона (для резкой анимации на 60–120 FPS).

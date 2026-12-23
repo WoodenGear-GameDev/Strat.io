@@ -110,6 +110,7 @@ pub(crate) fn step_hitscan(
             owner_base.motion.focus(),
             true,
             true,
+            targeting::TargetPolicy::for_turret(turret.mode, stats.splash_radius),
             bases,
             drones,
             static_targets,
@@ -163,6 +164,7 @@ pub(crate) fn step_hitscan(
             to_y,
             weapon_type: WeaponType::from_turret_mode(turret.mode),
             owner_color,
+            splash_radius: stats.splash_radius,
         });
     }
 
@@ -194,6 +196,7 @@ pub(crate) fn step_hitscan(
             focus,
             allow_auto,
             allow_buildings_and_attractors,
+            targeting::TargetPolicy::for_drone(DroneKind::Shooter),
             bases,
             drones,
             static_targets,
@@ -233,6 +236,7 @@ pub(crate) fn step_hitscan(
             to_y,
             weapon_type: WeaponType::Shooter,
             owner_color,
+            splash_radius: 0.0,
         });
     }
 

@@ -164,7 +164,7 @@ pub fn build_player_snapshot(
         .iter()
         .filter(|s| {
             vision::is_circle_visible(s.from_x, s.from_y, pad, vision)
-                || vision::is_circle_visible(s.to_x, s.to_y, pad, vision)
+                || vision::is_circle_visible(s.to_x, s.to_y, pad.max(s.splash_radius), vision)
         })
         .map(|s| HitscanShot {
             from_x: s.from_x,
@@ -173,6 +173,7 @@ pub fn build_player_snapshot(
             to_y: s.to_y,
             weapon_type: s.weapon_type,
             owner_color: s.owner_color,
+            splash_radius: s.splash_radius,
         })
         .collect();
 

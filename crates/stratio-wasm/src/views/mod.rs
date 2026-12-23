@@ -73,6 +73,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
             to_x: sh.to_x,
             to_y: sh.to_y,
             weapon_type: sh.weapon_type as u8,
+            splash_radius: sh.splash_radius,
         })
         .collect();
 
@@ -181,6 +182,7 @@ fn build_attractors(s: &ClientState) -> Vec<AttractorView> {
         .map(|a| {
             let rem = (a.telegraph_remaining_sec - elapsed).max(0.0);
             AttractorView {
+                id: a.id,
                 x: a.x,
                 y: a.y,
                 radius: a.radius,

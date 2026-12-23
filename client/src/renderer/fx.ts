@@ -36,6 +36,15 @@ interface Tracer {
   maxTtl: number;
 }
 
+interface SplashBurst {
+  x: number;
+  y: number;
+  radius: number;
+  color: number;
+  ttl: number;
+  maxTtl: number;
+}
+
 interface MeleePulse {
   dx: number;
   dy: number;
@@ -92,21 +101,24 @@ export function drawAttractors(
           ? [arena.ring1_radius, arena.ring2_radius]
           : [arena.ring2_radius, arena.map_radius];
 
-    // Две заметные волны со сдвигом фазы 0.5 и мягким ореолом, обрезанные по границам кольца маяка.
-    const period = isTelegraph ? 2.2 : 3.6;
+    // Одна спокойная волна на маяк с детерминированным сдвигом фазы по `a.id` и рассеиванием с расстоянием.
+    const period = isTelegraph ? 4.0 : 6.0;
     const maxWaveR = isTelegraph ? 2200 : 2600;
-    const mainWidth = isTelegraph ? 4.5 : 3.4;
-    const haloWidth = isTelegraph ? 14 : 11;
-    for (const offset of [0, 0.5]) {
-      const phase = (((animTime / period) + offset) % 1 + 1) % 1;
-      const fade = Math.pow(1 - phase, 0.8);
-      const mainAlpha = fade * (isTelegraph ? 0.78 : 0.60);
-      if (mainAlpha <= 0.01) {
-        continue;
+    const phase = (((animTime / period) + a.id * 0.37) % 1 + 1) % 1;
+    const waveR = phase * maxWaveR;
+    if (waveR >= 4) {
+      const mainFade = Math.pow(1 - phase, 2.2);
+      const mainAlpha = mainFade * (isTelegraph ? 0.72 : 0.52);
+      const mainWidth = (isTelegraph ? 3.8 : 3.0) * (1 + phase * 1.1);
+      const haloFade = Math.pow(1 - phase, 1.7);
+      const haloAlpha = haloFade * (isTelegraph ? 0.24 : 0.17);
+      const haloWidth = (isTelegraph ? 12 : 10) + phase * (isTelegraph ? 34 : 28);
+      if (haloAlpha > 0.008) {
+        drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, haloWidth, color, haloAlpha);
       }
-      const waveR = phase * maxWaveR;
-      drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, haloWidth, color, mainAlpha * 0.32);
-      drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, mainWidth, color, mainAlpha);
+      if (mainAlpha > 0.008) {
+        drawRingClippedWave(g, a.x, a.y, waveR, rInner, rOuter, mainWidth, color, mainAlpha);
+      }
     }
 
     if (isTelegraph) {
@@ -246,7 +258,10 @@ export function drawNearestBeaconIndicator(
     .stroke({ width: 2, color, alpha, cap: "round", join: "round" });
 }
 
-/** Рисует круговую волну радиуса `radius` с обрезкой отрезков по кольцу `[rInner, rOuter]` без `.arc()`/`.cut()`. */
+/**
+ * Рисует круговую волну радиуса `radius` с точной аналитической обрезкой по кольцу `[rInner, rOuter]`
+ * вокруг центра карты `(0, 0)` (без `.arc()` и без «лесенки» на границах).
+ */
 function drawRingClippedWave(
   g: Graphics,
   cx: number,
@@ -258,28 +273,65 @@ function drawRingClippedWave(
   color: number,
   alpha: number,
 ): void {
-  const steps = 80;
-  let penDown = false;
-  let hasSegment = false;
-  for (let i = 0; i <= steps; i += 1) {
-    const ang = (i * Math.PI * 2) / steps;
-    const px = cx + Math.cos(ang) * radius;
-    const py = cy + Math.sin(ang) * radius;
-    const dist = Math.hypot(px, py);
-    if (dist >= rInner && dist <= rOuter) {
-      if (!penDown) {
-        g.moveTo(px, py);
-        penDown = true;
-      } else {
-        g.lineTo(px, py);
-        hasSegment = true;
-      }
+  const d = Math.hypot(cx, cy);
+  if (
+    radius <= 0.5 ||
+    d - radius >= rOuter ||
+    radius - d >= rOuter ||
+    (rInner > 0 && d + radius <= rInner)
+  ) {
+    return;
+  }
+
+  let arcs: Array<[number, number]>;
+  if (d < 1e-4) {
+    if (radius < rInner || radius > rOuter) {
+      return;
+    }
+    arcs = [[0, Math.PI * 2]];
+  } else {
+    const phi = Math.atan2(cy, cx);
+    const denom = 2 * d * radius;
+    const rawMin = (rInner * rInner - d * d - radius * radius) / denom;
+    const rawMax = (rOuter * rOuter - d * d - radius * radius) / denom;
+    if (rawMin > 1 || rawMax < -1) {
+      return;
+    }
+    const cMin = Math.max(-1, rawMin);
+    const cMax = Math.min(1, rawMax);
+    const deltaMin = Math.acos(cMax);
+    const deltaMax = Math.acos(cMin);
+
+    if (deltaMin <= 1e-6 && deltaMax >= Math.PI - 1e-6) {
+      arcs = [[phi, phi + Math.PI * 2]];
+    } else if (deltaMin <= 1e-6) {
+      arcs = [[phi - deltaMax, phi + deltaMax]];
+    } else if (deltaMax >= Math.PI - 1e-6) {
+      arcs = [[phi + deltaMin, phi + Math.PI * 2 - deltaMin]];
     } else {
-      penDown = false;
+      arcs = [
+        [phi + deltaMin, phi + deltaMax],
+        [phi - deltaMax, phi - deltaMin],
+      ];
     }
   }
-  if (hasSegment) {
-    g.stroke({ width, color, alpha, join: "round" });
+
+  let drewAny = false;
+  for (const [a0, a1] of arcs) {
+    const span = a1 - a0;
+    if (span <= 1e-4) {
+      continue;
+    }
+    const segs = Math.max(8, Math.min(160, Math.ceil((span * radius) / 18)));
+    g.moveTo(cx + Math.cos(a0) * radius, cy + Math.sin(a0) * radius);
+    for (let i = 1; i <= segs; i += 1) {
+      const ang = a0 + (span * i) / segs;
+      g.lineTo(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+    }
+    drewAny = true;
+  }
+  if (drewAny) {
+    g.stroke({ width, color, alpha, cap: "round", join: "round" });
   }
 }
 
@@ -339,6 +391,7 @@ export function drawCrystals(
 
 export class FxState {
   private readonly tracers: Tracer[] = [];
+  private readonly splashes: SplashBurst[] = [];
   private readonly meleePulses = new Map<number, MeleePulse>();
   private readonly sparks: ImpactSpark[] = [];
   private readonly hudParticles: HudParticle[] = [];
@@ -354,6 +407,7 @@ export class FxState {
   /** Очищает все эфемерные частицы и импульсы при разрыве соединения/перезаходе. */
   reset(): void {
     this.tracers.length = 0;
+    this.splashes.length = 0;
     this.meleePulses.clear();
     this.sparks.length = 0;
     this.hudParticles.length = 0;
@@ -434,6 +488,16 @@ export class FxState {
         ttl: maxTtl,
         maxTtl,
       });
+      if (s.splash_radius > 0) {
+        this.splashes.push({
+          x: s.to_x,
+          y: s.to_y,
+          radius: s.splash_radius,
+          color: (WEAPON_STYLES[s.weapon_type] ?? WEAPON_STYLES[1]).color,
+          ttl: 0.30,
+          maxTtl: 0.30,
+        });
+      }
     }
   }
 
@@ -464,6 +528,12 @@ export class FxState {
       this.tracers[i].ttl -= dtSec;
       if (this.tracers[i].ttl <= 0) {
         this.tracers.splice(i, 1);
+      }
+    }
+    for (let i = this.splashes.length - 1; i >= 0; i -= 1) {
+      this.splashes[i].ttl -= dtSec;
+      if (this.splashes[i].ttl <= 0) {
+        this.splashes.splice(i, 1);
       }
     }
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
@@ -557,13 +627,24 @@ export class FxState {
         g.moveTo(t.fromX, t.fromY)
           .lineTo(t.toX, t.toY)
           .stroke({ width: 2, color: 0xffffff, alpha: alpha * 0.92 });
-      } else if (t.weaponType === 1) {
-        g.circle(t.toX, t.toY, 28 * (1 - alpha * 0.55)).stroke({
-          width: 2,
-          color: 0x38bdf8,
-          alpha: alpha * 0.85,
-        });
       }
+    }
+
+    // 3b. Область поражения Плазмы по реальному `splash_radius`.
+    for (const sp of this.splashes) {
+      const progress = 1 - Math.max(0, sp.ttl / sp.maxTtl);
+      const alpha = 1 - progress;
+      const easeOut = 1 - Math.pow(1 - progress, 3);
+      const r = sp.radius * (0.28 + 0.72 * easeOut);
+
+      g.circle(sp.x, sp.y, r).fill({ color: sp.color, alpha: alpha * 0.20 });
+      g.circle(sp.x, sp.y, r).stroke({
+        width: 2.6 * (0.45 + 0.55 * alpha),
+        color: sp.color,
+        alpha: alpha * 0.90,
+      });
+      const coreR = sp.radius * (0.18 + 0.24 * easeOut);
+      g.circle(sp.x, sp.y, coreR).fill({ color: 0xe0f2fe, alpha: alpha * alpha * 0.55 });
     }
 
     // 4. Искры контактного удара `MeleeHit`.

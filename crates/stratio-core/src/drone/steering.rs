@@ -19,6 +19,24 @@ const SQUAD_ORBIT_SINGLE_R: f32 = 52.0;
 const SQUAD_ORBIT_RAD_PER_SEC: f32 = 1.15;
 /// Повышенный потолок линейной скорости только при перестроении в орбите (на боевой `Approach` не влияет).
 const ORBIT_REFORM_SPEED_MULT: f32 = 1.4;
+/// Минимальный зазор между соседними эшелонами орбиты (пикселей).
+const ORBIT_ECHELON_GAP: f32 = 8.0;
+/// Минимальный зазор между соседними дронами внутри одного кольца (пикселей).
+const ORBIT_CROWD_GAP: f32 = 8.0;
+/// Порог радиальной ошибки, выше которого дрон заходит на кольцо по прямой.
+const ORBIT_DIRECT_RADIAL_ERR: f32 = 28.0;
+/// Порог угловой ошибки (рад), выше которого дрон перелетает в слот по прямой.
+const ORBIT_DIRECT_ANG_ERR: f32 = 0.78;
+/// Коэффициент подтягивания угловой скорости к своему слоту в полярном режиме.
+const ORBIT_POLAR_GAIN: f32 = 2.2;
+/// Нижний множитель базовой угловой скорости (дрон всегда движется вперёд).
+const ORBIT_POLAR_MIN_OMEGA_MULT: f32 = 0.35;
+/// Верхний множитель базовой угловой скорости при догоне слота.
+const ORBIT_POLAR_MAX_OMEGA_MULT: f32 = 1.65;
+/// Максимальный множитель шага дрона за тик в полярном режиме.
+const ORBIT_POLAR_MAX_STEP_MULT: f32 = 1.15;
+/// Максимальная доля шага дрона за тик, доступная на радиальную коррекцию в строю.
+const ORBIT_POLAR_RADIAL_STEP_MULT: f32 = 0.65;
 
 /// Единая цель движения одного дрона на текущем тике (либо орбита, либо сближение к цели).
 enum MoveGoal {
@@ -40,6 +58,7 @@ enum MoveGoal {
 struct OrbitEntry {
     idx: usize,
     drone_id: u32,
+    drone_radius: f32,
     angle: f32,
     cx: f32,
     cy: f32,
@@ -56,7 +75,6 @@ pub(crate) fn step_drones(
     attractors: &[Attractor],
     crystals: &[Crystal],
     scratch: &mut SpatialScratch,
-    world_time_sec: f32,
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
@@ -134,10 +152,15 @@ pub(crate) fn step_drones(
                 angular_speed,
             } => {
                 let angle = (drone_copy.y - cy).atan2(drone_copy.x - cx);
-                let key = (drone_copy.owner_id, drone_copy.state.is_squad(), drone_copy.kind as u8);
+                let key = (
+                    drone_copy.owner_id,
+                    drone_copy.state.is_squad(),
+                    echelon_rank(drone_copy.kind),
+                );
                 orbit_groups.entry(key).or_default().push(OrbitEntry {
                     idx,
                     drone_id: drone_copy.id,
+                    drone_radius: spec.radius,
                     angle,
                     cx,
                     cy,
@@ -167,58 +190,139 @@ pub(crate) fn step_drones(
         }
     }
 
-    // Равномерное распределение дронов на каждой орбите (внутри своего класса):
-    // строим `n` эталонных слотов по фазе `world_time_sec * base_omega` и ищем циклический сдвиг,
-    // минимизирующий суммарный квадрат углового перестроения дронов к ближайшим слотам.
-    for group in orbit_groups.values_mut() {
-        let n = group.len();
-        let min_linear_speed = group
-            .iter()
-            .map(|e| e.step / dt_sec)
-            .fold(f32::INFINITY, f32::min);
-        let ref_entry = &group[0];
-        // Множитель `0.85` оставляет запас скорости на догонку слота даже на большой базе.
-        let base_omega = ref_entry
-            .angular_speed
-            .min((min_linear_speed * 0.85) / ref_entry.radius.max(1.0))
-            .max(0.15);
-        let phase = world_time_sec * base_omega;
-        let step_angle = TAU / (n as f32);
-
-        group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
-        let mut slot_angles: Vec<f32> = (0..n)
-            .map(|i| wrap_pi(phase + (i as f32) * step_angle))
-            .collect();
-        slot_angles.sort_by(f32::total_cmp);
-
-        let mut best_shift = 0usize;
-        let mut best_cost = f32::INFINITY;
-        for shift in 0..n {
-            let cost: f32 = (0..n)
-                .map(|i| wrap_pi(slot_angles[(i + shift) % n] - group[i].angle).powi(2))
-                .sum();
-            if cost < best_cost {
-                best_cost = cost;
-                best_shift = shift;
-            }
-        }
-
-        for (i, entry) in group.iter().enumerate() {
-            let (sin_a, cos_a) = slot_angles[(i + best_shift) % n].sin_cos();
-            let goal = (entry.cx + entry.radius * cos_a, entry.cy + entry.radius * sin_a);
-            next_positions[entry.idx] = navigation::move_toward_stop(
-                (drones[entry.idx].x, drones[entry.idx].y),
-                goal,
-                0.0,
-                entry.step * ORBIT_REFORM_SPEED_MULT,
-            );
-        }
-    }
+    step_orbit_groups(&mut orbit_groups, drones, &mut next_positions, dt_sec);
 
     for (drone, (nx, ny)) in drones.iter_mut().zip(next_positions) {
         drone.x = nx;
         drone.y = ny;
     }
+}
+
+/// Порядок орбитальных эшелонов от внутреннего (самого медленного) к внешнему (самому быстрому).
+fn echelon_rank(kind: DroneKind) -> u8 {
+    match kind {
+        DroneKind::Titan => 0,
+        DroneKind::Shooter => 1,
+        DroneKind::Raider => 2,
+    }
+}
+
+/// Продвигает все орбитальные группы с авторасширением радиуса и эшелонированием по `(owner_id, is_squad)`.
+fn step_orbit_groups(
+    orbit_groups: &mut BTreeMap<(u32, bool, u8), Vec<OrbitEntry>>,
+    drones: &[Drone],
+    next_positions: &mut [(f32, f32)],
+    dt_sec: f32,
+) {
+    // Предыдущий эшелон той же орбиты: `(owner_id, is_squad, prev_eff_r, prev_drone_r)`.
+    let mut prev_echelon: Option<(u32, bool, f32, f32)> = None;
+
+    for (&(owner_id, is_squad, _rank), group) in orbit_groups.iter_mut() {
+        let n = group.len();
+        if n == 0 {
+            continue;
+        }
+        let drone_r = group[0].drone_radius;
+        let ref_radius = group[0].radius;
+        let ref_angular_speed = group[0].angular_speed;
+        let crowd_min_r = (n as f32) * (2.0 * drone_r + ORBIT_CROWD_GAP) / TAU;
+        let mut eff_r = ref_radius.max(crowd_min_r);
+        if let Some((prev_owner, prev_squad, prev_r, prev_drone_r)) = prev_echelon
+            && prev_owner == owner_id
+            && prev_squad == is_squad
+        {
+            eff_r = eff_r.max(prev_r + prev_drone_r + drone_r + ORBIT_ECHELON_GAP);
+        }
+        prev_echelon = Some((owner_id, is_squad, eff_r, drone_r));
+
+        group.sort_by(|a, b| a.angle.total_cmp(&b.angle).then_with(|| a.drone_id.cmp(&b.drone_id)));
+        let min_linear_speed = group
+            .iter()
+            .map(|e| e.step / dt_sec)
+            .fold(f32::INFINITY, f32::min);
+        let max_linear_omega = min_linear_speed / eff_r.max(1.0);
+        // Множитель `0.85` оставляет запас скорости на догонку слота даже на большой базе.
+        let base_omega = ref_angular_speed
+            .min(max_linear_omega * 0.85)
+            .max(0.15);
+
+        let step_angle = TAU / (n as f32);
+        let mut sum_cos = 0.0f32;
+        let mut sum_sin = 0.0f32;
+        for (i, entry) in group.iter().enumerate() {
+            let (sin_d, cos_d) = (entry.angle - (i as f32) * step_angle).sin_cos();
+            sum_cos += cos_d;
+            sum_sin += sin_d;
+        }
+        let anchor_phase = if sum_cos.hypot(sum_sin) > 1e-4 {
+            sum_sin.atan2(sum_cos)
+        } else {
+            group[0].angle
+        };
+
+        for (i, entry) in group.iter().enumerate() {
+            let slot_angle = wrap_pi(anchor_phase + (i as f32) * step_angle);
+            next_positions[entry.idx] = step_orbit_entry(
+                &drones[entry.idx],
+                entry,
+                slot_angle,
+                eff_r,
+                base_omega,
+                max_linear_omega,
+                dt_sec,
+            );
+        }
+    }
+}
+
+/// Гибридный шаг одного дрона на орбите: прямой заход с упреждением при большой ошибке,
+/// иначе плавное полярное перестроение строго вперёд по кругу.
+fn step_orbit_entry(
+    d: &Drone,
+    entry: &OrbitEntry,
+    slot_angle: f32,
+    eff_r: f32,
+    base_omega: f32,
+    max_linear_omega: f32,
+    dt_sec: f32,
+) -> (f32, f32) {
+    let err = wrap_pi(slot_angle - entry.angle);
+    let cur_r = (d.x - entry.cx).hypot(d.y - entry.cy);
+    let dr = eff_r - cur_r;
+    let radial_err = dr.abs();
+
+    if radial_err > ORBIT_DIRECT_RADIAL_ERR || err.abs() > ORBIT_DIRECT_ANG_ERR {
+        let lead_angle = wrap_pi(slot_angle + base_omega * dt_sec);
+        let (sin_a, cos_a) = lead_angle.sin_cos();
+        let goal = (entry.cx + eff_r * cos_a, entry.cy + eff_r * sin_a);
+        return navigation::move_toward_stop(
+            (d.x, d.y),
+            goal,
+            0.0,
+            entry.step * ORBIT_REFORM_SPEED_MULT,
+        );
+    }
+
+    let min_omega = base_omega * ORBIT_POLAR_MIN_OMEGA_MULT;
+    let max_omega = (base_omega * ORBIT_POLAR_MAX_OMEGA_MULT)
+        .min(max_linear_omega * ORBIT_POLAR_MAX_STEP_MULT)
+        .max(min_omega);
+    let omega = (base_omega + err * ORBIT_POLAR_GAIN).clamp(min_omega, max_omega);
+    let eff_arc_r = cur_r.max(eff_r * 0.5);
+    let mut radial_step = dr.signum() * radial_err.min(entry.step * ORBIT_POLAR_RADIAL_STEP_MULT);
+    let mut arc_step = omega * eff_arc_r * dt_sec;
+    let max_step = entry.step * ORBIT_POLAR_MAX_STEP_MULT;
+    let total = radial_step.hypot(arc_step);
+    if total > max_step && total > 1e-5 {
+        let scale = max_step / total;
+        radial_step *= scale;
+        arc_step *= scale;
+    }
+
+    let next_r = (cur_r + radial_step).max(6.0);
+    let next_angle = wrap_pi(entry.angle + arc_step / eff_arc_r);
+    let (sin_a, cos_a) = next_angle.sin_cos();
+    (entry.cx + next_r * cos_a, entry.cy + next_r * sin_a)
 }
 
 /// Наносит урон от давления колец живым дронам вне иммунной зоны базы.
@@ -297,6 +401,7 @@ fn pick_move_goal(
                 x,
                 y,
                 balance.drones.manual_arrive_radius,
+                targeting::TargetPolicy::for_drone(drone.kind),
                 bases,
                 drones,
                 attractors,

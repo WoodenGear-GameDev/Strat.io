@@ -2,6 +2,7 @@
 //! Не мутирует `WorldState` и лежит ниже `drone/` и `combat/`, полностью разрывая цикл `drone ↔ combat`.
 
 mod los;
+mod profile;
 
 use std::collections::BTreeMap;
 
@@ -12,6 +13,7 @@ use stratio_types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSl
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
 pub(crate) use los::{first_hit_building_on_ray, segment_hits_circle};
+pub(crate) use profile::TargetPolicy;
 
 /// Класс брони статичной цели для расчёта множителей урона Рейдера без привязки к типу сущности.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,9 +221,9 @@ fn building_armor_class(kind: BuildingKind) -> ArmorClass {
 
 /// Единый выбор цели для `hitscan` (Турели и дроны-Стрелки):
 /// 1. При `focus = Some(..)` проверяет фокусную цель (для зданий — с лучом LoS); при `!allow_auto` не падает на автовыбор.
-/// 2. Ближайший вражеский дрон в `range`.
-/// 3. Если `allow_buildings_and_attractors`: ближайшее вражеское здание без щита (LoS) → ближайший нейтрал.
-///    Иначе (`Garrison`): ближайший кристалл.
+/// 2. Если `allow_buildings_and_attractors && policy.prefers_buildings_first()`:
+///    вражеское здание (LoS) → маяк (Аттрактор) → вражеский дрон по `policy` → кристалл.
+/// 3. Иначе: вражеский дрон по `policy` → (здания/нейтралы или кристаллы).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pick_hitscan_target(
     owner_id: u32,
@@ -231,6 +233,7 @@ pub(crate) fn pick_hitscan_target(
     focus: Option<StaticTargetRef>,
     allow_auto: bool,
     allow_buildings_and_attractors: bool,
+    policy: TargetPolicy,
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     static_targets: &[StaticTarget],
@@ -268,8 +271,53 @@ pub(crate) fn pick_hitscan_target(
         return None;
     }
 
-    if let Some(idx) = find_nearest_enemy_drone(
-        owner_id, from_x, from_y, range, drones, drone_grid, stamp, query_buf,
+    if allow_buildings_and_attractors && policy.prefers_buildings_first() {
+        if let Some(idx) = pick_nearest_enemy_building(
+            owner_id,
+            from_x,
+            from_y,
+            range,
+            bases,
+            static_targets,
+            static_grid,
+            stamp,
+            query_buf,
+            balance,
+        )
+        .or_else(|| {
+            find_nearest_attractor_static(
+                from_x,
+                from_y,
+                range,
+                static_targets,
+                static_grid,
+                stamp,
+                query_buf,
+            )
+        }) {
+            return Some(CombatTarget::StaticIndex(idx));
+        }
+
+        if let Some(idx) = pick_enemy_drone_by_policy(
+            owner_id, from_x, from_y, range, policy, drones, drone_grid, stamp, query_buf,
+        ) {
+            return Some(CombatTarget::DroneIndex(idx));
+        }
+
+        return find_nearest_crystal_static(
+            from_x,
+            from_y,
+            range,
+            static_targets,
+            static_grid,
+            stamp,
+            query_buf,
+        )
+        .map(CombatTarget::StaticIndex);
+    }
+
+    if let Some(idx) = pick_enemy_drone_by_policy(
+        owner_id, from_x, from_y, range, policy, drones, drone_grid, stamp, query_buf,
     ) {
         return Some(CombatTarget::DroneIndex(idx));
     }
@@ -414,6 +462,31 @@ fn find_nearest_neutral_static(
     best.map(|(idx, _)| idx)
 }
 
+fn find_nearest_attractor_static(
+    from_x: f32,
+    from_y: f32,
+    range: f32,
+    static_targets: &[StaticTarget],
+    static_grid: &SpatialGrid<usize>,
+    stamp: &mut QueryStamp,
+    query_buf: &mut Vec<usize>,
+) -> Option<usize> {
+    static_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
+    let mut best: Option<(usize, f32)> = None;
+    for &idx in query_buf.iter() {
+        let target = &static_targets[idx];
+        if !matches!(target.target_ref, StaticTargetRef::Attractor(_)) || target.hp <= 0.0 {
+            continue;
+        }
+        let max_d = range + target.radius;
+        let dist_sq = (target.x - from_x).powi(2) + (target.y - from_y).powi(2);
+        if dist_sq <= max_d * max_d && best.is_none_or(|(_, b_sq)| dist_sq < b_sq) {
+            best = Some((idx, dist_sq));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
 fn find_nearest_crystal_static(
     from_x: f32,
     from_y: f32,
@@ -450,6 +523,7 @@ pub(crate) fn find_point_zone_goal(
     point_x: f32,
     point_y: f32,
     zone_r: f32,
+    policy: TargetPolicy,
     bases: &BTreeMap<u32, PlayerBase>,
     drones: &[Drone],
     attractors: &[Attractor],
@@ -476,7 +550,8 @@ pub(crate) fn find_point_zone_goal(
             continue;
         }
         let dist = (d.x - drone_x).hypot(d.y - drone_y);
-        if best_drone.is_none_or(|(_, bd)| dist < bd) {
+        let score = dist - policy.drone_bonus(d.kind);
+        if best_drone.is_none_or(|(_, bs)| score < bs) {
             best_drone = Some((
                 PointZoneGoal {
                     x: d.x,
@@ -484,7 +559,7 @@ pub(crate) fn find_point_zone_goal(
                     radius: balance.drones.spec(d.kind).radius,
                     building: None,
                 },
-                dist,
+                score,
             ));
         }
     }
@@ -591,6 +666,7 @@ pub(crate) fn find_garrison_goal(
     balance: &BalanceConfig,
 ) -> Option<PointZoneGoal> {
     let spec = balance.drones.spec(drone.kind);
+    let policy = TargetPolicy::for_drone(drone.kind);
     let welzl = base.grid.welzl();
     let (wcx, wcy) = (base.x + welzl.x, base.y + welzl.y);
     let alarm = base.combat.last_attacked_sec <= balance.drones.garrison_alarm_sec;
@@ -640,12 +716,12 @@ pub(crate) fn find_garrison_goal(
         };
 
         if is_close {
-            let score = dist_to_base + penalty;
+            let score = dist_to_base + penalty - policy.drone_bonus(d.kind);
             if best_close.is_none_or(|(_, bd)| score < bd) {
                 best_close = Some((goal, score));
             }
         } else {
-            let score = dist_to_drone + penalty;
+            let score = dist_to_drone + penalty - policy.drone_bonus(d.kind);
             if best_normal.is_none_or(|(_, bd)| score < bd) {
                 best_normal = Some((goal, score));
             }
@@ -679,28 +755,67 @@ pub(crate) fn find_garrison_goal(
     best_crystal.map(|(goal, _)| goal)
 }
 
-/// Находит индекс ближайшего живого вражеского дрона в радиусе `max_range` через `SpatialGrid` со `stamp`.
+/// Выбирает вражеского дрона в радиусе `range` по заданной политике `TargetPolicy`.
+/// Для `Cluster` считает число других вражеских дронов в `range`, попавших в `splash_radius`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn find_nearest_enemy_drone(
+fn pick_enemy_drone_by_policy(
     owner_id: u32,
-    x: f32,
-    y: f32,
-    max_range: f32,
+    from_x: f32,
+    from_y: f32,
+    range: f32,
+    policy: TargetPolicy,
     drones: &[Drone],
     drone_grid: &SpatialGrid<usize>,
     stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
 ) -> Option<usize> {
-    drone_grid.query_circle_stamped(x, y, max_range, stamp, query_buf);
+    drone_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
+
+    if let TargetPolicy::Cluster { splash_radius } = policy
+        && splash_radius > 0.0
+    {
+        let splash_sq = splash_radius * splash_radius;
+        let candidates: Vec<(usize, f32, f32, f32)> = query_buf
+            .iter()
+            .filter_map(|&idx| {
+                let d = &drones[idx];
+                if d.owner_id == owner_id || d.hp <= 0.0 {
+                    return None;
+                }
+                let dist = (d.x - from_x).hypot(d.y - from_y);
+                (dist <= range).then_some((idx, d.x, d.y, dist))
+            })
+            .collect();
+
+        let mut best: Option<(usize, usize, f32)> = None;
+        for &(idx, ax, ay, dist) in &candidates {
+            let cluster_count = candidates
+                .iter()
+                .filter(|&&(other_idx, bx, by, _)| {
+                    other_idx != idx && (bx - ax).powi(2) + (by - ay).powi(2) <= splash_sq
+                })
+                .count();
+            if best.is_none_or(|(_, best_count, best_d)| {
+                cluster_count > best_count || (cluster_count == best_count && dist < best_d)
+            }) {
+                best = Some((idx, cluster_count, dist));
+            }
+        }
+        return best.map(|(idx, _, _)| idx);
+    }
+
     let mut best: Option<(usize, f32)> = None;
     for &idx in query_buf.iter() {
         let d = &drones[idx];
         if d.owner_id == owner_id || d.hp <= 0.0 {
             continue;
         }
-        let dist = (d.x - x).hypot(d.y - y);
-        if dist <= max_range && best.is_none_or(|(_, bd)| dist < bd) {
-            best = Some((idx, dist));
+        let dist = (d.x - from_x).hypot(d.y - from_y);
+        if dist <= range {
+            let score = dist - policy.drone_bonus(d.kind);
+            if best.is_none_or(|(_, bs)| score < bs) {
+                best = Some((idx, score));
+            }
         }
     }
     best.map(|(idx, _)| idx)
