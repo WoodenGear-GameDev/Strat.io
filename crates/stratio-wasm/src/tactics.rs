@@ -483,13 +483,17 @@ pub fn issue_squad_order(s: &mut ClientState, wx: f32, wy: f32) {
         return;
     }
     s.mode = InteractionMode::neutral();
-    s.pred.squad_target = Some((wx, wy));
-    s.camera.focus_drones(Some((wx, wy)));
-    let target = match find_focus_target_at(s, wx, wy) {
-        Some(target_ref) => OrderTarget::Focus(target_ref),
-        None => OrderTarget::Point { x: wx, y: wy },
+    let focus = find_focus_target_at(s, wx, wy);
+    let (target, pred_xy) = match focus {
+        Some(target_ref) => (OrderTarget::Focus(target_ref), (wx, wy)),
+        None => {
+            let (cx, cy) = arena::clamp_to_radius(wx, wy, s.balance.world.map_radius);
+            (OrderTarget::Point { x: cx, y: cy }, (cx, cy))
+        }
     };
-    s.net.send_squad_order(Some((wx, wy)), SquadCmd::Order(target));
+    s.pred.squad_target = Some(pred_xy);
+    s.camera.focus_drones(Some(pred_xy));
+    s.net.send_squad_order(Some(pred_xy), SquadCmd::Order(target));
 }
 
 /// Фиксированный слот Ядра своей базы (`(0, 0)`).

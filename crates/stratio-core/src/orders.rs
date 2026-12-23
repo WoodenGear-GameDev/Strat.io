@@ -10,74 +10,79 @@ use crate::movement;
 use crate::types::{ActionError};
 use stratio_types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::vision;
-use crate::world::{
-    Attractor, BaseMotion, Crystal, Drone, DroneState, DronesState, PlayerBase, SquadOrder,
-    WorldState,
-};
+use crate::world::{BaseMotion, DroneState, DronesState, PlayerBase, SquadOrder, WorldState};
 
-/// Anti-MapHack проверка существования и видимости статичной цели `StaticTargetRef`.
+/// Единая Anti-MapHack проверка существования и видимости статичной цели `StaticTargetRef`.
 /// Аттракторы глобально видны поверх тумана войны; кристаллы проверяются с учётом `crystal.radius`.
-pub(crate) fn ensure_target_visible(
+/// При `allow_shielded = false` здания под щитом отклоняются (используется для приказов базы).
+fn resolve_focus_target(
     world: &WorldState,
-    player_id: u32,
-    target: StaticTargetRef,
+    base: &PlayerBase,
+    target_ref: StaticTargetRef,
+    allow_shielded: bool,
     balance: &BalanceConfig,
-) -> Result<(f32, f32), ActionError> {
-    let attacker = world.bases.get(&player_id).ok_or(ActionError::InvalidSlot)?;
+) -> Option<(f32, f32)> {
     let pad = balance.world.server_fog_pad;
+    let hex_size = balance.world.hex_size;
 
-    match target {
+    match target_ref {
         StaticTargetRef::Building(ts) => {
-            if ts.owner_id == player_id {
-                return Err(ActionError::InvalidSlot);
+            if ts.owner_id == base.id {
+                return None;
             }
-            let tb = world.bases.get(&ts.owner_id).ok_or(ActionError::InvalidSlot)?;
+            let tb = world.bases.get(&ts.owner_id)?;
             if !tb.grid.has_building(ts.slot) {
-                return Err(ActionError::InvalidSlot);
+                return None;
             }
-            let (wx, wy) = arena::slot_world_pos(tb.x, tb.y, ts.slot, balance.world.hex_size);
-            let vision_areas = vision::collect_player_vision(
-                attacker.id,
-                attacker.x,
-                attacker.y,
-                &attacker.grid,
+            if !allow_shielded && tb.combat.has_shield() {
+                return None;
+            }
+            let (wx, wy) = arena::slot_world_pos(tb.x, tb.y, ts.slot, hex_size);
+            let vision = vision::collect_player_vision(
+                base.id,
+                base.x,
+                base.y,
+                &base.grid,
                 &world.drones.items,
                 balance,
             );
-            if !vision::is_point_visible(wx, wy, &vision_areas, pad) {
-                return Err(ActionError::InvalidSlot);
-            }
-            Ok((wx, wy))
+            vision::is_point_visible(wx, wy, &vision, pad).then_some((wx, wy))
         }
-        StaticTargetRef::Attractor(id) => {
-            let attr = world
-                .attractors
-                .items
-                .iter()
-                .find(|a| a.id == id && a.hp > 0.0)
-                .ok_or(ActionError::InvalidSlot)?;
-            Ok((attr.x, attr.y))
-        }
+        StaticTargetRef::Attractor(id) => world
+            .attractors
+            .items
+            .iter()
+            .find(|a| a.id == id && a.hp > 0.0)
+            .map(|a| (a.x, a.y)),
         StaticTargetRef::Crystal(id) => {
-            let crystal = world
-                .crystals
-                .items
-                .iter()
-                .find(|c| c.id == id && c.hp > 0.0)
-                .ok_or(ActionError::InvalidSlot)?;
-            let vision_areas = vision::collect_player_vision(
-                attacker.id,
-                attacker.x,
-                attacker.y,
-                &attacker.grid,
+            let c = world.crystals.items.iter().find(|c| c.id == id && c.hp > 0.0)?;
+            let vision = vision::collect_player_vision(
+                base.id,
+                base.x,
+                base.y,
+                &base.grid,
                 &world.drones.items,
                 balance,
             );
-            if !vision::is_circle_visible(crystal.x, crystal.y, crystal.radius + pad, &vision_areas) {
-                return Err(ActionError::InvalidSlot);
-            }
-            Ok((crystal.x, crystal.y))
+            vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision).then_some((c.x, c.y))
         }
+    }
+}
+
+/// Зажимает точку приказа отряда в радиус арены.
+/// Если точка попадает на открытый гекс своей базы, возвращает `None` (отзыв домой).
+fn normalize_squad_point(
+    base: &PlayerBase,
+    x: f32,
+    y: f32,
+    balance: &BalanceConfig,
+) -> Option<(f32, f32)> {
+    let (cx, cy) = arena::clamp_to_radius(x, y, balance.world.map_radius);
+    let coord = grid::pixel_to_axial(cx - base.x, cy - base.y, balance.world.hex_size);
+    if base.grid.open_hexes().contains(&coord) {
+        None
+    } else {
+        Some((cx, cy))
     }
 }
 
@@ -98,20 +103,24 @@ pub(crate) fn issue_squad_order(
     if !has_drone_capability(base, &world.drones) {
         return Err(ActionError::InvalidSlot);
     }
-    let (last_x, last_y) = match target {
+    let (target, last_x, last_y) = match target {
         OrderTarget::Point { x, y } => {
             if !x.is_finite() || !y.is_finite() {
                 return Err(ActionError::InvalidSlot);
             }
-            let base = world.bases.get(&player_id).ok_or(ActionError::InvalidSlot)?;
-            let coord = grid::pixel_to_axial(x - base.x, y - base.y, balance.world.hex_size);
-            if base.grid.open_hexes().contains(&coord) {
-                recall_squad_home(&mut world.drones, &mut world.bases, player_id);
-                return Ok(());
+            match normalize_squad_point(base, x, y, balance) {
+                None => {
+                    recall_squad_home(&mut world.drones, &mut world.bases, player_id);
+                    return Ok(());
+                }
+                Some((cx, cy)) => (OrderTarget::Point { x: cx, y: cy }, cx, cy),
             }
-            (x, y)
         }
-        OrderTarget::Focus(target_ref) => ensure_target_visible(world, player_id, target_ref, balance)?,
+        OrderTarget::Focus(target_ref) => {
+            let (lx, ly) = resolve_focus_target(world, base, target_ref, true, balance)
+                .ok_or(ActionError::InvalidSlot)?;
+            (OrderTarget::Focus(target_ref), lx, ly)
+        }
     };
 
     for d in &mut world.drones.items {
@@ -164,15 +173,8 @@ pub(crate) fn issue_base_order(
             }
         }
         Some(OrderTarget::Focus(target_ref)) => {
-            if let StaticTargetRef::Building(ts) = target_ref
-                && world
-                    .bases
-                    .get(&ts.owner_id)
-                    .is_some_and(|tb| tb.combat.has_shield())
-            {
-                return Err(ActionError::InvalidSlot);
-            }
-            let (lx, ly) = ensure_target_visible(world, player_id, target_ref, balance)?;
+            let (lx, ly) = resolve_focus_target(world, base, target_ref, false, balance)
+                .ok_or(ActionError::InvalidSlot)?;
             BaseMotion::Order {
                 target: OrderTarget::Focus(target_ref),
                 last_x: lx,
@@ -295,185 +297,154 @@ pub(crate) fn on_static_destroyed(
     }
 }
 
-/// Автовозврат `Squad -> Garrison`, если цель — `Point` на открытом гексе своей базы и дрон внутри `R_dock`.
-/// Активные приказы `OrderTarget::Focus(_)` никогда не поглощаются в гарнизон.
-pub(crate) fn step_dock_auto_return(
-    bases: &BTreeMap<u32, PlayerBase>,
-    drones: &mut [Drone],
-    _attractors: &[Attractor],
-    _crystals: &[Crystal],
-    balance: &BalanceConfig,
-) {
-    let hex_size = balance.world.hex_size;
-    for d in drones.iter_mut() {
-        if d.hp <= 0.0 || !d.state.is_squad() {
-            continue;
-        }
-        let Some(base) = bases.get(&d.owner_id) else {
-            continue;
-        };
-        let Some(target) = base.squad.order.target() else {
-            d.state = DroneState::Garrison;
-            d.point_ready = false;
-            continue;
-        };
-        let OrderTarget::Point { x: tx, y: ty } = target else {
-            continue;
-        };
-        let coord = grid::pixel_to_axial(tx - base.x, ty - base.y, hex_size);
-        if !base.grid.open_hexes().contains(&coord) {
-            continue;
-        }
-        let welzl = base.grid.welzl();
-        let (wcx, wcy) = (base.x + welzl.x, base.y + welzl.y);
-        let r_dock = arena::dock_radius(welzl.radius, balance);
-        if (d.x - wcx).hypot(d.y - wcy) <= r_dock {
-            d.state = DroneState::Garrison;
-            d.point_ready = false;
-        }
-    }
-}
-
-/// Автосброс пустого отряда в конце тика (если нет Казарм и дронов — независимо от `auto_reinforce`,
-/// иначе если `auto_reinforce == false` и в отряде `0` живых дронов).
-pub(crate) fn clear_empty_squad_orders(
-    drones: &DronesState,
-    bases: &mut BTreeMap<u32, PlayerBase>,
-) {
-    for base in bases.values_mut() {
-        if !base.squad.order.is_active() {
-            continue;
-        }
-        if !has_drone_capability(base, drones) {
-            base.squad.order = SquadOrder::None;
-            continue;
-        }
-        if base.squad.auto_reinforce {
-            continue;
-        }
-        let has_squad = drones
-            .items
-            .iter()
-            .any(|d| d.owner_id == base.id && d.state.is_squad());
-        if !has_squad {
-            base.squad.order = SquadOrder::None;
-        }
-    }
-}
-
-/// Обновляет `last_x, last_y` для видимых целей и деградирует скрытые/исчезнувшие в `Point(last_x, last_y)`.
-pub(crate) fn degrade_hidden_orders(world: &mut WorldState, balance: &BalanceConfig) {
-    let pad = balance.world.server_fog_pad;
-    let hex_size = balance.world.hex_size;
-    let mut squad_updates: Vec<(u32, SquadOrder)> = Vec::new();
+/// Единый проход согласования инвариантов приказов базы и отряда в конце тика:
+/// обновляет `last_x, last_y`, деградирует скрытые/защищённые щитом цели,
+/// повторно зажимает точки, отзывает пустые/недопустимые отряды и выравнивает дронов.
+pub(crate) fn reconcile_orders(world: &mut WorldState, balance: &BalanceConfig) {
     let mut motion_updates: Vec<(u32, BaseMotion)> = Vec::new();
+    let mut squad_updates: Vec<(u32, SquadOrder)> = Vec::new();
+    let mut recall_ids: Vec<u32> = Vec::new();
 
     for (&player_id, base) in &world.bases {
+        match base.motion {
+            BaseMotion::Order {
+                target: OrderTarget::Focus(target_ref),
+                last_x,
+                last_y,
+            } => {
+                let next = match resolve_focus_target(world, base, target_ref, false, balance) {
+                    Some((nx, ny)) => BaseMotion::Order {
+                        target: OrderTarget::Focus(target_ref),
+                        last_x: nx,
+                        last_y: ny,
+                    },
+                    None => {
+                        let (cx, cy) = movement::clamp_base_target(
+                            last_x,
+                            last_y,
+                            base.grid.hq_level(),
+                            base.grid.welzl(),
+                            balance,
+                        );
+                        BaseMotion::Order {
+                            target: OrderTarget::Point { x: cx, y: cy },
+                            last_x: cx,
+                            last_y: cy,
+                        }
+                    }
+                };
+                motion_updates.push((player_id, next));
+            }
+            BaseMotion::Order {
+                target: OrderTarget::Point { x, y },
+                ..
+            } => {
+                let (cx, cy) = movement::clamp_base_target(
+                    x,
+                    y,
+                    base.grid.hq_level(),
+                    base.grid.welzl(),
+                    balance,
+                );
+                if (cx - x).abs() > 1e-3 || (cy - y).abs() > 1e-3 {
+                    motion_updates.push((
+                        player_id,
+                        BaseMotion::Order {
+                            target: OrderTarget::Point { x: cx, y: cy },
+                            last_x: cx,
+                            last_y: cy,
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+
         if let SquadOrder::Active {
-            target: OrderTarget::Focus(target_ref),
+            target,
             last_x,
             last_y,
         } = base.squad.order
         {
-            let next = check_focus_visibility(world, base, target_ref, pad, hex_size, balance);
-            let order = match next {
-                Some((nx, ny)) => SquadOrder::Active {
-                    target: OrderTarget::Focus(target_ref),
-                    last_x: nx,
-                    last_y: ny,
-                },
-                None => SquadOrder::Active {
-                    target: OrderTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    last_x,
-                    last_y,
-                },
-            };
-            squad_updates.push((player_id, order));
-        }
-
-        if let BaseMotion::Order {
-            target: OrderTarget::Focus(target_ref),
-            last_x,
-            last_y,
-        } = base.motion
-        {
-            let next = check_focus_visibility(world, base, target_ref, pad, hex_size, balance);
-            let motion = match next {
-                Some((nx, ny)) => BaseMotion::Order {
-                    target: OrderTarget::Focus(target_ref),
-                    last_x: nx,
-                    last_y: ny,
-                },
-                None => BaseMotion::Order {
-                    target: OrderTarget::Point {
-                        x: last_x,
-                        y: last_y,
-                    },
-                    last_x,
-                    last_y,
-                },
-            };
-            motion_updates.push((player_id, motion));
+            if !has_drone_capability(base, &world.drones) {
+                recall_ids.push(player_id);
+            } else if !base.squad.auto_reinforce
+                && !world
+                    .drones
+                    .items
+                    .iter()
+                    .any(|d| d.owner_id == player_id && d.state.is_squad())
+            {
+                squad_updates.push((player_id, SquadOrder::None));
+            } else {
+                match target {
+                    OrderTarget::Focus(target_ref) => {
+                        match resolve_focus_target(world, base, target_ref, true, balance) {
+                            Some((nx, ny)) => squad_updates.push((
+                                player_id,
+                                SquadOrder::Active {
+                                    target: OrderTarget::Focus(target_ref),
+                                    last_x: nx,
+                                    last_y: ny,
+                                },
+                            )),
+                            None => match normalize_squad_point(base, last_x, last_y, balance) {
+                                Some((cx, cy)) => squad_updates.push((
+                                    player_id,
+                                    SquadOrder::Active {
+                                        target: OrderTarget::Point { x: cx, y: cy },
+                                        last_x: cx,
+                                        last_y: cy,
+                                    },
+                                )),
+                                None => recall_ids.push(player_id),
+                            },
+                        }
+                    }
+                    OrderTarget::Point { x, y } => {
+                        match normalize_squad_point(base, x, y, balance) {
+                            None => recall_ids.push(player_id),
+                            Some((cx, cy)) => {
+                                if (cx - x).abs() > 1e-3 || (cy - y).abs() > 1e-3 {
+                                    squad_updates.push((
+                                        player_id,
+                                        SquadOrder::Active {
+                                            target: OrderTarget::Point { x: cx, y: cy },
+                                            last_x: cx,
+                                            last_y: cy,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    for (id, order) in squad_updates {
-        if let Some(base) = world.bases.get_mut(&id) {
-            base.squad.order = order;
-        }
-    }
     for (id, motion) in motion_updates {
         if let Some(base) = world.bases.get_mut(&id) {
             base.motion = motion;
         }
     }
-}
-
-fn check_focus_visibility(
-    world: &WorldState,
-    base: &PlayerBase,
-    target_ref: StaticTargetRef,
-    pad: f32,
-    hex_size: f32,
-    balance: &BalanceConfig,
-) -> Option<(f32, f32)> {
-    match target_ref {
-        StaticTargetRef::Attractor(id) => world
-            .attractors
-            .items
-            .iter()
-            .find(|a| a.id == id && a.hp > 0.0)
-            .map(|a| (a.x, a.y)),
-        StaticTargetRef::Crystal(id) => {
-            let c = world.crystals.items.iter().find(|c| c.id == id && c.hp > 0.0)?;
-            let vision = vision::collect_player_vision(
-                base.id,
-                base.x,
-                base.y,
-                &base.grid,
-                &world.drones.items,
-                balance,
-            );
-            vision::is_circle_visible(c.x, c.y, c.radius + pad, &vision).then_some((c.x, c.y))
+    for (id, order) in squad_updates {
+        if let Some(base) = world.bases.get_mut(&id) {
+            base.squad.order = order;
         }
-        StaticTargetRef::Building(ts) => {
-            let tb = world.bases.get(&ts.owner_id)?;
-            if !tb.grid.has_building(ts.slot) {
-                return None;
-            }
-            let (tx, ty) = arena::slot_world_pos(tb.x, tb.y, ts.slot, hex_size);
-            let vision = vision::collect_player_vision(
-                base.id,
-                base.x,
-                base.y,
-                &base.grid,
-                &world.drones.items,
-                balance,
-            );
-            vision::is_point_visible(tx, ty, &vision, pad).then_some((tx, ty))
+    }
+    for id in recall_ids {
+        recall_squad_home(&mut world.drones, &mut world.bases, id);
+    }
+    for d in &mut world.drones.items {
+        if d.state.is_squad()
+            && world
+                .bases
+                .get(&d.owner_id)
+                .is_none_or(|b| !b.squad.order.is_active())
+        {
+            d.state = DroneState::Garrison;
+            d.point_ready = false;
         }
     }
 }

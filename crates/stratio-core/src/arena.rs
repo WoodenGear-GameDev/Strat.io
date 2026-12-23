@@ -298,7 +298,7 @@ pub(crate) fn safe_unit_dir(dx: f32, dy: f32, dist: f32) -> (f32, f32) {
 }
 
 /// Ограничивает мировую точку `(x, y)` кругом радиуса `max_r` от центра арены.
-pub(crate) fn clamp_to_radius(x: f32, y: f32, max_r: f32) -> (f32, f32) {
+pub fn clamp_to_radius(x: f32, y: f32, max_r: f32) -> (f32, f32) {
     let r = x.hypot(y);
     if r > max_r && r > 1e-4 {
         let scale = max_r / r;

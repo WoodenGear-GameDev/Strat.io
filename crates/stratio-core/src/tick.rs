@@ -88,13 +88,6 @@ pub fn phase_movement(world: &mut WorldState, dt_sec: f32, balance: &BalanceConf
         dt_sec,
         balance,
     );
-    orders::step_dock_auto_return(
-        &world.bases,
-        &mut world.drones.items,
-        &world.attractors.items,
-        &world.crystals.items,
-        balance,
-    );
     drone::step_drones(
         &mut world.drones.items,
         &world.bases,
@@ -242,6 +235,5 @@ pub fn phase_destructions(
         events,
     );
 
-    orders::clear_empty_squad_orders(&world.drones, &mut world.bases);
-    orders::degrade_hidden_orders(world, balance);
+    orders::reconcile_orders(world, balance);
 }
