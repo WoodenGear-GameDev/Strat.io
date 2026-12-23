@@ -247,9 +247,16 @@ fn issue_base_order(s: &mut ClientState, wx: f32, wy: f32, send_point_without_en
         s.pred.base_target = Some((wx, wy));
         s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
     } else if s.pred.base.count_kind(BuildingKind::Engine) > 0 {
-        s.pred.base_target = Some((wx, wy));
-        s.camera.focus_base_target(wx, wy);
-        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
+        let (cx, cy) = movement::clamp_base_target(
+            wx,
+            wy,
+            s.pred.base.hq_level(),
+            s.pred.base.welzl(),
+            &s.balance,
+        );
+        s.pred.base_target = Some((cx, cy));
+        s.camera.focus_base_target(cx, cy);
+        s.net.send_base_order(Some((cx, cy)), Some(OrderTarget::Point { x: cx, y: cy }));
     } else if send_point_without_engine {
         s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
     }
@@ -261,11 +268,18 @@ pub fn issue_base_order_keep_context(s: &mut ClientState, wx: f32, wy: f32) {
         s.pred.base_target = Some((wx, wy));
         s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
     } else if s.pred.base.count_kind(BuildingKind::Engine) > 0 {
-        s.pred.base_target = Some((wx, wy));
+        let (cx, cy) = movement::clamp_base_target(
+            wx,
+            wy,
+            s.pred.base.hq_level(),
+            s.pred.base.welzl(),
+            &s.balance,
+        );
+        s.pred.base_target = Some((cx, cy));
         if !s.camera.is_drones() {
-            s.camera.focus_base_target(wx, wy);
+            s.camera.focus_base_target(cx, cy);
         }
-        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
+        s.net.send_base_order(Some((cx, cy)), Some(OrderTarget::Point { x: cx, y: cy }));
     }
 }
 
@@ -370,8 +384,8 @@ pub fn has_drone_capability(s: &ClientState) -> bool {
     s.net.data.drones.iter().any(|d| Some(d.owner_id) == my_id)
 }
 
-/// Возвращает точку старта линии отряда: центроид локального кластера (`<= 280 px`)
-/// вокруг дрона, ближайшего к `target` (сначала `Squad`, иначе `Garrison`, иначе центр базы).
+/// Возвращает точку старта линии отряда: центроид наиболее крупного кластера (`<= 280 px`),
+/// при равном размере — ближайшего к `target` (сначала `Squad`, иначе `Garrison`, иначе центр базы).
 pub fn squad_route_origin(s: &ClientState, target: (f32, f32)) -> (f32, f32) {
     const CLUSTER_RADIUS_SQ: f32 = 280.0 * 280.0;
     let my_id = s.net.my_player_id();
@@ -390,27 +404,30 @@ pub fn squad_route_origin(s: &ClientState, target: (f32, f32)) -> (f32, f32) {
             }
         }
     }
-    let Some(&anchor) = points.iter().min_by(|a, b| {
-        let da = (a.0 - target.0).powi(2) + (a.1 - target.1).powi(2);
-        let db = (b.0 - target.0).powi(2) + (b.1 - target.1).powi(2);
-        da.total_cmp(&db)
-    }) else {
+    if points.is_empty() {
         return s.my_render_origin();
-    };
+    }
 
-    let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
-    for &(x, y) in &points {
-        if (x - anchor.0).powi(2) + (y - anchor.1).powi(2) <= CLUSTER_RADIUS_SQ {
-            sx += x;
-            sy += y;
-            count += 1;
+    let mut best: Option<(u32, f32, f32, f32)> = None;
+    for &(ax, ay) in &points {
+        let (mut sx, mut sy, mut count) = (0.0f32, 0.0f32, 0u32);
+        for &(x, y) in &points {
+            if (x - ax).powi(2) + (y - ay).powi(2) <= CLUSTER_RADIUS_SQ {
+                sx += x;
+                sy += y;
+                count += 1;
+            }
+        }
+        let cx = sx / count as f32;
+        let cy = sy / count as f32;
+        let dist_sq = (cx - target.0).powi(2) + (cy - target.1).powi(2);
+        if best.is_none_or(|(best_count, best_dist_sq, _, _)| {
+            count > best_count || (count == best_count && dist_sq < best_dist_sq)
+        }) {
+            best = Some((count, dist_sq, cx, cy));
         }
     }
-    if count > 0 {
-        (sx / count as f32, sy / count as f32)
-    } else {
-        anchor
-    }
+    best.map_or_else(|| s.my_render_origin(), |(_, _, cx, cy)| (cx, cy))
 }
 
 /// Возвращает `true`, если мировая точка попадает в открытый гекс или здание своей базы.

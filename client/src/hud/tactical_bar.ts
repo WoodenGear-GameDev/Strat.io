@@ -22,7 +22,8 @@ export function mountTacticalBar(actions: HudActions): (state: UiState) => void 
     btnDrones.classList.toggle("active", s.context_is_drones);
     btnDrones.disabled = !s.drones_enabled;
     setText(btnDrones, s.squad_count > 0 ? `Дроны · ${s.squad_count}` : "Дроны");
-    btnAuto.classList.toggle("active", s.auto_reinforce);
+    btnAuto.disabled = !s.drones_enabled;
+    btnAuto.classList.toggle("active", s.drones_enabled && s.auto_reinforce);
     btnHome.disabled = !s.recall_enabled;
   };
 }

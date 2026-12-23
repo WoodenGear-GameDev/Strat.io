@@ -26,7 +26,7 @@ const BASE_ARRIVE_EPS_PX: f32 = 2.0;
 const GARRISON_BORDER_PAD_PX: f32 = 30.0;
 
 /// Зажимает целевую точку движения базы в допустимых границах её кольца и арены.
-pub(crate) fn clamp_base_target(
+pub fn clamp_base_target(
     x: f32,
     y: f32,
     hq_level: u8,

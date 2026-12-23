@@ -192,6 +192,9 @@ impl ClientApp {
     }
 
     pub fn btn_toggle_auto_reinforce(&mut self) {
+        if !tactics::has_drone_capability(&self.s) {
+            return;
+        }
         self.s.pred.auto_reinforce = !self.s.pred.auto_reinforce;
         self.s.net.send_auto_reinforce(self.s.pred.auto_reinforce);
     }

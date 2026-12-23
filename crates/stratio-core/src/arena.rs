@@ -138,12 +138,13 @@ fn compute_ring_detour(
     to_y: f32,
     forbidden_r: f32,
 ) -> Option<RingDetour> {
+    const BOUNDARY_TOL: f32 = 24.0;
     if forbidden_r <= 0.0 {
         return None;
     }
     let r_a = from_x.hypot(from_y);
     let r_b = to_x.hypot(to_y);
-    if r_a < forbidden_r || r_b < forbidden_r {
+    if r_a < forbidden_r - BOUNDARY_TOL || r_b < forbidden_r - BOUNDARY_TOL {
         return None;
     }
     let dx = to_x - from_x;
@@ -155,7 +156,8 @@ fn compute_ring_detour(
     let t_closest = (-(from_x * dx + from_y * dy) / len_sq).clamp(0.0, 1.0);
     let cx = from_x + dx * t_closest;
     let cy = from_y + dy * t_closest;
-    if cx * cx + cy * cy >= forbidden_r * forbidden_r {
+    let hit_r = (forbidden_r - 0.5).max(0.0);
+    if cx * cx + cy * cy >= hit_r * hit_r {
         return None;
     }
 
@@ -163,9 +165,14 @@ fn compute_ring_detour(
     let ang_b = to_y.atan2(to_x);
     let delta = shortest_angle_diff(ang_a, ang_b);
     let sign = if delta >= 0.0 { 1.0_f32 } else { -1.0_f32 };
-    let alpha_a = (forbidden_r / r_a).clamp(-1.0, 1.0).acos();
-    let alpha_b = (forbidden_r / r_b).clamp(-1.0, 1.0).acos();
+    let eff_r_a = r_a.max(forbidden_r);
+    let eff_r_b = r_b.max(forbidden_r);
+    let alpha_a = (forbidden_r / eff_r_a).clamp(-1.0, 1.0).acos();
+    let alpha_b = (forbidden_r / eff_r_b).clamp(-1.0, 1.0).acos();
     let arc_span = (delta.abs() - alpha_a - alpha_b).max(0.0);
+    if arc_span <= 1e-4 {
+        return None;
+    }
     let theta_1 = ang_a + sign * alpha_a;
     let theta_2 = theta_1 + sign * arc_span;
     Some(RingDetour {
@@ -253,6 +260,9 @@ pub fn ring_avoid_step_direction(
     let d1 = (detour.t1_x - from_x).hypot(detour.t1_y - from_y);
     if d1 > 12.0 {
         return ((detour.t1_x - from_x) / d1, (detour.t1_y - from_y) / d1);
+    }
+    if detour.arc_span <= 0.04 {
+        return (dx / len, dy / len);
     }
     let theta_next = detour.theta_1 + detour.sign * detour.arc_span.min(0.18);
     let nx = (forbidden_r + 1.0) * theta_next.cos();

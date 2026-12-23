@@ -769,13 +769,13 @@ fn pick_enemy_drone_by_policy(
     stamp: &mut QueryStamp,
     query_buf: &mut Vec<usize>,
 ) -> Option<usize> {
-    drone_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
-
     if let TargetPolicy::Cluster { splash_radius } = policy
         && splash_radius > 0.0
     {
+        let query_range = range + splash_radius;
+        drone_grid.query_circle_stamped(from_x, from_y, query_range, stamp, query_buf);
         let splash_sq = splash_radius * splash_radius;
-        let candidates: Vec<(usize, f32, f32, f32)> = query_buf
+        let splash_neighbors: Vec<(usize, f32, f32, f32)> = query_buf
             .iter()
             .filter_map(|&idx| {
                 let d = &drones[idx];
@@ -783,13 +783,16 @@ fn pick_enemy_drone_by_policy(
                     return None;
                 }
                 let dist = (d.x - from_x).hypot(d.y - from_y);
-                (dist <= range).then_some((idx, d.x, d.y, dist))
+                (dist <= query_range).then_some((idx, d.x, d.y, dist))
             })
             .collect();
 
         let mut best: Option<(usize, usize, f32)> = None;
-        for &(idx, ax, ay, dist) in &candidates {
-            let cluster_count = candidates
+        for &(idx, ax, ay, dist) in &splash_neighbors {
+            if dist > range {
+                continue;
+            }
+            let cluster_count = splash_neighbors
                 .iter()
                 .filter(|&&(other_idx, bx, by, _)| {
                     other_idx != idx && (bx - ax).powi(2) + (by - ay).powi(2) <= splash_sq
@@ -803,6 +806,8 @@ fn pick_enemy_drone_by_policy(
         }
         return best.map(|(idx, _, _)| idx);
     }
+
+    drone_grid.query_circle_stamped(from_x, from_y, range, stamp, query_buf);
 
     let mut best: Option<(usize, f32)> = None;
     for &idx in query_buf.iter() {

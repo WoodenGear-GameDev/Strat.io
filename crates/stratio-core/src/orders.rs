@@ -8,7 +8,7 @@ use crate::config::BalanceConfig;
 use crate::grid;
 use crate::movement;
 use crate::types::{ActionError};
-use stratio_types::{OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use stratio_types::{BuildingKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
 use crate::vision;
 use crate::world::{
     Attractor, BaseMotion, Crystal, Drone, DroneState, DronesState, PlayerBase, SquadOrder,
@@ -81,6 +81,12 @@ pub(crate) fn ensure_target_visible(
     }
 }
 
+/// Возвращает `true`, если у игрока есть хотя бы 1 Казарма или хотя бы 1 живой свой дрон.
+fn has_drone_capability(base: &PlayerBase, drones: &DronesState) -> bool {
+    base.grid.count_kind(BuildingKind::Barracks) > 0
+        || drones.items.iter().any(|d| d.owner_id == base.id)
+}
+
 /// Выдаёт приказ отряду дронов (`Point` внутри открытого гекса своей базы отзывает домой).
 pub(crate) fn issue_squad_order(
     world: &mut WorldState,
@@ -88,6 +94,10 @@ pub(crate) fn issue_squad_order(
     target: OrderTarget,
     balance: &BalanceConfig,
 ) -> Result<(), ActionError> {
+    let base = world.bases.get(&player_id).ok_or(ActionError::InvalidSlot)?;
+    if !has_drone_capability(base, &world.drones) {
+        return Err(ActionError::InvalidSlot);
+    }
     let (last_x, last_y) = match target {
         OrderTarget::Point { x, y } => {
             if !x.is_finite() || !y.is_finite() {
@@ -324,13 +334,21 @@ pub(crate) fn step_dock_auto_return(
     }
 }
 
-/// Автосброс пустого отряда в конце тика (если `auto_reinforce == false` и в отряде `0` живых дронов).
+/// Автосброс пустого отряда в конце тика (если нет Казарм и дронов — независимо от `auto_reinforce`,
+/// иначе если `auto_reinforce == false` и в отряде `0` живых дронов).
 pub(crate) fn clear_empty_squad_orders(
     drones: &DronesState,
     bases: &mut BTreeMap<u32, PlayerBase>,
 ) {
     for base in bases.values_mut() {
-        if !base.squad.order.is_active() || base.squad.auto_reinforce {
+        if !base.squad.order.is_active() {
+            continue;
+        }
+        if !has_drone_capability(base, drones) {
+            base.squad.order = SquadOrder::None;
+            continue;
+        }
+        if base.squad.auto_reinforce {
             continue;
         }
         let has_squad = drones

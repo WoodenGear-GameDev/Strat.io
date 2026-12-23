@@ -619,10 +619,17 @@ export class FxState {
 
     for (const et of enemyTeleports) {
       const ringR = Math.max(36, et.zone_radius);
+      const accent = getPlayerTheme(false, et.color_id).accent;
       g.circle(et.x, et.y, ringR)
-        .fill({ color: 0xbaa5e0, alpha: 0.14 * et.progress })
-        .stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
-      drawProgressArc(g, et.x, et.y, ringR, et.progress, 3.2, 0xbaa5e0, 0.92);
+        .fill({ color: 0xbaa5e0, alpha: 0.08 + 0.18 * et.progress })
+        .stroke({ width: 4.5, color: 0x0e1013, alpha: 0.65 });
+      const innerR = ringR * (1 - 0.55 * et.progress);
+      g.circle(et.x, et.y, innerR).stroke({
+        width: 2.2,
+        color: accent,
+        alpha: 0.45 + 0.45 * et.progress,
+      });
+      drawProgressArc(g, et.x, et.y, ringR, et.progress, 3.8, 0xbaa5e0, 0.95);
     }
 
     // 3. Трассеры `hitscan` в палитре прототипа.
