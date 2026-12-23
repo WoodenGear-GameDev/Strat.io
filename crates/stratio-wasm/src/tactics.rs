@@ -241,8 +241,15 @@ pub fn start_teleport(s: &mut ClientState, to_x: f32, to_y: f32) {
     s.mode = InteractionMode::neutral();
 }
 
-/// Единый приказ базе (движение к точке или фокус по цели) для ПКМ и тач-клика.
-fn issue_base_order(s: &mut ClientState, wx: f32, wy: f32, send_point_without_engine: bool) {
+/// Единый приказ базе (движение к точке или фокус по цели) для ПКМ, тач-клика и долгого тапа.
+/// При `keep_camera_context = true` в режиме «Дроны» камера остаётся на отряде.
+pub fn issue_base_order(
+    s: &mut ClientState,
+    wx: f32,
+    wy: f32,
+    send_point_without_engine: bool,
+    keep_camera_context: bool,
+) {
     if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
         s.pred.base_target = Some((wx, wy));
         s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
@@ -255,38 +262,27 @@ fn issue_base_order(s: &mut ClientState, wx: f32, wy: f32, send_point_without_en
             &s.balance,
         );
         s.pred.base_target = Some((cx, cy));
-        s.camera.focus_base_target(cx, cy);
+        if !(keep_camera_context && s.camera.is_drones()) {
+            s.camera.focus_base_target(cx, cy);
+        }
         s.net.send_base_order(Some((cx, cy)), Some(OrderTarget::Point { x: cx, y: cy }));
     } else if send_point_without_engine {
         s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Point { x: wx, y: wy }));
     }
 }
 
-/// Приказ базе из долгого тапа в режиме «Дроны»: не уводит камеру с отряда.
-pub fn issue_base_order_keep_context(s: &mut ClientState, wx: f32, wy: f32) {
-    if let Some(target_ref) = find_focus_target_at(s, wx, wy) {
-        s.pred.base_target = Some((wx, wy));
-        s.net.send_base_order(Some((wx, wy)), Some(OrderTarget::Focus(target_ref)));
-    } else if s.pred.base.count_kind(BuildingKind::Engine) > 0 {
-        let (cx, cy) = movement::clamp_base_target(
-            wx,
-            wy,
-            s.pred.base.hq_level(),
-            s.pred.base.welzl(),
-            &s.balance,
-        );
-        s.pred.base_target = Some((cx, cy));
-        if !s.camera.is_drones() {
-            s.camera.focus_base_target(cx, cy);
-        }
-        s.net.send_base_order(Some((cx, cy)), Some(OrderTarget::Point { x: cx, y: cy }));
+/// Проверяет, имеет ли долгий тап в `(wx, wy)` смысл: есть цель фокуса либо Движок вне своей базы.
+pub fn can_long_press_base_order(s: &ClientState, wx: f32, wy: f32) -> bool {
+    if find_focus_target_at(s, wx, wy).is_some() {
+        return true;
     }
+    !is_on_my_base(s, wx, wy) && s.pred.base.count_kind(BuildingKind::Engine) > 0
 }
 
 /// Диспетчер короткого клика/тапа в нейтральном режиме (`ПКМ`, `touch`, `mouse`).
 pub fn handle_neutral_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms: f64) -> bool {
     if tap.button == 2 {
-        issue_base_order(s, wx, wy, true);
+        issue_base_order(s, wx, wy, true, false);
         return true;
     }
     if tap.button != 0 {
@@ -325,15 +321,11 @@ fn handle_touch_tap(s: &mut ClientState, tap: TapEvent, wx: f32, wy: f32, now_ms
         return true;
     }
 
-    if s.camera.is_drones() {
-        s.controls.clear_double_tap();
-        issue_squad_order(s, wx, wy);
-        return true;
-    }
-    if s.controls.record_touch_tap(now_ms, tap.x, tap.y) {
+    s.controls.clear_double_tap();
+    if has_drone_capability(s) {
         issue_squad_order(s, wx, wy);
     } else {
-        issue_base_order(s, wx, wy, false);
+        issue_base_order(s, wx, wy, false, false);
     }
     true
 }
@@ -537,7 +529,7 @@ pub fn maybe_show_unlock_hint(s: &mut ClientState, slot: SlotId, tool: EditTool)
         EditTool::Build(BuildingKind::Engine) => Some((
             HINT_ENGINE,
             if touch {
-                "Открыто движение · тап по карте"
+                "Открыто движение · долгий тап по карте"
             } else {
                 "Открыто движение · ПКМ"
             },

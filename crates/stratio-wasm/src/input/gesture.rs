@@ -15,7 +15,9 @@ const TOUCH_DRAG_THRESHOLD_PX: f32 = 12.0;
 /// Минимальное расстояние между пальцами для безопасного деления при зуме.
 const MIN_PINCH_DIST_PX: f32 = 1.0;
 /// Порог долгого тапа на сенсорном экране (секунды).
-const LONG_PRESS_SEC: f32 = 0.30;
+const LONG_PRESS_SEC: f32 = 0.22;
+/// Задержка перед показом кольца прогресса, чтобы на быстрых тапах оно не мелькало.
+const LONG_PRESS_VISUAL_DELAY_SEC: f32 = 0.07;
 
 /// Подтверждённый короткий клик/тап (без пана, кисти и 2-пальцевого пинча).
 #[derive(Clone, Copy)]
@@ -105,6 +107,26 @@ impl GestureTracker {
                 self.kind = GestureKind::LongPressed;
                 return Some(pos);
             }
+        }
+        None
+    }
+
+    /// Возвращает `(screen_x, screen_y, progress 0..=1)` во время удержания одиночного тапа,
+    /// как только удержание превысит `LONG_PRESS_VISUAL_DELAY_SEC`.
+    pub fn long_press_progress(&self) -> Option<(f32, f32, f32)> {
+        if self.active.len() != 1 {
+            return None;
+        }
+        let p = &self.active[0];
+        if !p.is_touch || p.button != 0 {
+            return None;
+        }
+        if let GestureKind::Press { held_sec } = self.kind
+            && held_sec >= LONG_PRESS_VISUAL_DELAY_SEC
+        {
+            let span = (LONG_PRESS_SEC - LONG_PRESS_VISUAL_DELAY_SEC).max(0.01);
+            let progress = ((held_sec - LONG_PRESS_VISUAL_DELAY_SEC) / span).clamp(0.0, 1.0);
+            return Some((p.x, p.y, progress));
         }
         None
     }

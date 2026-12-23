@@ -161,6 +161,13 @@ pub struct MeleeHitView {
     pub dir_rad: f32,
 }
 
+#[derive(Tsify, Serialize)]
+pub struct LongPressView {
+    pub x: f32,
+    pub y: f32,
+    pub progress: f32,
+}
+
 /// Единый пакет данных одного кадра рендера (`stage.ts` получает всё за 1 вызов WASM).
 #[derive(Tsify, Serialize)]
 #[tsify(into_wasm_abi)]
@@ -184,6 +191,7 @@ pub struct FrameView {
     pub hitscan_shots: Vec<HitscanShotView>,
     pub melee_hits: Vec<MeleeHitView>,
     pub reward_bursts: Vec<RewardBurstView>,
+    pub long_press: Option<LongPressView>,
     pub haptic_pulse: bool,
 }
 

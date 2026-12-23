@@ -144,13 +144,14 @@ impl ClientApp {
         }
         self.s.smoother.step(dt);
         if matches!(self.s.mode, InteractionMode::Neutral)
-            && self.s.camera.is_drones()
             && let Some((sx, sy)) = self.s.gesture.tick_long_press(dt)
         {
             let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
-            self.s.controls.clear_double_tap();
-            tactics::issue_base_order_keep_context(&mut self.s, wx, wy);
-            self.s.pending_haptic = true;
+            if tactics::can_long_press_base_order(&self.s, wx, wy) {
+                self.s.controls.clear_double_tap();
+                tactics::issue_base_order(&mut self.s, wx, wy, false, true);
+                self.s.pending_haptic = true;
+            }
         }
         tactics::rebuild_vision_cache(&mut self.s);
         if !tactics::has_drone_capability(&self.s) {

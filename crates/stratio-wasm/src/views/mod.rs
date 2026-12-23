@@ -19,8 +19,8 @@ use crate::tools::{EditTool, InteractionMode};
 pub use dto::{ArenaConfigView, FrameView, MinimapView};
 use dto::{
     AttractorView, CameraView, CrystalView, DroneView, EnemyTeleportView, HitscanShotView,
-    HoverSnapView, MeleeHitView, MinimapAttractorView, MinimapPoint, RewardBurstView, ShieldView,
-    TeleportView,
+    HoverSnapView, LongPressView, MeleeHitView, MinimapAttractorView, MinimapPoint,
+    RewardBurstView, ShieldView, TeleportView,
 };
 
 pub fn arena_config(s: &ClientState) -> ArenaConfigView {
@@ -105,6 +105,18 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         arena::sample_ring_avoid_path(start.0, start.1, target.0, target.1, drone_forbidden_r, 24)
     });
     let base_arc = build_arc(s.pred.base_target, s.my_render_origin(), base_forbidden_r);
+    let long_press = if matches!(s.mode, InteractionMode::Neutral) {
+        s.gesture.long_press_progress().and_then(|(sx, sy, progress)| {
+            let (wx, wy) = s.camera.screen_to_world(sx, sy);
+            tactics::can_long_press_base_order(s, wx, wy).then_some(LongPressView {
+                x: sx,
+                y: sy,
+                progress,
+            })
+        })
+    } else {
+        None
+    };
 
     FrameView {
         anim_time: s.smoother.anim_time,
@@ -126,6 +138,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         hitscan_shots,
         melee_hits,
         reward_bursts,
+        long_press,
         haptic_pulse: std::mem::take(&mut s.pending_haptic),
     }
 }

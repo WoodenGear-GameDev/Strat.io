@@ -16,7 +16,7 @@ import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
 import { drawAttractors, drawCrystals, drawNearestBeaconIndicator, FxState } from "./fx";
 import { getPlayerTheme } from "./palette";
-import { drawDashedCircle, scalePoly } from "./primitives";
+import { drawDashedCircle, drawProgressArc, scalePoly } from "./primitives";
 
 const GRID_STEP_PX = 100;
 const HOVER_VALID_BUILD = 0x81c995;
@@ -270,6 +270,14 @@ class GameStage implements StageHandle {
       this.app.screen.height,
       frame.anim_time,
     );
+    if (frame.long_press) {
+      const { x, y, progress } = frame.long_press;
+      this.hudFxLayer
+        .circle(x, y, 22)
+        .fill({ color: 0xa8c7fa, alpha: 0.12 })
+        .stroke({ width: 3, color: 0x0e1013, alpha: 0.55 });
+      drawProgressArc(this.hudFxLayer, x, y, 22, Math.max(0.05, progress), 3, 0xa8c7fa, 0.95);
+    }
 
     this.fogOverlay.draw(
       this.app.screen.width,
