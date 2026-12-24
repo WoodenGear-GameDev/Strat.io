@@ -243,6 +243,7 @@ impl ClientApp {
         self.s.mode = if self.s.mode.is_teleport_mode() {
             InteractionMode::neutral()
         } else {
+            tactics::maybe_show_teleport_hint(&mut self.s);
             InteractionMode::TeleportAim
         };
     }

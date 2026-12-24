@@ -36,6 +36,9 @@
   --md-on-error: #601410;
   --md-error-container: #6e2220;
   --md-on-error-container: #f9dedc;
+  --warp-accent: #baa5e0;
+  --warp-container: #382a54;
+  --warp-on-container: #f0eafb;
   --md-radius-pill: 9999px;
   --md-radius-squircle: 16px;
   --md-radius-card: 22px;
@@ -602,9 +605,13 @@
 }
 
 .warp-btn.active {
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  border-color: var(--md-secondary);
+  background: var(--warp-container);
+  color: var(--warp-on-container);
+  border-color: var(--warp-accent);
+}
+
+.warp-btn.active .hotkey {
+  color: var(--warp-on-container);
 }
 
 .action-upgrade-btn.active {
@@ -872,9 +879,9 @@
   }
 
   .mobile-fan-hint.tone-warp {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   /* Гнездо исходного положения кнопки при перетягивании. */
@@ -996,9 +1003,9 @@
   }
 
   .orb-flyer.fan-warp {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   .hud .fan-item.is-captured {
@@ -1102,9 +1109,9 @@
   }
 
   .hud .corner-orb.has-tool.tone-warp {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   .orb-stage {
@@ -1231,8 +1238,8 @@
   }
 
   .hud .fan-item.fan-warp.is-active {
-    border-color: var(--md-secondary);
-    color: var(--md-secondary);
+    border-color: var(--warp-accent);
+    color: var(--warp-accent);
   }
 
   /* M3 Expressive морфинг в квадрат + заливка .tool-btn.active + лёгкое притягивание к гнезду. */
@@ -1270,9 +1277,9 @@
   }
 
   .hud .fan-item.fan-warp.is-hovered {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   /* Недоступные плитки держат фон и контур .panel — приглушаются только иконка и подпись цены. */
@@ -1523,6 +1530,14 @@ canvas {
   box-shadow: 0 0 22px rgba(52, 211, 153, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
   pointer-events: none;
   animation: unlock-hint-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.unlock-hint.tone-warp {
+  background: linear-gradient(135deg, rgba(48, 36, 74, 0.96), rgba(29, 22, 46, 0.96));
+  border-color: rgba(186, 165, 224, 0.85);
+  border-left-color: #baa5e0;
+  color: #f3effb;
+  box-shadow: 0 0 22px rgba(186, 165, 224, 0.28), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 @keyframes unlock-hint-in {

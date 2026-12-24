@@ -78,6 +78,10 @@ pub(crate) fn step_hitscan(
     let mut ready_turrets: Vec<ReadyTurret> = Vec::new();
     let mut turret_buf: Vec<(SlotId, TurretMode, u8)> = Vec::new();
     for (&owner_id, base) in bases.iter_mut() {
+        // Во время зарядки Гиперпрыжка турели базы на паузе (перезарядка и стрельба остановлены).
+        if base.motion.is_teleporting() {
+            continue;
+        }
         turret_buf.clear();
         base.grid.tick_turret_cooldowns(dt_sec, &mut turret_buf);
         for &(slot, mode, level) in &turret_buf {

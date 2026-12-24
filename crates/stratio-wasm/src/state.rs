@@ -22,6 +22,13 @@ pub struct ModeToastState {
     pub remaining_sec: f32,
 }
 
+/// Одноразовая верхняя плашка-подсказка (открытие модуля или предупреждение Гиперпрыжка).
+pub struct UnlockHintState {
+    pub text: String,
+    pub is_warp: bool,
+    pub remaining_sec: f32,
+}
+
 /// Единое состояние браузерного клиента.
 pub struct ClientState {
     pub balance: BalanceConfig,
@@ -33,7 +40,7 @@ pub struct ClientState {
     pub last_input_is_touch: bool,
     pub pending_haptic: bool,
     pub seen_unlock_hints: u8,
-    pub unlock_hint: Option<(String, f32)>,
+    pub unlock_hint: Option<UnlockHintState>,
     pub vision_cache: Vec<VisionArea>,
     pub gesture: GestureTracker,
     pub controls: ControlsState,

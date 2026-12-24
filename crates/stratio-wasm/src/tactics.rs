@@ -14,7 +14,7 @@ use stratio_types::{
 
 use crate::input::TapEvent;
 use crate::net::{SquadCmd, TeleportState};
-use crate::state::{ClientState, ModeToastState};
+use crate::state::{ClientState, ModeToastState, UnlockHintState};
 use crate::tools::{self, EditTool, InteractionMode};
 
 /// Длительность показа тоста ошибки (`ActionError`) в секундах.
@@ -31,6 +31,7 @@ const HINT_BARRACKS_LV2: u8 = 1 << 1;
 const HINT_BARRACKS_LV3: u8 = 1 << 2;
 const HINT_TURRET_LV2: u8 = 1 << 3;
 const HINT_TURRET_LV3: u8 = 1 << 4;
+const HINT_TELEPORT: u8 = 1 << 5;
 
 /// Пересчитывает кэш кругов обзора по единой формуле `vision::collect_base_vision` + сглаженные дроны.
 pub fn rebuild_vision_cache(s: &mut ClientState) {
@@ -527,9 +528,9 @@ pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
             s.mode_toast = None;
         }
     }
-    if let Some((_, ref mut rem)) = s.unlock_hint {
-        *rem -= dt;
-        if *rem <= 0.0 {
+    if let Some(ref mut hint) = s.unlock_hint {
+        hint.remaining_sec -= dt;
+        if hint.remaining_sec <= 0.0 {
             s.unlock_hint = None;
         }
     }
@@ -589,7 +590,23 @@ pub fn maybe_show_unlock_hint(s: &mut ClientState, slot: SlotId, tool: EditTool)
         && (s.seen_unlock_hints & bit) == 0
     {
         s.seen_unlock_hints |= bit;
-        s.unlock_hint = Some((text.to_string(), UNLOCK_HINT_DURATION_SEC));
+        s.unlock_hint = Some(UnlockHintState {
+            text: text.to_string(),
+            is_warp: false,
+            remaining_sec: UNLOCK_HINT_DURATION_SEC,
+        });
+    }
+}
+
+/// Одноразовая за матч плашка в цвете телепорта при первом входе в режим Гиперпрыжка.
+pub fn maybe_show_teleport_hint(s: &mut ClientState) {
+    if (s.seen_unlock_hints & HINT_TELEPORT) == 0 {
+        s.seen_unlock_hints |= HINT_TELEPORT;
+        s.unlock_hint = Some(UnlockHintState {
+            text: "Гиперпрыжок · турели и казармы на паузе".to_string(),
+            is_warp: true,
+            remaining_sec: UNLOCK_HINT_DURATION_SEC,
+        });
     }
 }
 
