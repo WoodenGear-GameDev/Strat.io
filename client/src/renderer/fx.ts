@@ -26,6 +26,7 @@ import {
   drawProgressArc,
   regularPoly,
 } from "./primitives";
+import type { SpritePool, TextureCache } from "./sprites";
 
 interface Tracer {
   fromX: number;
@@ -91,7 +92,11 @@ export function drawAttractors(
   attractors: ReadonlyArray<AttractorView>,
   arena: ArenaConfigView,
   animTime: number,
+  camCenterX: number,
+  camCenterY: number,
+  viewDiag: number,
 ): void {
+  const waveCullMargin = viewDiag * 0.65;
   for (const a of attractors) {
     const color = ATTRACTOR_RING_COLORS_HEX[a.ring] ?? ATTRACTOR_RING_COLORS_HEX[0];
     const isTelegraph = a.telegraph_progress > 0;
@@ -102,12 +107,13 @@ export function drawAttractors(
           ? [arena.ring1_radius, arena.ring2_radius]
           : [arena.ring2_radius, arena.map_radius];
 
-    // Одна спокойная волна на маяк с детерминированным сдвигом фазы по `a.id` и рассеиванием с расстоянием.
+    // Одна спокойная волна на маяк с детерминированным сдвигом фазы по `a.id` и отсечением вне экрана.
     const period = isTelegraph ? 4.0 : 6.0;
     const maxWaveR = isTelegraph ? 2200 : 2600;
     const phase = (((animTime / period) + a.id * 0.37) % 1 + 1) % 1;
     const waveR = phase * maxWaveR;
-    if (waveR >= 4) {
+    const distToCam = Math.hypot(a.x - camCenterX, a.y - camCenterY);
+    if (waveR >= 4 && Math.abs(distToCam - waveR) <= waveCullMargin) {
       const mainFade = Math.pow(1 - phase, 2.2);
       const mainAlpha = mainFade * (isTelegraph ? 0.72 : 0.52);
       const mainWidth = (isTelegraph ? 3.8 : 3.0) * (1 + phase * 1.1);
@@ -336,58 +342,49 @@ function drawRingClippedWave(
   }
 }
 
-/** Рисует минималистичные золотые кристаллы в векторном стиле Stratio (мелкие и редкие большие). */
+/** Рисует золотые кристаллы через `SpritePool` + `TextureCache`, а полоску HP — в `overlay`. */
 export function drawCrystals(
-  g: Graphics,
+  sprites: SpritePool,
+  overlay: Graphics,
+  textures: TextureCache,
   crystals: ReadonlyArray<CrystalView>,
   animTime: number,
 ): void {
+  sprites.beginFrame();
   for (const c of crystals) {
-    const r = c.radius;
-    const angle = (c.id * 2.399963) % (Math.PI * 2);
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const pulse = 0.5 + 0.5 * Math.sin(animTime * 2.4 + c.id * 0.7);
-
-    // Аккуратное золотое свечение под кристаллом.
-    g.circle(c.x, c.y, r * (c.is_large ? 1.45 : 1.35)).fill({
-      color: 0xf59e0b,
-      alpha: 0.09 + pulse * 0.06,
+    const baseR = c.is_large ? 18 : 12;
+    const tex = textures.getOrCreate(c.is_large ? "crystal:1" : "crystal:0", c.is_large ? 32 : 24, (g) => {
+      drawCrystalTexture(g, baseR, c.is_large);
     });
-
-    // Вытянутый 4-гранный ромб-кристалл (чистый силуэт под стиль модулей и дронов).
-    const rx = r * 0.72;
-    const ry = r * 1.15;
-    const tx = c.x + sin * ry;
-    const ty = c.y - cos * ry;
-    const bx = c.x - sin * ry;
-    const by = c.y + cos * ry;
-    const lx = c.x - cos * rx;
-    const ly = c.y - sin * rx;
-    const rxx = c.x + cos * rx;
-    const ryy = c.y + sin * rx;
-
-    g.poly([tx, ty, rxx, ryy, bx, by, lx, ly])
-      .fill({ color: 0xf59e0b, alpha: c.is_large ? 0.34 : 0.28 })
-      .stroke({ width: c.is_large ? 2.0 : 1.5, color: 0xfcd34d, alpha: 0.94 });
-
-    // Внутреннее светлое ядро (у крупного кристалла — двойная огранка).
-    const ir = c.is_large ? 0.52 : 0.44;
-    g.poly([
-      c.x + sin * ry * ir,
-      c.y - cos * ry * ir,
-      c.x + cos * rx * ir,
-      c.y + sin * rx * ir,
-      c.x - sin * ry * ir,
-      c.y + cos * ry * ir,
-      c.x - cos * rx * ir,
-      c.y - sin * rx * ir,
-    ]).fill({ color: 0xfef3c7, alpha: 0.8 + pulse * 0.16 });
+    const angle = (c.id * 2.399963) % (Math.PI * 2);
+    const pulse = 0.5 + 0.5 * Math.sin(animTime * 2.4 + c.id * 0.7);
+    const scale = c.radius / baseR;
+    sprites.acquire(tex, c.x, c.y, angle, scale, 0.88 + 0.12 * pulse);
 
     if (c.hp_ratio < 0.999) {
-      drawHpBar(g, c.x, c.y - r - 7, r * 2.2, 3, c.hp_ratio, 0xfbbf24, 0x0f172a, 0.85);
+      drawHpBar(overlay, c.x, c.y - c.radius - 7, c.radius * 2.2, 3, c.hp_ratio, 0xfbbf24, 0x0f172a, 0.85);
     }
   }
+  sprites.endFrame();
+}
+
+function drawCrystalTexture(g: Graphics, r: number, isLarge: boolean): void {
+  g.circle(0, 0, r * (isLarge ? 1.45 : 1.35)).fill({
+    color: 0xf59e0b,
+    alpha: 0.12,
+  });
+
+  const rx = r * 0.72;
+  const ry = r * 1.15;
+  g.poly([0, -ry, rx, 0, 0, ry, -rx, 0])
+    .fill({ color: 0xf59e0b, alpha: isLarge ? 0.34 : 0.28 })
+    .stroke({ width: isLarge ? 2.0 : 1.5, color: 0xfcd34d, alpha: 0.94 });
+
+  const ir = isLarge ? 0.52 : 0.44;
+  g.poly([0, -ry * ir, rx * ir, 0, 0, ry * ir, -rx * ir, 0]).fill({
+    color: 0xfef3c7,
+    alpha: 0.9,
+  });
 }
 
 export class FxState {

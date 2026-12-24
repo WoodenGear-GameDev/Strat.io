@@ -6,6 +6,7 @@ import type { Graphics } from "pixi.js";
 import type { DroneView } from "../wasm-pkg/stratio_wasm";
 import { getPlayerTheme, type PlayerTheme } from "./palette";
 import { drawHpBar, regularPoly } from "./primitives";
+import type { SpritePool, TextureCache } from "./sprites";
 
 const DRONE_STROKE = 0x090b0e;
 const SHOOTER_SIGHT = 0xfef3c7;
@@ -56,41 +57,51 @@ function drawDashedRoute(
     .stroke({ width: 2, color, alpha: 0.9 });
 }
 
-/** Рисует всех живых дронов по готовым данным `DroneView[]` из Rust (`heading`, `overheat`). */
+/** Рисует всех живых дронов через `SpritePool` + `TextureCache`, а перегрев и HP — в `overlay`. */
 export function drawDrones(
-  graphics: Graphics,
+  sprites: SpritePool,
+  overlay: Graphics,
+  textures: TextureCache,
   drones: ReadonlyArray<DroneView>,
   meleeOffsets: Map<number, [number, number]>,
   animTime: number,
 ): void {
-  graphics.clear();
+  sprites.beginFrame();
+  overlay.clear();
 
   for (const d of drones) {
     const pulse = meleeOffsets.get(d.id);
     const x = d.x + (pulse ? pulse[0] : 0);
     const y = d.y + (pulse ? pulse[1] : 0);
 
-    if (d.overheat > 0) {
-      drawOverheat(graphics, x, y, d.kind === 2 ? 22 : 15, d.overheat, animTime);
-    }
-
     const p = Math.max(0, Math.min(1, d.spawn_progress));
     const spawnScale = 0.5 + 0.5 * p;
     const theme = getPlayerTheme(d.is_mine, d.color_id);
-    if (d.kind === 0) {
-      drawRaider(graphics, x, y, d.heading, theme, spawnScale, p);
-    } else if (d.kind === 1) {
-      drawShooter(graphics, x, y, theme, spawnScale, p);
-    } else {
-      drawTitan(graphics, x, y, theme, spawnScale, p);
+    const themeKey = d.is_mine ? "m" : String(d.color_id);
+    const halfSize = d.kind === 2 ? 22 : 16;
+    const tex = textures.getOrCreate(`drone:${d.kind}:${themeKey}`, halfSize, (g) => {
+      if (d.kind === 0) {
+        drawRaider(g, 0, 0, 0, theme, 1, 1);
+      } else if (d.kind === 1) {
+        drawShooter(g, 0, 0, theme, 1, 1);
+      } else {
+        drawTitan(g, 0, 0, theme, 1, 1);
+      }
+    });
+    sprites.acquire(tex, x, y, d.kind === 0 ? d.heading : 0, spawnScale, p);
+
+    if (d.overheat > 0) {
+      drawOverheat(overlay, x, y, d.kind === 2 ? 22 : 15, d.overheat, animTime);
     }
 
     if (d.hp_ratio < 0.995) {
       const barW = d.kind === 2 ? 28 : 20;
       const barY = y - (d.kind === 2 ? 22 : 16);
-      drawHpBar(graphics, x, barY, barW, 3, d.hp_ratio, d.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, DRONE_STROKE, 0.82);
+      drawHpBar(overlay, x, barY, barW, 3, d.hp_ratio, d.hp_ratio > 0.4 ? HP_GOOD : HP_LOW, DRONE_STROKE, 0.82);
     }
   }
+
+  sprites.endFrame();
 }
 
 function drawRaider(

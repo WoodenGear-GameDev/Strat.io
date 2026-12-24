@@ -18,6 +18,7 @@ import { FogOverlay } from "./fog";
 import { drawAttractors, drawCrystals, drawNearestBeaconIndicator, FxState } from "./fx";
 import { getPlayerTheme } from "./palette";
 import { drawDashedCircle, drawProgressArc, scalePoly } from "./primitives";
+import { SpritePool, TextureCache } from "./sprites";
 
 const GRID_STEP_PX = 100;
 const HOVER_VALID_BUILD = 0x81c995;
@@ -31,6 +32,11 @@ interface ToolBadgeNode {
   wrap: Container;
   energyText: Text;
   essenceText: Text;
+}
+
+interface TerritoryNode {
+  gfx: Graphics;
+  sig: string;
 }
 
 export interface StageHandle {
@@ -48,10 +54,15 @@ export function mountStage(app: Application, engine: ClientApp, arena: ArenaConf
 class GameStage implements StageHandle {
   private readonly world = new Container();
   private readonly topWorld = new Container();
-  private readonly territoryLayer = new Graphics();
+  private readonly territoryLayer = new Container();
+  private readonly territoryNodes = new Map<number, TerritoryNode>();
+  private readonly textures: TextureCache;
+  private readonly buildingsSprites = new SpritePool();
   private readonly buildingsLayer = new Graphics();
   private readonly routeLayer = new Graphics();
+  private readonly dronesSprites = new SpritePool();
   private readonly dronesLayer = new Graphics();
+  private readonly crystalsSprites = new SpritePool();
   private readonly fxLayer = new Graphics();
   private readonly attractorsLayer = new Graphics();
   private readonly hudFxLayer = new Graphics();
@@ -82,14 +93,18 @@ class GameStage implements StageHandle {
     this.unitHex = engine.unit_hex_vertices();
     this.unitRhombuses = [0, 1, 2].map((s) => engine.unit_rhombus_vertices(s));
     this.hexSize = arena.hex_size;
+    this.textures = new TextureCache(app.renderer);
     this.fogOverlay = new FogOverlay(app.screen.width, app.screen.height);
 
     const { bgLayer, borderLayer } = buildArenaStaticLayers(arena);
     this.world.addChild(
       bgLayer,
       this.territoryLayer,
+      this.buildingsSprites.container,
       this.buildingsLayer,
+      this.dronesSprites.container,
       this.dronesLayer,
+      this.crystalsSprites.container,
       this.fxLayer,
       this.labelsLayer,
     );
@@ -250,7 +265,9 @@ class GameStage implements StageHandle {
 
     this.drawBaseOverlays(frame.base_overlays, frame.grid_mode);
     drawBuildings(
+      this.buildingsSprites,
       this.buildingsLayer,
+      this.textures,
       frame.buildings,
       this.unitHex,
       this.unitRhombuses,
@@ -275,11 +292,24 @@ class GameStage implements StageHandle {
     this.drawHover(frame.hover);
     this.drawToolBadges(frame.tool_badges);
     drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
-    drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
+    drawDrones(
+      this.dronesSprites,
+      this.dronesLayer,
+      this.textures,
+      frame.drones,
+      meleeOffsets,
+      frame.anim_time,
+    );
     const t3 = prof ? performance.now() : 0;
 
     this.fxLayer.clear();
-    drawCrystals(this.fxLayer, frame.crystals, frame.anim_time);
+    drawCrystals(
+      this.crystalsSprites,
+      this.fxLayer,
+      this.textures,
+      frame.crystals,
+      frame.anim_time,
+    );
     this.fxState.draw(
       this.fxLayer,
       frame.shields,
@@ -288,7 +318,18 @@ class GameStage implements StageHandle {
       frame.vision_circles,
     );
     this.attractorsLayer.clear();
-    drawAttractors(this.attractorsLayer, frame.attractors, this.arena, frame.anim_time);
+    const camCenterX = (this.app.screen.width * 0.5 - offset_x) / zoom;
+    const camCenterY = (this.app.screen.height * 0.5 - offset_y) / zoom;
+    const viewDiag = Math.hypot(this.app.screen.width, this.app.screen.height) / zoom;
+    drawAttractors(
+      this.attractorsLayer,
+      frame.attractors,
+      this.arena,
+      frame.anim_time,
+      camCenterX,
+      camCenterY,
+      viewDiag,
+    );
     this.fxState.drawHudParticles(this.hudFxLayer);
     drawNearestBeaconIndicator(
       this.hudFxLayer,
@@ -343,61 +384,36 @@ class GameStage implements StageHandle {
   }
 
   private drawBaseOverlays(overlays: ReadonlyArray<BaseOverlayView>, gridMode: number): void {
-    const g = this.territoryLayer;
-    g.clear();
-    const seenIds = new Set<number>();
+    const seenTerritories = new Set<number>();
+    const seenLabels = new Set<number>();
 
     for (const o of overlays) {
       const accent = getPlayerTheme(o.is_mine, o.color_id).accent;
 
-      // 1. Заливка территории и внутренняя сетка гексов/ромбов.
-      for (let i = 0; i < o.hex_centers.length; i += 2) {
-        const cx = o.hex_centers[i];
-        const cy = o.hex_centers[i + 1];
-        const poly = scalePoly(this.unitHex, cx, cy, this.hexSize);
-        if (o.is_mine && gridMode === 1) {
-          const occupied = o.occupied_flags[i / 2] === 1;
-          g.poly(poly)
-            .fill({ color: occupied ? 0x0d0e11 : accent, alpha: occupied ? 0.24 : 0.08 })
-            .stroke({ width: 1.2, color: accent, alpha: occupied ? 0.14 : 0.44 });
-          if (!occupied) {
-            g.circle(cx, cy, 2.2).fill({ color: accent, alpha: 0.45 });
-          }
-        } else {
-          g.poly(poly).fill({ color: accent, alpha: 0.08 });
-          if (o.is_mine) {
-            g.stroke({ width: 1, color: accent, alpha: 0.11 });
-            if (gridMode === 2) {
-              for (const rh of this.unitRhombuses) {
-                g.poly(scalePoly(rh, cx, cy, this.hexSize)).stroke({ width: 1, color: accent, alpha: 0.24 });
-              }
-            }
-          }
-        }
-      }
+      if (o.hex_centers.length >= 2) {
+        seenTerritories.add(o.player_id);
+        const refX = o.hex_centers[0];
+        const refY = o.hex_centers[1];
+        const sig = buildTerritorySignature(o, gridMode, refX, refY);
 
-      // 2. Линии связи Узлов.
-      if (o.node_links.length >= 4) {
-        for (let i = 0; i + 3 < o.node_links.length; i += 4) {
-          g.moveTo(o.node_links[i], o.node_links[i + 1]).lineTo(o.node_links[i + 2], o.node_links[i + 3]);
+        let node = this.territoryNodes.get(o.player_id);
+        if (!node) {
+          const gfx = new Graphics();
+          this.territoryLayer.addChild(gfx);
+          node = { gfx, sig: "" };
+          this.territoryNodes.set(o.player_id, node);
         }
-        g.stroke({ width: 1.6, color: accent, alpha: 0.26 });
-      }
 
-      // 3. Внешний полигональный периметр открытых гексов.
-      if (o.perimeter_edges.length >= 4) {
-        for (let i = 0; i + 3 < o.perimeter_edges.length; i += 4) {
-          g.moveTo(o.perimeter_edges[i], o.perimeter_edges[i + 1]).lineTo(
-            o.perimeter_edges[i + 2],
-            o.perimeter_edges[i + 3],
-          );
+        if (node.sig !== sig) {
+          this.redrawTerritoryNode(node.gfx, o, gridMode, accent, refX, refY);
+          node.sig = sig;
         }
-        g.stroke({ width: 2.2, color: accent, alpha: 0.78 });
+        node.gfx.position.set(refX, refY);
       }
 
       // 4. Подпись игрока над базой (корона и золото для лидера #1).
       if (o.nickname) {
-        seenIds.add(o.player_id);
+        seenLabels.add(o.player_id);
         let label = this.baseLabels.get(o.player_id);
         if (!label) {
           label = new Text({
@@ -420,12 +436,79 @@ class GameStage implements StageHandle {
       }
     }
 
+    for (const [id, node] of this.territoryNodes) {
+      if (!seenTerritories.has(id)) {
+        this.territoryLayer.removeChild(node.gfx);
+        node.gfx.destroy();
+        this.territoryNodes.delete(id);
+      }
+    }
+
     for (const [id, label] of this.baseLabels) {
-      if (!seenIds.has(id)) {
+      if (!seenLabels.has(id)) {
         this.labelsLayer.removeChild(label);
         label.destroy();
         this.baseLabels.delete(id);
       }
+    }
+  }
+
+  private redrawTerritoryNode(
+    g: Graphics,
+    o: BaseOverlayView,
+    gridMode: number,
+    accent: number,
+    refX: number,
+    refY: number,
+  ): void {
+    g.clear();
+
+    // 1. Заливка территории и внутренняя сетка гексов/ромбов в локальных координатах относительно `(refX, refY)`.
+    for (let i = 0; i < o.hex_centers.length; i += 2) {
+      const cx = o.hex_centers[i] - refX;
+      const cy = o.hex_centers[i + 1] - refY;
+      const poly = scalePoly(this.unitHex, cx, cy, this.hexSize);
+      if (o.is_mine && gridMode === 1) {
+        const occupied = o.occupied_flags[i / 2] === 1;
+        g.poly(poly)
+          .fill({ color: occupied ? 0x0d0e11 : accent, alpha: occupied ? 0.24 : 0.08 })
+          .stroke({ width: 1.2, color: accent, alpha: occupied ? 0.14 : 0.44 });
+        if (!occupied) {
+          g.circle(cx, cy, 2.2).fill({ color: accent, alpha: 0.45 });
+        }
+      } else {
+        g.poly(poly).fill({ color: accent, alpha: 0.08 });
+        if (o.is_mine) {
+          g.stroke({ width: 1, color: accent, alpha: 0.11 });
+          if (gridMode === 2) {
+            for (const rh of this.unitRhombuses) {
+              g.poly(scalePoly(rh, cx, cy, this.hexSize)).stroke({ width: 1, color: accent, alpha: 0.24 });
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Линии связи Узлов.
+    if (o.node_links.length >= 4) {
+      for (let i = 0; i + 3 < o.node_links.length; i += 4) {
+        g.moveTo(o.node_links[i] - refX, o.node_links[i + 1] - refY).lineTo(
+          o.node_links[i + 2] - refX,
+          o.node_links[i + 3] - refY,
+        );
+      }
+      g.stroke({ width: 1.6, color: accent, alpha: 0.26 });
+    }
+
+    // 3. Внешний полигональный периметр открытых гексов.
+    if (o.perimeter_edges.length >= 4) {
+      for (let i = 0; i + 3 < o.perimeter_edges.length; i += 4) {
+        g.moveTo(o.perimeter_edges[i] - refX, o.perimeter_edges[i + 1] - refY).lineTo(
+          o.perimeter_edges[i + 2] - refX,
+          o.perimeter_edges[i + 3] - refY,
+        );
+      }
+      g.stroke({ width: 2.2, color: accent, alpha: 0.78 });
     }
   }
 
@@ -579,6 +662,33 @@ function buildArenaStaticLayers(arena: ArenaConfigView): { bgLayer: Container; b
     }
   }
   return { bgLayer, borderLayer };
+}
+
+function buildTerritorySignature(
+  o: BaseOverlayView,
+  gridMode: number,
+  refX: number,
+  refY: number,
+): string {
+  // Хэш относительных координат устойчив к плавному движению базы, но сразу меняется при перестройке формы.
+  let geomHash = 2166136261;
+  for (let i = 0; i < o.hex_centers.length; i += 2) {
+    geomHash = Math.imul(geomHash ^ Math.round(o.hex_centers[i] - refX), 16777619);
+    geomHash = Math.imul(geomHash ^ Math.round(o.hex_centers[i + 1] - refY), 16777619);
+  }
+  for (let i = 0; i + 3 < o.node_links.length; i += 4) {
+    geomHash = Math.imul(geomHash ^ Math.round(o.node_links[i] - refX), 16777619);
+    geomHash = Math.imul(geomHash ^ Math.round(o.node_links[i + 1] - refY), 16777619);
+    geomHash = Math.imul(geomHash ^ Math.round(o.node_links[i + 2] - refX), 16777619);
+    geomHash = Math.imul(geomHash ^ Math.round(o.node_links[i + 3] - refY), 16777619);
+  }
+  let occupiedMask = "";
+  if (o.is_mine && gridMode === 1) {
+    for (let i = 0; i < o.occupied_flags.length; i += 1) {
+      occupiedMask += o.occupied_flags[i] === 1 ? "1" : "0";
+    }
+  }
+  return `${o.is_mine ? 1 : 0}:${o.color_id}:${o.is_mine ? gridMode : 0}:${o.hex_centers.length}:${o.node_links.length}:${o.perimeter_edges.length}:${geomHash >>> 0}:${occupiedMask}`;
 }
 
 function formatSigned(v: number): string {
