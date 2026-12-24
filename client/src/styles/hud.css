@@ -762,7 +762,7 @@
   .mobile-fan-hint {
     position: fixed;
     left: 50%;
-    bottom: calc(var(--safe-bottom) + 236px);
+    bottom: calc(var(--safe-bottom) + 232px);
     transform: translateX(-50%);
     min-width: 120px;
     text-align: center;
@@ -790,7 +790,7 @@
   /* Боковые кнопки (M3 Expressive): плавный переход формы, цвета и кроссфейд внутреннего слоя. */
   .hud .corner-orb {
     position: fixed;
-    bottom: calc(var(--safe-bottom) + 96px);
+    bottom: calc(var(--safe-bottom) + 90px);
     width: 54px;
     height: 54px;
     border-radius: 27px;

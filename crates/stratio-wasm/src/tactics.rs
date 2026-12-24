@@ -238,7 +238,8 @@ pub fn start_teleport(s: &mut ClientState, to_x: f32, to_y: f32) {
     s.pred.teleport = TeleportState::Pending { target_x: to_x, target_y: to_y };
     s.pred.base_target = None;
     s.net.send_base_teleport(to_x, to_y);
-    s.mode = InteractionMode::neutral();
+    // Остаёмся в прицеливании телепорта, чтобы после завершения прыжка можно было сразу прыгать снова.
+    s.mode = InteractionMode::TeleportAim;
 }
 
 /// Единый приказ базе (движение к точке или фокус по цели) для ПКМ, тач-клика и долгого тапа.

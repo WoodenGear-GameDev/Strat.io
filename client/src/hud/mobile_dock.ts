@@ -31,13 +31,12 @@ interface FanGroup {
 }
 
 const DEADZONE_PX = 28;
-// Полувеер 140° к центру:
-// Левый (5 плиток 44×44px, шаг 35°): при R=92px хорда ~55.3px (> 44px — широкий чистый зазор).
-const BUILD_START_DEG = -80;
-const BUILD_END_DEG = 60;
-// Правый (4 плитки 44×44px, шаг 46.7°): зеркально [-100°, -240°], при R=88px хорда ~69.7px.
-const ACT_START_DEG = -100;
-const ACT_END_DEG = -240;
+// Полный полувеер 180° (строго вверх–вниз от боковой кнопки):
+// Левый (5 плиток 44×44px, шаг ровно 45°), правый (4 плитки 44×44px, шаг ровно 60°).
+const BUILD_START_DEG = -90;
+const BUILD_END_DEG = 90;
+const ACT_START_DEG = -90;
+const ACT_END_DEG = -270;
 
 // Порядок по дуге: частые модули в центре под естественный свайп большого пальца, редкие по краям.
 const BUILD_ITEMS: ReadonlyArray<FanItemDef> = [
@@ -230,8 +229,8 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
     const radius =
       side === "build"
         ? window.innerWidth < 340
-          ? 86
-          : 92
+          ? 84
+          : 88
         : 88;
 
     const group = groups[side];

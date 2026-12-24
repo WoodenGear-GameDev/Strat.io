@@ -125,8 +125,10 @@ impl ClientApp {
             if out.base_jumped {
                 self.s.camera.start_transfer_to_base();
             }
-            if self.s.mode.is_teleport_mode() && self.s.pred.is_teleporting() {
-                self.s.mode = InteractionMode::neutral();
+            if matches!(self.s.mode, InteractionMode::TeleportConfirm { .. })
+                && self.s.pred.is_teleporting()
+            {
+                self.s.mode = InteractionMode::TeleportAim;
             }
             self.s.smoother.sync(SyncInput {
                 server_tick: self.s.net.data.server_tick,
@@ -238,7 +240,7 @@ impl ClientApp {
     }
 
     pub fn btn_teleport_aim(&mut self) {
-        self.s.mode = if self.s.mode.is_teleport_mode() || self.s.pred.is_teleporting() {
+        self.s.mode = if self.s.mode.is_teleport_mode() {
             InteractionMode::neutral()
         } else {
             InteractionMode::TeleportAim
@@ -254,11 +256,7 @@ impl ClientApp {
             tactics::start_teleport(&mut self.s, x, y);
         } else {
             // Если точка устарела (нет энергии/обзора или помеха), остаёмся в прицеливании.
-            self.s.mode = if self.s.pred.is_teleporting() {
-                InteractionMode::neutral()
-            } else {
-                InteractionMode::TeleportAim
-            };
+            self.s.mode = InteractionMode::TeleportAim;
         }
         ok
     }
@@ -345,6 +343,9 @@ impl ClientApp {
                 if tap.button != 0 {
                     // ПКМ (и прочие кнопки кроме ЛКМ/тапа) явно отменяет режим телепорта.
                     self.s.mode = InteractionMode::neutral();
+                    false
+                } else if self.s.pred.is_teleporting() {
+                    // Во время зарядки текущего прыжка не сбрасываем режим и не спамим ошибкой.
                     false
                 } else if tap.is_touch {
                     if let Some((tx, ty)) = tactics::find_nearest_valid_teleport(&self.s, wx, wy) {
