@@ -66,6 +66,7 @@ export async function startMatch(
       {
         onReady() {
           inMatch = true;
+          rt.debugOverlay?.onConnect();
           syncAll();
           setMatchUiVisible(rt, true);
           rt.stage.setActive(true);
@@ -89,7 +90,7 @@ export async function startMatch(
         },
         onDisconnect(wasReady, reason) {
           rt.stage.resetFx();
-          rt.debugOverlay?.onDisconnect();
+          rt.debugOverlay?.onDisconnect(reason);
           if (!wasReady && !settled) {
             settled = true;
             reject(new Error(reason || "Не удалось подключиться к игровой ноде"));

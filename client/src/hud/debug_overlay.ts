@@ -1,16 +1,14 @@
 /**
- * Скрытый отладочный оверлей сети, сервера и клиента (`?dbg=1`).
- * Показывает 3 строки метрик (SRV / NET / CLI) и кольцевой буфер последних 5 аномалий,
- * разделяя виновника лагов (Server CPU / Network & TCP HoL / Client Frame).
- * Без флага `?dbg=1` (или `sessionStorage.stratio_dbg === "1"`) DOM не создаётся.
+ * Минималистичный фоновый JSONL-логгер сети, сервера и клиента (`?dbg=1`).
+ * Без флага `?dbg=1` (или `sessionStorage.stratio_dbg === "1"`) DOM, таймеры и подписки не создаются.
+ * При активном флаге отображается единственная кнопка `Save log`, скачивающая `.jsonl` сессии.
  */
 import type { ClientApp } from "../wasm-pkg/stratio_wasm";
 
 const DBG_STORAGE_KEY = "stratio_dbg";
-const RENDER_INTERVAL_MS = 250;
-const WINDOW_MS = 2000;
-const ANOMALY_LIMIT = 5;
-const ANOMALY_THROTTLE_MS = 1000;
+const SAMPLE_INTERVAL_MS = 1000;
+const MAX_LOG_LINES = 10_000;
+const EVENT_THROTTLE_MS = 500;
 const MAX_CMD_TIMES = 64;
 
 const CLIENT_FRAME_WARN_MS = 80;
@@ -18,16 +16,15 @@ const NET_GAP_WARN_MS = 150;
 const SERVER_TICK_WARN_MS = 40;
 const SERVER_TPS_WARN = 18.5;
 
-type AnomalyCategory = "SERVER" | "NET" | "CLIENT";
-
 export interface DebugOverlayHandle {
+  onConnect(): void;
   onFrame(deltaMs: number): void;
   onPacketIn(bytesLen: number, changed: boolean, bufferedAmount: number, nowMs: number): void;
   onOutgoingCmd(bufferedAmount: number, nowMs: number): void;
-  onDisconnect(): void;
+  onDisconnect(reason?: string): void;
 }
 
-/** Проверяет включён ли отладочный оверлей через URL-параметр `?dbg=1|0` или `sessionStorage`. */
+/** Проверяет включён ли отладочный логгер через URL-параметр `?dbg=1|0` или `sessionStorage`. */
 export function isDebugEnabled(): boolean {
   const param = new URLSearchParams(window.location.search).get("dbg");
   if (param === "1") {
@@ -41,82 +38,59 @@ export function isDebugEnabled(): boolean {
   return sessionStorage.getItem(DBG_STORAGE_KEY) === "1";
 }
 
-/** Монтирует компактный оверлей `#dbg-overlay`, если включён `?dbg=1`, иначе возвращает `null`. */
+/** Монтирует кнопку `Save log` и запускает фоновую запись JSONL при `?dbg=1`, иначе возвращает `null`. */
 export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null {
   if (!isDebugEnabled()) {
     return null;
   }
 
-  const root = document.createElement("div");
-  root.id = "dbg-overlay";
-  Object.assign(root.style, {
+  const btn = document.createElement("button");
+  btn.id = "dbg-save-btn";
+  btn.type = "button";
+  btn.textContent = "Save log";
+  Object.assign(btn.style, {
     position: "fixed",
     left: "8px",
     top: "56px",
     zIndex: "9999",
-    font: "11px/1.35 monospace",
-    background: "rgba(10, 14, 22, 0.82)",
-    borderRadius: "6px",
-    padding: "6px 8px",
+    padding: "4px 8px",
+    font: "11px/1.2 monospace",
     color: "#dbe7ff",
-    pointerEvents: "none",
-    whiteSpace: "pre",
-    maxWidth: "calc(100vw - 16px)",
+    background: "rgba(10, 14, 22, 0.72)",
+    border: "1px solid rgba(148, 163, 184, 0.35)",
+    borderRadius: "6px",
+    cursor: "pointer",
+  });
+  document.body.appendChild(btn);
+
+  const startMs = performance.now();
+  const logLines: string[] = [];
+
+  function pushLine(record: Record<string, unknown>): void {
+    logLines.push(JSON.stringify(record));
+    if (logLines.length > MAX_LOG_LINES) {
+      logLines.splice(1, 1);
+    }
+  }
+
+  pushLine({
+    type: "meta",
+    iso: new Date().toISOString(),
+    ua: navigator.userAgent,
+    screen: `${window.innerWidth}x${window.innerHeight}`,
+    dpr: window.devicePixelRatio || 1,
+    url: window.location.href,
   });
 
-  const header = document.createElement("div");
-  Object.assign(header.style, {
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: "8px",
-    marginBottom: "3px",
-  });
-
-  const title = document.createElement("span");
-  title.textContent = "DBG";
-  title.style.opacity = "0.75";
-
-  const btnGroup = document.createElement("span");
-  Object.assign(btnGroup.style, {
-    display: "inline-flex",
-    gap: "4px",
-  });
-
-  const btnCopy = makeHeaderButton("Copy");
-  const btnToggle = makeHeaderButton("—");
-
-  const body = document.createElement("div");
-  const metricsPre = document.createElement("div");
-  const anomaliesDiv = document.createElement("div");
-  anomaliesDiv.style.marginTop = "4px";
-  anomaliesDiv.style.color = "#ffbe76";
-  body.append(metricsPre, anomaliesDiv);
-
-  btnGroup.append(btnCopy, btnToggle);
-  header.append(title, btnGroup);
-  root.append(header, body);
-  document.body.appendChild(root);
-
-  let collapsed = false;
-  let lastMetricsText = "";
-  let copyResetTimer: number | undefined;
-
-  // Скользящее 2-секундное окно для пиков и скоростей.
-  let windowStartMs = performance.now();
+  // Состояние текущего 1-секундного окна.
+  let windowStartMs = startMs;
+  let hasPacket = false;
   let frameMaxMs = 0;
   let snapGapMaxMs = 0;
   let rttMaxMs = 0;
   let bytesIn = 0;
   let snapCount = 0;
   let skippedWindow = 0;
-
-  let snapHz = 0;
-  let kbps = 0;
-  let dispSnapGapMaxMs = 0;
-  let dispSkipped = 0;
-  let dispFrameMaxMs = 0;
-  let dispRttMaxMs = 0;
 
   let prevTick = 0;
   let prevSnapMs = 0;
@@ -127,121 +101,129 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
   let lastCmdAckMs = 0;
   const cmdSendTimes: number[] = [];
 
-  const anomalies: string[] = [];
-  const lastAnomalyAt: Record<AnomalyCategory, number> = {
-    SERVER: 0,
-    NET: 0,
-    CLIENT: 0,
-  };
+  let lastServerEventAt = -EVENT_THROTTLE_MS;
+  let lastClientEventAt = -EVENT_THROTTLE_MS;
 
-  function recordAnomaly(category: AnomalyCategory, details: string, nowMs: number): void {
-    if (nowMs - lastAnomalyAt[category] < ANOMALY_THROTTLE_MS) {
-      return;
-    }
-    lastAnomalyAt[category] = nowMs;
-    const d = engine.net_debug();
-    const stamp = formatTimeHHMMSS(new Date());
-    const line = `${stamp} [${category}] ${details} | srv=${d.tick_max_ms.toFixed(1)}ms fps=${Math.round(d.fps)}`;
-    anomalies.push(line);
-    if (anomalies.length > ANOMALY_LIMIT) {
-      anomalies.shift();
-    }
+  function relMs(nowMs: number): number {
+    return Math.round(nowMs - startMs);
   }
 
-  function render(): void {
-    const nowMs = performance.now();
-    const elapsedMs = nowMs - windowStartMs;
-    if (elapsedMs >= WINDOW_MS) {
-      const elapsedSec = elapsedMs / 1000;
-      snapHz = snapCount / elapsedSec;
-      kbps = bytesIn / 1024 / elapsedSec;
-      dispSnapGapMaxMs = snapGapMaxMs;
-      dispSkipped = skippedWindow;
-      dispFrameMaxMs = frameMaxMs;
-      dispRttMaxMs = rttMaxMs;
-
-      windowStartMs = nowMs;
-      frameMaxMs = 0;
-      snapGapMaxMs = 0;
-      rttMaxMs = 0;
-      bytesIn = 0;
-      snapCount = 0;
-      skippedWindow = 0;
-    }
-
-    const d = engine.net_debug();
-    const rttShown = d.rtt_ms >= 0 ? d.rtt_ms : Math.round(dispRttMaxMs);
-    const gapShown = Math.round(Math.max(dispSnapGapMaxMs, snapGapMaxMs));
-    const frameShown = Math.round(Math.max(dispFrameMaxMs, frameMaxMs));
-    const skipShown = dispSkipped + skippedWindow;
-
-    const lineSrv =
-      `SRV  TPS ${d.server_tps.toFixed(1)} | tick ${d.tick_avg_ms.toFixed(1)}/${d.tick_max_ms.toFixed(1)}ms ` +
-      `(p1 ${d.p1_ms.toFixed(1)} st ${d.step_ms.toFixed(1)} sn ${d.snap_ms.toFixed(1)}) | ` +
-      `${d.bases}b ${d.drones}d ${d.clients}c`;
-
-    const lineNet =
-      `NET  RTT ${rttShown}ms (±${Math.round(jitterMs)}) | ` +
-      `snap ${snapHz.toFixed(1)}/s gap ${gapShown}ms skip ${skipShown} | ` +
-      `${kbps.toFixed(1)} KB/s | buf ${lastBufferedAmount}B | ack ${Math.round(lastCmdAckMs)}ms`;
-
-    const lineCli = `CLI  FPS ${Math.round(d.fps)} | frame max ${frameShown}ms | pend ${d.pending_cmds}`;
-
-    const nextText = `${lineSrv}\n${lineNet}\n${lineCli}`;
-    lastMetricsText = nextText;
-    if (metricsPre.textContent !== nextText) {
-      metricsPre.textContent = nextText;
-    }
-
-    const nextAnomalies = anomalies.join("\n");
-    if (anomaliesDiv.textContent !== nextAnomalies) {
-      anomaliesDiv.textContent = nextAnomalies;
-    }
-    anomaliesDiv.style.display = nextAnomalies ? "block" : "none";
+  function wallTime(): string {
+    return formatTimeHHMMSSms(new Date());
   }
 
-  btnToggle.addEventListener("pointerdown", (e) => e.stopPropagation());
-  btnToggle.addEventListener("click", (e) => {
+  btn.addEventListener("pointerdown", (e) => e.stopPropagation());
+  btn.addEventListener("pointerup", (e) => e.stopPropagation());
+  btn.addEventListener("click", (e) => {
     e.stopPropagation();
-    collapsed = !collapsed;
-    body.style.display = collapsed ? "none" : "block";
-    btnToggle.textContent = collapsed ? "+" : "—";
+    const blob = new Blob([logLines.join("\n") + "\n"], {
+      type: "application/x-ndjson;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `stratio-dbg-${formatFileStamp(new Date())}.jsonl`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
-  btnCopy.addEventListener("pointerdown", (e) => e.stopPropagation());
-  btnCopy.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const sections = [lastMetricsText];
-    if (anomalies.length > 0) {
-      sections.push("", ...anomalies);
-    }
-    sections.push("", `UA: ${navigator.userAgent}`, `Time: ${new Date().toISOString()}`);
-    const payload = sections.join("\n");
-    void navigator.clipboard?.writeText(payload).then(() => {
-      btnCopy.textContent = "OK";
-      if (copyResetTimer !== undefined) {
-        window.clearTimeout(copyResetTimer);
-      }
-      copyResetTimer = window.setTimeout(() => {
-        btnCopy.textContent = "Copy";
-      }, 1000);
+  document.addEventListener("visibilitychange", () => {
+    pushLine({
+      type: "event",
+      ts: wallTime(),
+      t: relMs(performance.now()),
+      cat: "VISIBILITY",
+      hidden: document.hidden,
     });
   });
 
-  render();
-  window.setInterval(render, RENDER_INTERVAL_MS);
+  window.setInterval(() => {
+    const nowMs = performance.now();
+    const elapsedSec = Math.max(0.001, (nowMs - windowStartMs) / 1000);
+    if (hasPacket) {
+      const d = engine.net_debug();
+      pushLine({
+        type: "sample",
+        t: relMs(nowMs),
+        ts: wallTime(),
+        srv: {
+          tps: round1(d.server_tps),
+          tick: d.server_tick,
+          avg: round1(d.tick_avg_ms),
+          max: round1(d.tick_max_ms),
+          p1: round1(d.p1_ms),
+          step: round1(d.step_ms),
+          snap: round1(d.snap_ms),
+          b: d.bases,
+          d: d.drones,
+          c: d.clients,
+        },
+        net: {
+          rtt: d.rtt_ms,
+          rtt_max: round1(rttMaxMs),
+          jit: round1(jitterMs),
+          hz: round1(snapCount / elapsedSec),
+          gap_max: round1(snapGapMaxMs),
+          skip: skippedWindow,
+          kbps: round1(bytesIn / 1024 / elapsedSec),
+          buf: lastBufferedAmount,
+          ack: round1(lastCmdAckMs),
+          pend: d.pending_cmds,
+        },
+        cli: {
+          fps: round1(d.fps),
+          frame_max: round1(frameMaxMs),
+        },
+      });
+    }
+
+    windowStartMs = nowMs;
+    frameMaxMs = 0;
+    snapGapMaxMs = 0;
+    rttMaxMs = 0;
+    bytesIn = 0;
+    snapCount = 0;
+    skippedWindow = 0;
+  }, SAMPLE_INTERVAL_MS);
 
   return {
+    onConnect(): void {
+      pushLine({
+        type: "event",
+        ts: wallTime(),
+        t: relMs(performance.now()),
+        cat: "WS",
+        state: "open",
+        reason: undefined,
+      });
+    },
+
     onFrame(deltaMs: number): void {
       if (deltaMs > frameMaxMs) {
         frameMaxMs = deltaMs;
       }
       if (deltaMs > CLIENT_FRAME_WARN_MS) {
-        recordAnomaly("CLIENT", `frame=${Math.round(deltaMs)}ms`, performance.now());
+        const nowMs = performance.now();
+        if (nowMs - lastClientEventAt >= EVENT_THROTTLE_MS) {
+          lastClientEventAt = nowMs;
+          const d = engine.net_debug();
+          pushLine({
+            type: "event",
+            ts: wallTime(),
+            t: relMs(nowMs),
+            cat: "CLIENT",
+            frame_ms: round1(deltaMs),
+            fps: round1(d.fps),
+            hidden: document.hidden,
+          });
+        }
       }
     },
 
     onPacketIn(bytesLen: number, _changed: boolean, bufferedAmount: number, nowMs: number): void {
+      hasPacket = true;
       bytesIn += bytesLen;
       lastBufferedAmount = bufferedAmount;
 
@@ -255,11 +237,24 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
         const skipped =
           prevTick > 0 && d.server_tick > prevTick ? d.server_tick - prevTick - 1 : 0;
         skippedWindow += skipped;
+        const oldTick = prevTick;
         prevTick = d.server_tick;
         prevSnapMs = nowMs;
 
         if (snapGapMs > NET_GAP_WARN_MS || skipped > 0) {
-          recordAnomaly("NET", `gap=${Math.round(snapGapMs)}ms skip=${skipped}`, nowMs);
+          pushLine({
+            type: "event",
+            ts: wallTime(),
+            t: relMs(nowMs),
+            cat: "NET",
+            gap_ms: round1(snapGapMs),
+            skip: skipped,
+            prev_tick: oldTick,
+            tick: d.server_tick,
+            buf: bufferedAmount,
+            srv_max: round1(d.tick_max_ms),
+            fps: round1(d.fps),
+          });
         }
       }
 
@@ -285,14 +280,25 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
       }
 
       if (
-        d.tick_max_ms > SERVER_TICK_WARN_MS ||
-        (d.server_tps > 0 && d.server_tps < SERVER_TPS_WARN)
+        (d.tick_max_ms > SERVER_TICK_WARN_MS ||
+          (d.server_tps > 0 && d.server_tps < SERVER_TPS_WARN)) &&
+        nowMs - lastServerEventAt >= EVENT_THROTTLE_MS
       ) {
-        recordAnomaly(
-          "SERVER",
-          `tick=${d.tick_max_ms.toFixed(1)}ms tps=${d.server_tps.toFixed(1)}`,
-          nowMs,
-        );
+        lastServerEventAt = nowMs;
+        pushLine({
+          type: "event",
+          ts: wallTime(),
+          t: relMs(nowMs),
+          cat: "SERVER",
+          tick_max: round1(d.tick_max_ms),
+          p1: round1(d.p1_ms),
+          step: round1(d.step_ms),
+          snap: round1(d.snap_ms),
+          tps: round1(d.server_tps),
+          b: d.bases,
+          d: d.drones,
+          c: d.clients,
+        });
       }
     },
 
@@ -304,35 +310,41 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
       lastBufferedAmount = bufferedAmount;
     },
 
-    onDisconnect(): void {
+    onDisconnect(reason?: string): void {
       prevTick = 0;
       prevSnapMs = 0;
       prevAckSeq = 0;
       cmdSendTimes.length = 0;
+      pushLine({
+        type: "event",
+        ts: wallTime(),
+        t: relMs(performance.now()),
+        cat: "WS",
+        state: "close",
+        reason,
+      });
     },
   };
 }
 
-function makeHeaderButton(label: string): HTMLButtonElement {
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.textContent = label;
-  Object.assign(btn.style, {
-    pointerEvents: "auto",
-    cursor: "pointer",
-    font: "10px/1.2 monospace",
-    padding: "1px 5px",
-    border: "1px solid rgba(219, 231, 255, 0.35)",
-    borderRadius: "4px",
-    background: "rgba(255, 255, 255, 0.08)",
-    color: "#dbe7ff",
-  });
-  return btn;
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
-function formatTimeHHMMSS(date: Date): string {
+function formatTimeHHMMSSms(date: Date): string {
   const hh = String(date.getHours()).padStart(2, "0");
   const mm = String(date.getMinutes()).padStart(2, "0");
   const ss = String(date.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
+  const ms = String(date.getMilliseconds()).padStart(3, "0");
+  return `${hh}:${mm}:${ss}.${ms}`;
+}
+
+function formatFileStamp(date: Date): string {
+  const yyyy = date.getFullYear();
+  const mo = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  const ss = String(date.getSeconds()).padStart(2, "0");
+  return `${yyyy}${mo}${dd}-${hh}${mm}${ss}`;
 }
