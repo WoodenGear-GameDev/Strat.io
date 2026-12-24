@@ -7,7 +7,7 @@ use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, TurretMode};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 13;
+pub const PROTOCOL_VERSION: u16 = 14;
 
 /// Компактная сводка времени тика и нагрузки сервера за последнюю секунду (для `?dbg=1`).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]

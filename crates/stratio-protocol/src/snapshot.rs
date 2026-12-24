@@ -120,6 +120,8 @@ pub struct BaseSnapshot {
     pub zone_radius: f32,
     pub shield: Option<ShieldSnapshot>,
     pub teleport: Option<TeleportSnapshot>,
+    /// Клиент держит режим прицеливания Гиперпрыжка (для анимации подготовки у врагов).
+    pub teleport_aiming: bool,
     pub buildings: Vec<BuildingSnapshot>,
     pub ruins: Vec<RuinSnapshot>,
 }

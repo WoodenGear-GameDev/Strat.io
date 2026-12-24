@@ -387,6 +387,47 @@ function drawCrystalTexture(g: Graphics, r: number, isLarge: boolean): void {
   });
 }
 
+function drawTeleportPrep(
+  g: Graphics,
+  x: number,
+  y: number,
+  ringR: number,
+  timeSec: number,
+  accentColor: number,
+): void {
+  // Пульсирующая мягкая фиолетовая заливка зоны базы.
+  const pulseAlpha = 0.06 + 0.05 * (0.5 + 0.5 * Math.sin(timeSec * 4.5));
+  g.circle(x, y, ringR).fill({ color: 0xbaa5e0, alpha: pulseAlpha });
+
+  // Плавно вращающееся внешнее пунктирное кольцо (ломаными, без Graphics.arc).
+  const dashPx = 12;
+  const gapPx = 8;
+  const step = dashPx + gapPx;
+  const count = Math.max(12, Math.round((Math.PI * 2 * ringR) / step));
+  const arcStep = (Math.PI * 2) / count;
+  const dashArc = arcStep * (dashPx / step);
+  const segs = Math.max(1, Math.ceil(dashArc / 0.25));
+  const rotOffset = timeSec * 0.7;
+  for (let i = 0; i < count; i += 1) {
+    const a0 = rotOffset + i * arcStep;
+    g.moveTo(x + Math.cos(a0) * ringR, y + Math.sin(a0) * ringR);
+    for (let s = 1; s <= segs; s += 1) {
+      const a = a0 + (dashArc * s) / segs;
+      g.lineTo(x + Math.cos(a) * ringR, y + Math.sin(a) * ringR);
+    }
+  }
+  g.stroke({ width: 2.4, color: 0xbaa5e0, alpha: 0.78, join: "round" });
+
+  // Стягивающаяся к центру кольцо-волна.
+  const phase = (timeSec * 0.85) % 1;
+  const innerR = ringR * (1 - 0.55 * phase);
+  g.circle(x, y, innerR).stroke({
+    width: 1.8,
+    color: accentColor,
+    alpha: (1 - phase) * 0.5,
+  });
+}
+
 export class FxState {
   private readonly tracers: Tracer[] = [];
   private readonly splashes: SplashBurst[] = [];
@@ -395,6 +436,7 @@ export class FxState {
   private readonly hudParticles: HudParticle[] = [];
   private energyTarget: [number, number] | null = null;
   private essenceTarget: [number, number] | null = null;
+  private elapsedSec = 0;
 
   /** Сбрасывает кэш экранных координат HUD-счётчиков (на `resize` и повторном показе HUD). */
   invalidateHudTargets(): void {
@@ -522,6 +564,7 @@ export class FxState {
   }
 
   step(dtSec: number): Map<number, [number, number]> {
+    this.elapsedSec += dtSec;
     for (let i = this.tracers.length - 1; i >= 0; i -= 1) {
       this.tracers[i].ttl -= dtSec;
       if (this.tracers[i].ttl <= 0) {
@@ -588,6 +631,7 @@ export class FxState {
       const color = tp.valid ? 0xbaa5e0 : 0xf28b82;
       const ringR = Math.max(36, tp.zone_radius);
       if (tp.progress <= 0.01) {
+        drawTeleportPrep(g, tp.from_x, tp.from_y, ringR, this.elapsedSec, 0xbaa5e0);
         for (let i = 0; i + 2 < visionCircles.length; i += 3) {
           drawDashedCircle(
             g,
@@ -601,8 +645,10 @@ export class FxState {
             0.36,
           );
         }
-        drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2, color, 0.65);
-        drawDashedCircle(g, tp.to_x, tp.to_y, ringR, 12, 8, 2.4, color, 0.9);
+        if (Math.hypot(tp.to_x - tp.from_x, tp.to_y - tp.from_y) > 1) {
+          drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2, color, 0.65);
+          drawDashedCircle(g, tp.to_x, tp.to_y, ringR, 12, 8, 2.4, color, 0.9);
+        }
       } else {
         drawDashedSegment(g, tp.from_x, tp.from_y, tp.to_x, tp.to_y, 10, 8, 2.2, 0xbaa5e0, 0.72);
         g.circle(tp.from_x, tp.from_y, ringR).stroke({ width: 3.5, color: 0x0e1013, alpha: 0.5 });
@@ -617,16 +663,20 @@ export class FxState {
     for (const et of enemyTeleports) {
       const ringR = Math.max(36, et.zone_radius);
       const accent = getPlayerTheme(false, et.color_id).accent;
-      g.circle(et.x, et.y, ringR)
-        .fill({ color: 0xbaa5e0, alpha: 0.08 + 0.18 * et.progress })
-        .stroke({ width: 4.5, color: 0x0e1013, alpha: 0.65 });
-      const innerR = ringR * (1 - 0.55 * et.progress);
-      g.circle(et.x, et.y, innerR).stroke({
-        width: 2.2,
-        color: accent,
-        alpha: 0.45 + 0.45 * et.progress,
-      });
-      drawProgressArc(g, et.x, et.y, ringR, et.progress, 3.8, 0xbaa5e0, 0.95);
+      if (et.progress <= 0.01) {
+        drawTeleportPrep(g, et.x, et.y, ringR, this.elapsedSec, accent);
+      } else {
+        g.circle(et.x, et.y, ringR)
+          .fill({ color: 0xbaa5e0, alpha: 0.08 + 0.18 * et.progress })
+          .stroke({ width: 4.5, color: 0x0e1013, alpha: 0.65 });
+        const innerR = ringR * (1 - 0.55 * et.progress);
+        g.circle(et.x, et.y, innerR).stroke({
+          width: 2.2,
+          color: accent,
+          alpha: 0.45 + 0.45 * et.progress,
+        });
+        drawProgressArc(g, et.x, et.y, ringR, et.progress, 3.8, 0xbaa5e0, 0.95);
+      }
     }
 
     // 3. Трассеры `hitscan` в палитре прототипа.
