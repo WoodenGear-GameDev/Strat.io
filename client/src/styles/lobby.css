@@ -332,13 +332,11 @@
 .lobby-rank-games { font-size: 11px; color: var(--md-on-surface-variant); white-space: nowrap; }
 .lobby-rank-val { font-weight: 700; color: var(--md-primary); white-space: nowrap; }
 
-@media (pointer: coarse) {
-  .lobby-input,
-  .lobby-btn,
-  .lobby-tab,
-  .lobby-chip,
-  .close-btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
+.lobby-input,
+.lobby-btn,
+.lobby-tab,
+.lobby-chip,
+.close-btn {
+  min-height: 44px;
+  min-width: 44px;
 }

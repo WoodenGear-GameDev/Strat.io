@@ -5,6 +5,7 @@
 import "../styles/hud.css";
 import type { HudActions, HudBridge, UiState } from "./bridge";
 import { mountLeaderboard } from "./leaderboard";
+import { mountMobileDock } from "./mobile_dock";
 import { mountStatsHud } from "./stats";
 import { mountTacticalBar } from "./tactical_bar";
 import { mountToolbar } from "./toolbar";
@@ -53,6 +54,7 @@ export function mountHudPanel(actions: HudActions): HudBridge {
   const syncLeaderboard = mountLeaderboard();
   const syncTacticalBar = mountTacticalBar(actions);
   const syncToolbar = mountToolbar(actions);
+  const syncMobileDock = mountMobileDock(actions);
   let unlockHintHideTimer: number | null = null;
   let lastUnlockHintText = "";
 
@@ -96,6 +98,7 @@ export function mountHudPanel(actions: HudActions): HudBridge {
       syncLeaderboard(s);
       syncTacticalBar(s);
       syncToolbar(s);
+      syncMobileDock(s);
 
       gameOverOverlay.hidden = !s.game_over;
       if (s.game_over) {

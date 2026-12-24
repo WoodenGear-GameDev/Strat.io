@@ -139,7 +139,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
+  gap: 8px;
 }
 
 .hud-top-left.hud-strip {
@@ -240,7 +240,7 @@
 }
 
 .pill-toggle {
-  min-height: 26px;
+  min-height: 44px;
   min-width: 52px;
   padding: 3px 10px;
   border-radius: 14px;
@@ -281,42 +281,6 @@
 
 .pill-toggle:active {
   transform: scale(0.93);
-}
-
-/* На сенсорных экранах интерактивные кнопки доведены до >= 44x44 CSS-px */
-@media (pointer: coarse) {
-  .hud-top-left-stack {
-    gap: 8px;
-  }
-
-  .strip-hq-btn.hq-lvl-btn {
-    min-width: 44px;
-    min-height: 32px;
-    padding: 0 8px;
-  }
-
-  .pill-toggle {
-    min-width: 52px;
-    min-height: 44px;
-  }
-
-  .toolbar {
-    gap: 8px;
-  }
-
-  .tool-btn {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
-  .squad-bar {
-    gap: 8px;
-  }
-
-  .squad-pill {
-    min-width: 44px;
-    min-height: 44px;
-  }
 }
 
 .icon-sm {
@@ -365,7 +329,7 @@
   border-color: var(--md-error) !important;
 }
 
-/* --- Полоса 4 тактических кнопок над тулбаром --- */
+/* --- Единая для ПК и мобильных полоса тактических команд --- */
 .squad-bar {
   position: absolute;
   bottom: calc(var(--safe-bottom) + var(--dock-height) + 8px);
@@ -373,13 +337,23 @@
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   max-width: calc(100vw - 24px);
   overflow-x: auto;
   scrollbar-width: none;
   pointer-events: auto;
   touch-action: manipulation;
   z-index: 20;
+  transition: opacity 220ms var(--md-ease);
+}
+
+.squad-bar.is-dimmed {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.squad-bar.is-dimmed .squad-pill {
+  pointer-events: none;
 }
 
 .squad-bar::-webkit-scrollbar {
@@ -387,26 +361,40 @@
 }
 
 .squad-pill {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: var(--md-radius-pill);
+  height: 44px;
+  min-width: 44px;
+  padding: 0 13px;
+  border-radius: 22px;
   border: 1px solid var(--md-outline-variant);
   background: rgba(26, 28, 32, 0.84);
   color: var(--md-on-surface-variant);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   pointer-events: auto;
   box-shadow: var(--md-shadow-sm);
-  transition: background-color 240ms var(--md-ease), border-color 240ms var(--md-ease), color 240ms var(--md-ease), box-shadow 240ms var(--md-ease), opacity 240ms var(--md-ease);
+  transition:
+    transform 180ms var(--md-spring),
+    border-radius 180ms var(--md-ease),
+    background-color 180ms var(--md-ease),
+    border-color 180ms var(--md-ease),
+    color 180ms var(--md-ease),
+    box-shadow 180ms var(--md-ease),
+    opacity 180ms var(--md-ease);
 }
 
 .squad-pill::before {
   content: none;
+}
+
+.squad-pill:active:not(:disabled) {
+  transform: scale(0.94);
+  border-radius: 14px;
 }
 
 .squad-pill:hover:not(:disabled) {
@@ -415,17 +403,33 @@
   color: var(--md-on-surface);
 }
 
-.squad-pill.active {
+/* Единая кнопка-переключатель База ⇄ Дроны в точном стиле .squad-pill. */
+.squad-pill.ctx-pill {
+  min-width: 102px;
+  font-variant-numeric: tabular-nums;
   background: rgba(168, 199, 250, 0.2);
   border-color: var(--md-primary);
   color: var(--md-primary);
   box-shadow: 0 2px 10px rgba(168, 199, 250, 0.16);
 }
 
-.squad-pill.active:hover:not(:disabled) {
+.squad-pill.ctx-pill:hover:not(:disabled) {
   background: rgba(168, 199, 250, 0.28);
   border-color: var(--md-primary);
   color: var(--md-primary);
+}
+
+.squad-pill.ctx-pill.is-drones {
+  background: rgba(255, 209, 102, 0.18);
+  border-color: #ffd166;
+  color: #ffd166;
+  box-shadow: 0 2px 10px rgba(255, 209, 102, 0.16);
+}
+
+.squad-pill.ctx-pill.is-drones:hover:not(:disabled) {
+  background: rgba(255, 209, 102, 0.26);
+  border-color: #ffd166;
+  color: #ffd166;
 }
 
 .squad-pill.combat.active {
@@ -446,6 +450,11 @@
   cursor: default;
 }
 
+/* Когда дронов 0, «База» всё равно активный режим — не приглушаем её как неактивную кнопку. */
+.squad-pill.ctx-pill:disabled {
+  opacity: 1;
+}
+
 /* --- Нижняя панель инструментов --- */
 .hud-bottom {
   position: absolute;
@@ -459,7 +468,7 @@
 .toolbar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   padding: 6px 8px;
   border-radius: 24px;
   background: rgba(31, 34, 39, 0.54);
@@ -637,8 +646,8 @@
 .panel-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.3px; white-space: nowrap; }
 .trophy-tint { color: var(--md-on-surface); }
 .lb-collapse-btn {
-  width: 26px;
-  height: 26px;
+  width: 30px;
+  height: 30px;
   border-radius: 10px;
   border: 1px solid var(--md-outline);
   background: rgba(40, 44, 50, 0.52);
@@ -688,9 +697,355 @@
   border-radius: 50%;
 }
 
-/* Адаптив для телефонов (экран <= 760px): статы — одна полоска во всю ширину сверху,
-   под ней слева компактный радар (72px, разворот в 144px по тапу), справа свёрнутый Топ. */
+/* Мобильный нижний док скрыт на десктопе (> 760px). */
+.mobile-dock {
+  display: none;
+}
+
+/* Адаптив для узких экранов (<= 760px): разделение только по ширине экрана.
+   Сверху — одна полоска статов, компактный радар и свёрнутый Топ;
+   снизу — единая .squad-bar и боковые свайп-вееры вместо .hud-bottom. */
 @media (max-width: 760px) {
+  .hud-bottom {
+    display: none;
+  }
+
+  .squad-bar {
+    position: fixed;
+    bottom: calc(var(--safe-bottom) + 12px);
+  }
+
+  .mobile-dock {
+    display: block;
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 20;
+  }
+
+  .mobile-fan-layer {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+  }
+
+  .mobile-fan-layer.is-sticky {
+    pointer-events: auto;
+  }
+
+  /* Постоянная обёртка веера: плавный GPU fade+scale вокруг центра орба без пересоздания DOM. */
+  .fan-group {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transform: scale(0.88);
+    visibility: hidden;
+    will-change: transform, opacity;
+    transition:
+      opacity 170ms var(--md-ease),
+      transform 170ms var(--md-ease),
+      visibility 0s linear 170ms;
+  }
+
+  .fan-group.is-open {
+    opacity: 1;
+    transform: scale(1);
+    visibility: visible;
+    transition:
+      opacity 210ms var(--md-ease),
+      transform 210ms var(--md-ease),
+      visibility 0s linear 0s;
+  }
+
+  /* Центральная плашка названия и цены: с микрозадержкой появления, чтобы не мелькать при быстром свайпе. */
+  .mobile-fan-hint {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--safe-bottom) + 236px);
+    transform: translateX(-50%);
+    min-width: 120px;
+    text-align: center;
+    padding: 5px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--md-outline-variant);
+    background: rgba(26, 28, 32, 0.88);
+    color: var(--md-on-surface);
+    box-shadow: var(--md-shadow-sm);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms var(--md-ease) 0s;
+  }
+
+  .mobile-fan-hint.is-visible {
+    opacity: 1;
+    transition: opacity 200ms var(--md-ease) 70ms;
+  }
+
+  /* Боковые кнопки (M3 Expressive): плавный переход формы, цвета и кроссфейд внутреннего слоя. */
+  .hud .corner-orb {
+    position: fixed;
+    bottom: calc(var(--safe-bottom) + 96px);
+    width: 54px;
+    height: 54px;
+    border-radius: 27px;
+    border: 1px solid var(--md-outline-variant);
+    background: rgba(26, 28, 32, 0.84);
+    color: var(--md-on-surface);
+    box-shadow: var(--md-shadow-sm);
+    display: block;
+    padding: 0;
+    pointer-events: auto;
+    touch-action: none;
+    cursor: pointer;
+    transition:
+      border-radius 240ms var(--md-ease),
+      transform 180ms var(--md-ease),
+      border-color 240ms var(--md-ease),
+      background-color 240ms var(--md-ease),
+      color 240ms var(--md-ease);
+  }
+
+  .corner-orb-left {
+    left: calc(var(--safe-left) + 12px);
+  }
+
+  .corner-orb-right {
+    right: calc(var(--safe-right) + 12px);
+  }
+
+  .hud .corner-orb:active {
+    transform: scale(0.95);
+    border-radius: 16px;
+  }
+
+  .hud .corner-orb.is-open,
+  .hud .corner-orb.has-tool {
+    border-radius: 16px;
+    border-color: var(--md-primary);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+  }
+
+  .hud .corner-orb.has-tool.tone-upgrade {
+    border-color: var(--md-success);
+    background: var(--md-success-container);
+    color: var(--md-on-success-container);
+  }
+
+  .hud .corner-orb.has-tool.tone-sell {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .hud .corner-orb.has-tool.tone-warp {
+    border-color: var(--md-secondary);
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+  }
+
+  .orb-stage {
+    position: relative;
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .orb-face {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    opacity: 1;
+    transition: opacity 220ms var(--md-ease);
+  }
+
+  .orb-face.is-entering,
+  .orb-face.is-leaving {
+    opacity: 0;
+  }
+
+  .orb-icon {
+    width: 22px;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .orb-face.has-label .orb-icon {
+    width: 19px;
+    height: 19px;
+  }
+
+  .orb-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .orb-label {
+    font-size: 9px;
+    font-weight: 600;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+
+  /* Плитки полувеера: единые спокойные токены .panel / .tool-btn; в квадрат морфится только .is-hovered. */
+  .hud .fan-item {
+    position: fixed;
+    width: 44px;
+    height: 44px;
+    margin: -22px 0 0 -22px;
+    border-radius: 22px;
+    border: 1px solid var(--md-outline);
+    background: rgba(26, 28, 32, 0.9);
+    color: var(--md-on-surface);
+    box-shadow: var(--md-shadow-sm);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    overflow: visible;
+    pointer-events: none;
+    touch-action: none;
+    cursor: pointer;
+    transition:
+      border-radius 180ms cubic-bezier(0.2, 0, 0, 1),
+      transform 180ms cubic-bezier(0.2, 0, 0, 1),
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .hud .fan-item::before {
+    content: none;
+  }
+
+  .fan-group.is-open .fan-item {
+    pointer-events: auto;
+  }
+
+  .hud .fan-item:active {
+    transform: scale(0.94);
+    border-radius: 14px;
+  }
+
+  /* Текущий активный инструмент остаётся круглым со спокойной акцентной рамкой — не сливается с hovered. */
+  .hud .fan-item.is-active {
+    border-color: var(--md-primary);
+    color: var(--md-primary);
+  }
+
+  .hud .fan-item.fan-upgrade.is-active {
+    border-color: var(--md-success);
+    color: var(--md-success);
+  }
+
+  .hud .fan-item.fan-sell.is-active {
+    border-color: var(--md-error);
+    color: var(--md-error);
+  }
+
+  .hud .fan-item.fan-warp.is-active {
+    border-color: var(--md-secondary);
+    color: var(--md-secondary);
+  }
+
+  /* M3 Expressive морфинг в квадрат + заливка .tool-btn.active — только у одного сектора под пальцем. */
+  .hud .fan-item.is-hovered {
+    border-radius: 14px;
+    transform: scale(1.12);
+    border-color: var(--md-primary);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    z-index: 2;
+  }
+
+  .hud .fan-item.fan-upgrade.is-hovered {
+    border-color: var(--md-success);
+    background: var(--md-success-container);
+    color: var(--md-on-success-container);
+  }
+
+  .hud .fan-item.fan-sell.is-hovered {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .hud .fan-item.fan-warp.is-hovered {
+    border-color: var(--md-secondary);
+    background: var(--md-secondary-container);
+    color: var(--md-on-secondary-container);
+  }
+
+  /* Недоступные плитки держат фон и контур .panel — приглушаются только иконка и подпись цены. */
+  .hud .fan-item.unaffordable {
+    background: rgba(26, 28, 32, 0.86);
+    border-color: var(--md-outline-variant);
+  }
+
+  .hud .fan-item.unaffordable .fan-svg {
+    opacity: 0.45;
+  }
+
+  .fan-svg {
+    width: 20px;
+    height: 20px;
+    display: block;
+    flex-shrink: 0;
+  }
+
+  /* Компактная пилюля цены по нижней кромке круглой плитки стройки. */
+  .fan-cost {
+    position: absolute;
+    bottom: -7px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 5px;
+    border-radius: 999px;
+    border: 1px solid var(--md-outline-variant);
+    background: var(--md-surface-container-lowest);
+    color: var(--md-on-surface-variant);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .hud .fan-item.unaffordable .fan-cost {
+    color: rgba(157, 163, 174, 0.55);
+  }
+
+  .hud .fan-item.is-active .fan-cost {
+    border-color: var(--md-primary);
+    color: var(--md-primary);
+  }
+
+  .hud .fan-item.is-hovered .fan-cost {
+    border-color: var(--md-primary);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+  }
+
+  #toast,
+  #confirm-bar {
+    bottom: calc(var(--safe-bottom) + 68px);
+  }
   .hud-top-left-stack { left: var(--safe-left); right: var(--safe-right); }
   .hud-top-left.hud-strip {
     width: 100%;
@@ -767,19 +1122,6 @@
 
   .lb-name {
     max-width: 68px;
-  }
-}
-
-@media (pointer: coarse) {
-  .lb-collapse-btn {
-    width: 30px;
-    height: 30px;
-  }
-}
-
-@media (hover: none) and (pointer: coarse) {
-  .tool-btn .hotkey {
-    display: none;
   }
 }
 
