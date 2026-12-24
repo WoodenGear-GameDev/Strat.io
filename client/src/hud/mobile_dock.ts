@@ -20,6 +20,11 @@ interface FanNode {
   btn: HTMLButtonElement;
   costEl: HTMLSpanElement | null;
   def: FanItemDef;
+  x: number;
+  y: number;
+  angleDeg: number;
+  pullX: number;
+  pullY: number;
 }
 
 interface FanGroup {
@@ -31,6 +36,12 @@ interface FanGroup {
 }
 
 const DEADZONE_PX = 28;
+// Единая физика тяги: кнопка едет за пальцем по всей длине резинки и сжимается в плотную точку (`ORB_MIN_SCALE`),
+// которая уходит под выбранный кружок (`z-index: 1 < 2`), а между кружками завершает конец линии.
+const ORB_MIN_SCALE = 0.26;
+const HOVER_PULL_PX = 5;
+const GUIDE_HINT_BUILD = "← Зажми и потяни";
+const GUIDE_HINT_ACT = "Зажми и потяни →";
 // Полный полувеер 180° (строго вверх–вниз от боковой кнопки):
 // Левый (5 плиток 44×44px, шаг ровно 45°), правый (4 плитки 44×44px, шаг ровно 60°).
 const BUILD_START_DEG = -90;
@@ -39,12 +50,13 @@ const ACT_START_DEG = -90;
 const ACT_END_DEG = -270;
 
 // Порядок по дуге: частые модули в центре под естественный свайп большого пальца, редкие по краям.
+// Цветовое кодирование по ресурсу: энергия (золотой `fan-energy`) vs эссенция (красный `fan-essence`).
 const BUILD_ITEMS: ReadonlyArray<FanItemDef> = [
-  { key: "tool:3", label: "Узел", hintName: "Узел", toolCode: 3 },
-  { key: "tool:0", label: "Ген", hintName: "Генератор", toolCode: 0 },
-  { key: "tool:1", label: "Турель", hintName: "Турель", toolCode: 1 },
-  { key: "tool:2", label: "Дроны", hintName: "Дроны", toolCode: 2 },
-  { key: "tool:4", label: "Движок", hintName: "Движок", toolCode: 4 },
+  { key: "tool:3", label: "Узел", hintName: "Узел", toolCode: 3, extraClass: "fan-essence" },
+  { key: "tool:0", label: "Ген", hintName: "Генератор", toolCode: 0, extraClass: "fan-energy" },
+  { key: "tool:1", label: "Турель", hintName: "Турель", toolCode: 1, extraClass: "fan-energy" },
+  { key: "tool:2", label: "Дроны", hintName: "Дроны", toolCode: 2, extraClass: "fan-energy" },
+  { key: "tool:4", label: "Движок", hintName: "Движок", toolCode: 4, extraClass: "fan-essence" },
 ];
 
 const ACT_ITEMS: ReadonlyArray<FanItemDef> = [
@@ -56,6 +68,7 @@ const ACT_ITEMS: ReadonlyArray<FanItemDef> = [
 
 /** Монтирует мобильные боковые вееры и возвращает функцию `sync(state)` для обновления из `HudBridge`. */
 export function mountMobileDock(actions: HudActions): (state: UiState) => void {
+  const mobileDock = document.getElementById("mobile-dock") as HTMLDivElement;
   const fanLayer = document.getElementById("mobile-fan-layer") as HTMLDivElement;
   const fanHint = document.getElementById("mobile-fan-hint") as HTMLDivElement;
   const squadBar = document.getElementById("squad-bar") as HTMLDivElement;
@@ -81,12 +94,27 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
   let prevBuildIconKey = "";
   let prevActIconKey = "";
 
-  // Создаём обе группы вееров один раз при старте — при открытии/закрытии меняется только `.is-open`.
+  // Создаём обе группы вееров, гнёзда и линию-стебель один раз при старте.
   const groups: Record<FanSide, FanGroup> = {
     build: createFanGroup("build", BUILD_ITEMS),
     act: createFanGroup("act", ACT_ITEMS),
   };
+  const sockets: Record<FanSide, HTMLDivElement> = {
+    build: createSocketEl(),
+    act: createSocketEl(),
+  };
+  const tetherEl = document.createElement("div");
+  tetherEl.className = "orb-tether";
+  tetherEl.setAttribute("aria-hidden", "true");
+  const flyerEl = document.createElement("div");
+  flyerEl.className = "orb-flyer";
+  flyerEl.setAttribute("aria-hidden", "true");
+  let captureCleanupTimer: number | null = null;
+  // Гнёзда и линия лежат в самом низу `#mobile-dock`, перелёт `.orb-flyer` — поверх орбов,
+  // а сами вееры в `fanLayer` (`z-index: 2`), чтобы перетаскиваемый орб (`z-index: 1`) уходил строго под кружки.
+  mobileDock.prepend(sockets.build, sockets.act, tetherEl);
   fanLayer.replaceChildren(groups.build.el, groups.act.el);
+  mobileDock.appendChild(flyerEl);
 
   // Прозрачный бэкдроп в sticky-режиме: тап мимо кнопок веера закрывает его без утечки на канвас.
   fanLayer.addEventListener("pointerdown", (e) => {
@@ -132,7 +160,7 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
       });
 
       el.appendChild(btn);
-      return { btn, costEl, def };
+      return { btn, costEl, def, x: 0, y: 0, angleDeg: 0, pullX: 0, pullY: 0 };
     });
 
     return { el, nodes, lastCx: -1, lastCy: -1, lastRadius: -1 };
@@ -153,13 +181,13 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
         // Часть мобильных браузеров отклоняет capture на синтетических событиях.
       }
       if (wasStickySameSide) {
-        const rect = orbEl.getBoundingClientRect();
-        orbCenterX = rect.left + rect.width * 0.5;
-        orbCenterY = rect.top + rect.height * 0.5;
+        orbCenterX = orbEl.offsetLeft + orbEl.offsetWidth * 0.5;
+        orbCenterY = orbEl.offsetTop + orbEl.offsetHeight * 0.5;
         setHovered(-1);
       } else {
         openFan(side, orbEl);
       }
+      orbEl.classList.add("is-dragging");
     });
 
     orbEl.addEventListener("pointermove", (e) => {
@@ -168,8 +196,11 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
       }
       const dx = e.clientX - orbCenterX;
       const dy = e.clientY - orbCenterY;
-      if (Math.hypot(dx, dy) < DEADZONE_PX) {
+      const dist = Math.hypot(dx, dy);
+
+      if (dist < DEADZONE_PX) {
         setHovered(-1);
+        updateOrbDrag(side, orbEl, dx, dy, dist, false);
         return;
       }
       moved = true;
@@ -184,6 +215,7 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
       const step = (endDeg - startDeg) / (count - 1);
       const idx = Math.max(0, Math.min(count - 1, Math.round((clamped - startDeg) / step)));
       setHovered(idx);
+      updateOrbDrag(side, orbEl, dx, dy, dist, true);
     });
 
     const onEnd = (e: PointerEvent): void => {
@@ -195,11 +227,17 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
       if (e.type === "pointerup" && moved && hoveredIdx >= 0 && openSide === side) {
         const node = groups[side].nodes[hoveredIdx];
         if (node) {
+          // Захватываем выбранный пункт: линия втягивается, а пункт физически летит в гнездо.
+          launchCaptureFlight(side, orbEl, node);
           activateItem(node.def);
+        } else {
+          resetOrbDrag(side, orbEl);
         }
-        closeFan();
+        closeFan(true);
         return;
       }
+
+      resetOrbDrag(side, orbEl);
 
       // Короткий тап без свайпа: первый тап открывает sticky-веер, второй тап по этой же кнопке
       // сбрасывает активный инструмент и закрывает веер (без привязки к таймеру).
@@ -211,6 +249,7 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
         }
         sticky = true;
         fanLayer.classList.add("is-sticky");
+        updateFanHint();
         return;
       }
 
@@ -221,10 +260,176 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
     orbEl.addEventListener("pointercancel", onEnd);
   }
 
+  function createSocketEl(): HTMLDivElement {
+    const el = document.createElement("div");
+    el.className = "orb-socket";
+    el.setAttribute("aria-hidden", "true");
+    return el;
+  }
+
+  function cancelCaptureFlight(): void {
+    if (captureCleanupTimer !== null) {
+      window.clearTimeout(captureCleanupTimer);
+      captureCleanupTimer = null;
+    }
+    flyerEl.className = "orb-flyer";
+    flyerEl.style.transform = "";
+    tetherEl.classList.remove("is-retracting");
+    orbBuild.classList.remove("is-waiting-capture", "is-receiving-capture");
+    orbAct.classList.remove("is-waiting-capture", "is-receiving-capture");
+    for (const side of ["build", "act"] as const) {
+      for (const node of groups[side].nodes) {
+        node.btn.classList.remove("is-captured");
+      }
+    }
+  }
+
+  /**
+   * Запускает обратную анимацию захвата:
+   * - пока пункт (`.orb-flyer`) летит в гнездо, сам `orbEl` скрыт (`.is-waiting-capture`),
+   *   а пунктирное гнездо остаётся видимым;
+   * - в момент стыковки в гнезде (`~170ms`) `orbEl` мягко проявляется, а `.orb-flyer` растворяется в нём.
+   */
+  function launchCaptureFlight(side: FanSide, orbEl: HTMLButtonElement, node: FanNode): void {
+    cancelCaptureFlight();
+
+    const stageEl = side === "build" ? orbBuildStage : orbActStage;
+    orbEl.classList.remove("is-dragging");
+    orbEl.classList.add("is-waiting-capture");
+    orbEl.style.transform = "";
+    stageEl.style.opacity = "";
+
+    // Прячем оригинал на дуге на время полёта, чтобы пункт не двоился.
+    node.btn.classList.add("is-captured");
+
+    // Резинка плавно втягивается обратно в гнездо синхронно с полётом пункта (`260ms`).
+    tetherEl.classList.add("is-retracting");
+    tetherEl.classList.remove("is-visible");
+    tetherEl.style.width = "0px";
+
+    // Клонируем иконку пункта в летающий дубликат на точной позиции подтянутой плитки.
+    const startX = node.x + node.pullX;
+    const startY = node.y + node.pullY;
+    const dxToOrb = orbCenterX - startX;
+    const dyToOrb = orbCenterY - startY;
+
+    flyerEl.className = node.def.extraClass
+      ? `orb-flyer ${node.def.extraClass} is-visible`
+      : "orb-flyer is-visible";
+    flyerEl.style.left = `${startX.toFixed(1)}px`;
+    flyerEl.style.top = `${startY.toFixed(1)}px`;
+    // Сам `.orb-flyer` имеет финальный размер 54×54 (как `.corner-orb`), а на дуге стартует с `scale(0.86)` (~46px).
+    flyerEl.style.transform = "translate3d(0px, 0px, 0) scale(0.86)";
+
+    const flyerLabel =
+      node.def.isTeleport && lastState && lastState.teleport_cost > 0
+        ? `${Math.round(lastState.teleport_cost)}Э`
+        : node.def.label;
+    const face = document.createElement("span");
+    face.className = "orb-face has-label";
+    const iconWrap = document.createElement("span");
+    iconWrap.className = "orb-icon";
+    const svgTpl = iconTemplates.get(node.def.key);
+    if (svgTpl) {
+      const svg = svgTpl.cloneNode(true) as SVGSVGElement;
+      svg.setAttribute("class", "orb-svg");
+      iconWrap.appendChild(svg);
+    }
+    const labelEl = document.createElement("span");
+    labelEl.className = "orb-label";
+    labelEl.textContent = flyerLabel;
+    face.append(iconWrap, labelEl);
+    flyerEl.replaceChildren(face);
+
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        orbEl.classList.remove("is-waiting-capture");
+        orbEl.classList.add("is-receiving-capture");
+        sockets[side].classList.remove("is-visible");
+        flyerEl.classList.add("is-flying");
+        // При прилёте в гнездо `scale(1)` даёт точное 1-в-1 совпадение с 54×54 `.corner-orb` (без искажения шрифта и рамки).
+        flyerEl.style.transform = `translate3d(${dxToOrb.toFixed(1)}px, ${dyToOrb.toFixed(1)}px, 0) scale(1)`;
+      });
+    });
+
+    captureCleanupTimer = window.setTimeout(() => {
+      cancelCaptureFlight();
+    }, 320);
+  }
+
+  /**
+   * Смещает угловую кнопку за пальцем на обеих сторонах:
+   * - кнопка резиново отрывается от гнезда и сжимается в компактную плотную шайбу (`ORB_MIN_SCALE`);
+   * - пока в deadzone, линия заканчивается ровно в центре шайбы;
+   * - при наведении на пункт линия дотягивается прямо до выбранного пункта (под кружком),
+   *   а шайба сидит на этой линии, не перекрывая плитки.
+   */
+  function updateOrbDrag(
+    side: FanSide,
+    orbEl: HTMLButtonElement,
+    dx: number,
+    dy: number,
+    dist: number,
+    engaged: boolean,
+  ): void {
+    const socket = sockets[side];
+    const stageEl = side === "build" ? orbBuildStage : orbActStage;
+    tetherEl.classList.remove("is-retracting");
+    if (dist < 2) {
+      orbEl.style.transform = "";
+      stageEl.style.opacity = "";
+      socket.classList.remove("is-visible");
+      tetherEl.classList.remove("is-visible", "is-engaged");
+      return;
+    }
+
+    socket.style.left = `${orbCenterX.toFixed(1)}px`;
+    socket.style.top = `${orbCenterY.toFixed(1)}px`;
+    socket.classList.add("is-visible");
+
+    // Кнопка и резинка (`.orb-tether`) — единое целое: оба конца намертво привязаны
+    // (гнездо ↔ центр перетаскиваемой кнопки) и следуют за пальцем абсолютно непрерывно, без дискретных скачков.
+    const reach = Math.max(1, groups[side].lastRadius - HOVER_PULL_PX);
+    const travel = Math.min(dist, reach);
+    const collapseT = travel / reach;
+    const scale = ORB_MIN_SCALE + (1 - ORB_MIN_SCALE) * (1 - collapseT * collapseT);
+
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const tx = nx * travel;
+    const ty = ny * travel;
+    orbEl.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+
+    // Иконка внутри остаётся чёткой в начале тяги и мягко гаснет во второй половине пути.
+    const stageOpacity = Math.max(0, 1 - Math.max(0, (collapseT - 0.35) / 0.45));
+    stageEl.style.opacity = stageOpacity.toFixed(3);
+
+    // Резинка всегда натянута строго от центра гнезда до текущей позиции кнопки.
+    const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+    tetherEl.style.left = `${orbCenterX.toFixed(1)}px`;
+    tetherEl.style.top = `${orbCenterY.toFixed(1)}px`;
+    tetherEl.style.width = `${travel.toFixed(1)}px`;
+    tetherEl.style.transform = `translateY(-50%) rotate(${angleDeg.toFixed(1)}deg)`;
+    tetherEl.classList.add("is-visible");
+    tetherEl.classList.toggle("is-engaged", engaged && hoveredIdx >= 0);
+  }
+
+  function resetOrbDrag(side: FanSide, orbEl: HTMLButtonElement): void {
+    const stageEl = side === "build" ? orbBuildStage : orbActStage;
+    orbEl.classList.remove("is-dragging");
+    orbEl.style.transform = "";
+    stageEl.style.opacity = "";
+    sockets[side].classList.remove("is-visible");
+    // При отмене резинка тоже плавно втягивается в 0 синхронно с возвратом кнопки.
+    tetherEl.classList.add("is-retracting");
+    tetherEl.classList.remove("is-visible", "is-engaged");
+    tetherEl.style.width = "0px";
+  }
+
   function layoutGroup(side: FanSide, orbEl: HTMLButtonElement): void {
-    const rect = orbEl.getBoundingClientRect();
-    orbCenterX = rect.left + rect.width * 0.5;
-    orbCenterY = rect.top + rect.height * 0.5;
+    // offsetLeft/offsetTop не зависят от текущего CSS transform, поэтому центр гнезда не дрейфует.
+    orbCenterX = orbEl.offsetLeft + orbEl.offsetWidth * 0.5;
+    orbCenterY = orbEl.offsetTop + orbEl.offsetHeight * 0.5;
 
     const radius =
       side === "build"
@@ -252,15 +457,29 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
     const step = (endDeg - startDeg) / (group.nodes.length - 1);
 
     group.nodes.forEach((node, i) => {
-      const rad = ((startDeg + step * i) * Math.PI) / 180;
-      const x = orbCenterX + Math.cos(rad) * radius;
-      const y = orbCenterY + Math.sin(rad) * radius;
+      const angleDeg = startDeg + step * i;
+      const rad = (angleDeg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      const x = orbCenterX + cos * radius;
+      const y = orbCenterY + sin * radius;
+      const pullX = -cos * HOVER_PULL_PX;
+      const pullY = -sin * HOVER_PULL_PX;
+      node.x = x;
+      node.y = y;
+      node.angleDeg = angleDeg;
+      node.pullX = pullX;
+      node.pullY = pullY;
       node.btn.style.left = `${x.toFixed(1)}px`;
       node.btn.style.top = `${y.toFixed(1)}px`;
+      // Вектор лёгкого притягивания выбранной плитки в сторону гнезда.
+      node.btn.style.setProperty("--pull-x", `${pullX.toFixed(1)}px`);
+      node.btn.style.setProperty("--pull-y", `${pullY.toFixed(1)}px`);
     });
   }
 
   function openFan(side: FanSide, orbEl: HTMLButtonElement): void {
+    cancelCaptureFlight();
     setHovered(-1);
     layoutGroup(side, orbEl);
 
@@ -277,12 +496,24 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
     orbAct.classList.toggle("is-open", side === "act");
     squadBar.classList.add("is-dimmed");
     fanLayer.setAttribute("aria-hidden", "false");
+    updateFanHint();
   }
 
-  function closeFan(): void {
-    setHovered(-1);
+  function closeFan(keepCaptureFlight = false): void {
+    // Сначала снимаем openSide, чтобы при закрытии плашка не перескакивала на «Зажми и потяни» во время fade-out.
+    const prevSide = openSide;
     openSide = null;
     sticky = false;
+    if (prevSide !== null && hoveredIdx >= 0 && hoveredIdx < groups[prevSide].nodes.length) {
+      groups[prevSide].nodes[hoveredIdx].btn.classList.remove("is-hovered");
+    }
+    hoveredIdx = -1;
+    fanHint.classList.remove("is-visible");
+
+    if (!keepCaptureFlight) {
+      resetOrbDrag("build", orbBuild);
+      resetOrbDrag("act", orbAct);
+    }
     groups.build.el.classList.remove("is-open");
     groups.build.el.setAttribute("aria-hidden", "true");
     groups.act.el.classList.remove("is-open");
@@ -311,17 +542,81 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
   }
 
   function updateFanHint(): void {
-    if (openSide === null || hoveredIdx < 0) {
+    if (openSide === null) {
       fanHint.classList.remove("is-visible");
       return;
     }
+
+    // Пока палец просто зажат в deadzone (ещё не sticky и не выбран пункт) — не показываем подсказку,
+    // чтобы при коротком тапе переход в sticky сразу открыл «Зажми и потяни» без 220ms задержки.
+    if (!sticky && hoveredIdx < 0) {
+      fanHint.classList.remove("is-visible");
+      return;
+    }
+
+    fanHint.classList.remove(
+      "is-guide",
+      "is-immediate",
+      "is-tooltip-left",
+      "is-tooltip-right",
+      "tone-energy",
+      "tone-essence",
+      "tone-upgrade",
+      "tone-sell",
+      "tone-warp",
+    );
+
+    // В sticky-режиме (открыли тапом) подсказка появляется сразу, без свайповой задержки 220ms.
+    if (sticky) {
+      fanHint.classList.add("is-immediate");
+    }
+
+    if (hoveredIdx < 0) {
+      const radius = groups[openSide].lastRadius;
+      setText(fanHint, openSide === "build" ? GUIDE_HINT_BUILD : GUIDE_HINT_ACT);
+      if (openSide === "build") {
+        // Прямо напротив левой кнопки сразу за дугой веера — в центре взгляда, стрелка указывает на кнопку.
+        fanHint.style.left = `${(orbCenterX + radius + 30).toFixed(1)}px`;
+        fanHint.style.top = `${orbCenterY.toFixed(1)}px`;
+        fanHint.classList.add("is-visible", "is-guide", "is-tooltip-right");
+      } else {
+        // Прямо напротив правой кнопки сразу за дугой веера — стрелка указывает на кнопку.
+        fanHint.style.left = `${(orbCenterX - radius - 22).toFixed(1)}px`;
+        fanHint.style.top = `${orbCenterY.toFixed(1)}px`;
+        fanHint.classList.add("is-visible", "is-guide", "is-tooltip-left");
+      }
+      return;
+    }
+
     const node = groups[openSide].nodes[hoveredIdx];
     if (!node) {
       fanHint.classList.remove("is-visible");
       return;
     }
+
     setText(fanHint, formatHintText(node.def, lastState));
-    fanHint.classList.add("is-visible");
+    if (node.def.extraClass === "fan-energy") {
+      fanHint.classList.add("tone-energy");
+    } else if (node.def.extraClass === "fan-essence") {
+      fanHint.classList.add("tone-essence");
+    } else if (node.def.extraClass === "fan-upgrade") {
+      fanHint.classList.add("tone-upgrade");
+    } else if (node.def.extraClass === "fan-sell") {
+      fanHint.classList.add("tone-sell");
+    } else if (node.def.extraClass === "fan-warp") {
+      fanHint.classList.add("tone-warp");
+    }
+
+    // Вариант 3 на обеих сторонах: плавающий тултип прямо рядом с выбранным кружком (внутрь к центру экрана).
+    if (openSide === "build") {
+      fanHint.style.left = `${(node.x + node.pullX + 32).toFixed(1)}px`;
+      fanHint.style.top = `${(node.y + node.pullY).toFixed(1)}px`;
+      fanHint.classList.add("is-visible", "is-tooltip-right");
+    } else {
+      fanHint.style.left = `${(node.x + node.pullX - 32).toFixed(1)}px`;
+      fanHint.style.top = `${(node.y + node.pullY).toFixed(1)}px`;
+      fanHint.classList.add("is-visible", "is-tooltip-left");
+    }
   }
 
   function isItemActive(def: FanItemDef, s: UiState | null): boolean {
@@ -395,6 +690,8 @@ export function mountMobileDock(actions: HudActions): (state: UiState) => void {
         ? BUILD_ITEMS.find((item) => item.toolCode === s.active_tool_code) ?? null
         : null;
     orbBuild.classList.toggle("has-tool", buildDef !== null);
+    orbBuild.classList.toggle("tone-energy", buildDef?.extraClass === "fan-energy");
+    orbBuild.classList.toggle("tone-essence", buildDef?.extraClass === "fan-essence");
     const nextBuildKey = buildDef ? buildDef.key : "default";
     if (nextBuildKey !== prevBuildIconKey) {
       const animate = prevBuildIconKey !== "";
