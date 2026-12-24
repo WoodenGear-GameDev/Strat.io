@@ -3,7 +3,8 @@
  * полигональные периметры баз, линии связи Узлов, 6 зданий, 3 дрона, Аттракторы, FX, туман войны
  * и проброс ввода в Rust. Ровно 1 вызов `engine.step_frame(dtSec)` на кадр возвращает весь `FrameView`.
  */
-import { type Application, Container, Graphics, Text } from "pixi.js";
+import { type Application, Container, Graphics, Text, UPDATE_PRIORITY } from "pixi.js";
+import type { FrameProfile } from "../hud/debug_overlay";
 import type {
   ArenaConfigView,
   BaseOverlayView,
@@ -36,6 +37,7 @@ export interface StageHandle {
   setActive(active: boolean): void;
   setOnOutgoing(callback: () => void): void;
   setOnHudDirty(callback: () => void): void;
+  setOnProfile(callback: ((p: FrameProfile) => void) | null): void;
   resetFx(): void;
 }
 
@@ -67,6 +69,10 @@ class GameStage implements StageHandle {
   private canvasRect: DOMRect | null = null;
   private onOutgoing: () => void = () => {};
   private onHudDirty: () => void = () => {};
+  private onProfile: ((p: FrameProfile) => void) | null = null;
+  private profileTickerBound = false;
+  private lastRenderEndMs = 0;
+  private pendingProfile: FrameProfile | null = null;
 
   constructor(
     private readonly app: Application,
@@ -116,6 +122,25 @@ class GameStage implements StageHandle {
 
   setOnHudDirty(callback: () => void): void {
     this.onHudDirty = callback;
+  }
+
+  setOnProfile(callback: ((p: FrameProfile) => void) | null): void {
+    this.onProfile = callback;
+    if (callback !== null && !this.profileTickerBound) {
+      this.profileTickerBound = true;
+      // Приоритет UTILITY выполняется сразу после встроенного app.render() (приоритет LOW).
+      this.app.ticker.add(
+        () => {
+          if (this.pendingProfile !== null) {
+            this.pendingProfile.pixi = performance.now() - this.lastRenderEndMs;
+            this.onProfile?.(this.pendingProfile);
+            this.pendingProfile = null;
+          }
+        },
+        undefined,
+        UPDATE_PRIORITY.UTILITY,
+      );
+    }
   }
 
   resetFx(): void {
@@ -208,7 +233,10 @@ class GameStage implements StageHandle {
   }
 
   private renderFrame(dtSec: number): void {
+    const prof = this.onProfile !== null;
+    const t0 = prof ? performance.now() : 0;
     const frame = this.engine.step_frame(dtSec);
+    const t1 = prof ? performance.now() : 0;
     if (frame.haptic_pulse) {
       this.onOutgoing();
       this.onHudDirty();
@@ -229,6 +257,7 @@ class GameStage implements StageHandle {
       this.hexSize,
       frame.anim_time,
     );
+    const t2 = prof ? performance.now() : 0;
 
     this.fxState.pushHitscanShots(frame.hitscan_shots);
     this.fxState.pushMeleeHits(frame.melee_hits, frame.drones);
@@ -247,6 +276,7 @@ class GameStage implements StageHandle {
     this.drawToolBadges(frame.tool_badges);
     drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
     drawDrones(this.dronesLayer, frame.drones, meleeOffsets, frame.anim_time);
+    const t3 = prof ? performance.now() : 0;
 
     this.fxLayer.clear();
     drawCrystals(this.fxLayer, frame.crystals, frame.anim_time);
@@ -278,6 +308,7 @@ class GameStage implements StageHandle {
         .stroke({ width: 3, color: 0x0e1013, alpha: 0.55 });
       drawProgressArc(this.hudFxLayer, x, y, 22, Math.max(0.05, progress), 3, 0xa8c7fa, 0.95);
     }
+    const t4 = prof ? performance.now() : 0;
 
     this.fogOverlay.draw(
       this.app.screen.width,
@@ -287,6 +318,28 @@ class GameStage implements StageHandle {
       zoom,
       frame.vision_circles,
     );
+
+    if (prof) {
+      const t5 = performance.now();
+      let hexes = 0;
+      for (const o of frame.base_overlays) {
+        hexes += o.hex_centers.length >> 1;
+      }
+      this.lastRenderEndMs = t5;
+      this.pendingProfile = {
+        wasm: t1 - t0,
+        base: t2 - t1,
+        drones: t3 - t2,
+        fx: t4 - t3,
+        fog: t5 - t4,
+        js: t5 - t0,
+        pixi: 0,
+        vis_b: frame.buildings.length,
+        vis_d: frame.drones.length,
+        vis_c: Math.floor(frame.vision_circles.length / 3),
+        hexes,
+      };
+    }
   }
 
   private drawBaseOverlays(overlays: ReadonlyArray<BaseOverlayView>, gridMode: number): void {

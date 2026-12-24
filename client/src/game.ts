@@ -152,12 +152,15 @@ async function initRuntime(): Promise<GameRuntime> {
   btnReconnect.addEventListener("click", respawnMatch);
 
   const engine = new ClientApp(app.screen.width, app.screen.height);
-  const debugOverlay = mountDebugOverlay(engine);
+  const debugOverlay = mountDebugOverlay(engine, app.canvas);
   if (debugOverlay !== null) {
     app.ticker.add((ticker) => debugOverlay.onFrame(ticker.deltaMS));
   }
   const arena = engine.arena_config();
   const stage = mountStage(app, engine, arena);
+  if (debugOverlay !== null) {
+    stage.setOnProfile((p) => debugOverlay.onFrameProfile(p));
+  }
   stage.setActive(false);
   const minimap = mountMinimap(minimapCanvas, arena);
   stage.setOnHudDirty(syncAll);
@@ -192,6 +195,15 @@ function flushOutgoing(): void {
 
 function syncAll(): void {
   if (!inMatch || !runtime) return;
+  if (runtime.debugOverlay !== null) {
+    const t0 = performance.now();
+    runtime.minimap.draw(runtime.engine.minimap());
+    const t1 = performance.now();
+    runtime.hudBridge.sync(runtime.engine.ui_state());
+    const t2 = performance.now();
+    runtime.debugOverlay.onHudSync(t1 - t0, t2 - t1);
+    return;
+  }
   runtime.minimap.draw(runtime.engine.minimap());
   runtime.hudBridge.sync(runtime.engine.ui_state());
 }

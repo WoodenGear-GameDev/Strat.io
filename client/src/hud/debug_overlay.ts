@@ -16,9 +16,44 @@ const NET_GAP_WARN_MS = 150;
 const SERVER_TICK_WARN_MS = 40;
 const SERVER_TPS_WARN = 18.5;
 
+export interface FrameProfile {
+  wasm: number;
+  base: number;
+  drones: number;
+  fx: number;
+  fog: number;
+  js: number;
+  pixi: number;
+  vis_b: number;
+  vis_d: number;
+  vis_c: number;
+  hexes: number;
+}
+
+interface MetricAcc {
+  sum: number;
+  max: number;
+}
+
+interface ProfileAccumulator {
+  frames: number;
+  wasm: MetricAcc;
+  base: MetricAcc;
+  drones: MetricAcc;
+  fx: MetricAcc;
+  fog: MetricAcc;
+  js: MetricAcc;
+  pixi: MetricAcc;
+  hudCount: number;
+  mm: MetricAcc;
+  hud: MetricAcc;
+}
+
 export interface DebugOverlayHandle {
   onConnect(): void;
   onFrame(deltaMs: number): void;
+  onFrameProfile(p: FrameProfile): void;
+  onHudSync(minimapMs: number, hudMs: number): void;
   onPacketIn(bytesLen: number, changed: boolean, bufferedAmount: number, nowMs: number): void;
   onOutgoingCmd(bufferedAmount: number, nowMs: number): void;
   onDisconnect(reason?: string): void;
@@ -39,7 +74,10 @@ export function isDebugEnabled(): boolean {
 }
 
 /** Монтирует кнопку `Save log` и запускает фоновую запись JSONL при `?dbg=1`, иначе возвращает `null`. */
-export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null {
+export function mountDebugOverlay(
+  engine: ClientApp,
+  canvas?: HTMLCanvasElement,
+): DebugOverlayHandle | null {
   if (!isDebugEnabled()) {
     return null;
   }
@@ -73,12 +111,17 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
     }
   }
 
+  const { glRenderer, glVendor } = readWebGlInfo(canvas);
   pushLine({
     type: "meta",
     iso: new Date().toISOString(),
     ua: navigator.userAgent,
     screen: `${window.innerWidth}x${window.innerHeight}`,
     dpr: window.devicePixelRatio || 1,
+    cores: navigator.hardwareConcurrency ?? null,
+    mem_gb: (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? null,
+    gl_renderer: glRenderer,
+    gl_vendor: glVendor,
     url: window.location.href,
   });
 
@@ -91,6 +134,8 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
   let bytesIn = 0;
   let snapCount = 0;
   let skippedWindow = 0;
+  const profAcc = createProfileAccumulator();
+  let lastProf: FrameProfile | null = null;
 
   let prevTick = 0;
   let prevSnapMs = 0;
@@ -130,6 +175,9 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
   });
 
   document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      lastProf = null;
+    }
     pushLine({
       type: "event",
       ts: wallTime(),
@@ -144,6 +192,7 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
     const elapsedSec = Math.max(0.001, (nowMs - windowStartMs) / 1000);
     if (hasPacket) {
       const d = engine.net_debug();
+      const prof = buildSampleProf(profAcc, lastProf);
       pushLine({
         type: "sample",
         t: relMs(nowMs),
@@ -176,6 +225,7 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
           fps: round1(d.fps),
           frame_max: round1(frameMaxMs),
         },
+        ...(prof ? { prof } : {}),
       });
     }
 
@@ -186,6 +236,7 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
     bytesIn = 0;
     snapCount = 0;
     skippedWindow = 0;
+    resetProfileAccumulator(profAcc);
   }, SAMPLE_INTERVAL_MS);
 
   return {
@@ -217,9 +268,28 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
             frame_ms: round1(deltaMs),
             fps: round1(d.fps),
             hidden: document.hidden,
+            ...(lastProf ? { prof: formatFrameProf(lastProf) } : {}),
           });
         }
       }
+    },
+
+    onFrameProfile(p: FrameProfile): void {
+      profAcc.frames += 1;
+      addMetric(profAcc.wasm, p.wasm);
+      addMetric(profAcc.base, p.base);
+      addMetric(profAcc.drones, p.drones);
+      addMetric(profAcc.fx, p.fx);
+      addMetric(profAcc.fog, p.fog);
+      addMetric(profAcc.js, p.js);
+      addMetric(profAcc.pixi, p.pixi);
+      lastProf = p;
+    },
+
+    onHudSync(minimapMs: number, hudMs: number): void {
+      profAcc.hudCount += 1;
+      addMetric(profAcc.mm, minimapMs);
+      addMetric(profAcc.hud, hudMs);
     },
 
     onPacketIn(bytesLen: number, _changed: boolean, bufferedAmount: number, nowMs: number): void {
@@ -325,6 +395,141 @@ export function mountDebugOverlay(engine: ClientApp): DebugOverlayHandle | null 
       });
     },
   };
+}
+
+function createMetricAcc(): MetricAcc {
+  return { sum: 0, max: 0 };
+}
+
+function createProfileAccumulator(): ProfileAccumulator {
+  return {
+    frames: 0,
+    wasm: createMetricAcc(),
+    base: createMetricAcc(),
+    drones: createMetricAcc(),
+    fx: createMetricAcc(),
+    fog: createMetricAcc(),
+    js: createMetricAcc(),
+    pixi: createMetricAcc(),
+    hudCount: 0,
+    mm: createMetricAcc(),
+    hud: createMetricAcc(),
+  };
+}
+
+function addMetric(acc: MetricAcc, value: number): void {
+  acc.sum += value;
+  if (value > acc.max) {
+    acc.max = value;
+  }
+}
+
+function resetMetric(acc: MetricAcc): void {
+  acc.sum = 0;
+  acc.max = 0;
+}
+
+function resetProfileAccumulator(acc: ProfileAccumulator): void {
+  acc.frames = 0;
+  resetMetric(acc.wasm);
+  resetMetric(acc.base);
+  resetMetric(acc.drones);
+  resetMetric(acc.fx);
+  resetMetric(acc.fog);
+  resetMetric(acc.js);
+  resetMetric(acc.pixi);
+  acc.hudCount = 0;
+  resetMetric(acc.mm);
+  resetMetric(acc.hud);
+}
+
+function buildSampleProf(
+  acc: ProfileAccumulator,
+  lastProf: FrameProfile | null,
+): Record<string, unknown> | null {
+  if (acc.frames === 0) {
+    return null;
+  }
+  const f = acc.frames;
+  const hc = acc.hudCount;
+  return {
+    avg: {
+      wasm: round1(acc.wasm.sum / f),
+      base: round1(acc.base.sum / f),
+      drones: round1(acc.drones.sum / f),
+      fx: round1(acc.fx.sum / f),
+      fog: round1(acc.fog.sum / f),
+      js: round1(acc.js.sum / f),
+      pixi: round1(acc.pixi.sum / f),
+      mm: hc > 0 ? round1(acc.mm.sum / hc) : 0,
+      hud: hc > 0 ? round1(acc.hud.sum / hc) : 0,
+    },
+    max: {
+      wasm: round1(acc.wasm.max),
+      base: round1(acc.base.max),
+      drones: round1(acc.drones.max),
+      fx: round1(acc.fx.max),
+      fog: round1(acc.fog.max),
+      js: round1(acc.js.max),
+      pixi: round1(acc.pixi.max),
+      mm: round1(acc.mm.max),
+      hud: round1(acc.hud.max),
+    },
+    ...(lastProf
+      ? {
+          scene: {
+            b: lastProf.vis_b,
+            d: lastProf.vis_d,
+            vc: lastProf.vis_c,
+            hex: lastProf.hexes,
+          },
+        }
+      : {}),
+  };
+}
+
+function formatFrameProf(p: FrameProfile): Record<string, number> {
+  return {
+    wasm: round1(p.wasm),
+    base: round1(p.base),
+    drones: round1(p.drones),
+    fx: round1(p.fx),
+    fog: round1(p.fog),
+    js: round1(p.js),
+    pixi: round1(p.pixi),
+    vis_b: p.vis_b,
+    vis_d: p.vis_d,
+    vis_c: p.vis_c,
+    hexes: p.hexes,
+  };
+}
+
+function readWebGlInfo(canvas?: HTMLCanvasElement): {
+  glRenderer: string | null;
+  glVendor: string | null;
+} {
+  if (!canvas) {
+    return { glRenderer: null, glVendor: null };
+  }
+  try {
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    if (!gl) {
+      return { glRenderer: null, glVendor: null };
+    }
+    const ext = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = ext
+      ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+      : gl.getParameter(gl.RENDERER);
+    const vendor = ext
+      ? gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)
+      : gl.getParameter(gl.VENDOR);
+    return {
+      glRenderer: typeof renderer === "string" ? renderer : null,
+      glVendor: typeof vendor === "string" ? vendor : null,
+    };
+  } catch {
+    return { glRenderer: null, glVendor: null };
+  }
 }
 
 function round1(value: number): number {
