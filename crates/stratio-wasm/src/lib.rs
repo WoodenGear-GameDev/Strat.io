@@ -202,19 +202,11 @@ impl ClientApp {
             }
         }
 
-        let render_origin = self.s.my_render_origin();
         if let Some((dx, dy)) = self.s.controls.move_direction() {
             let step = self.s.balance.world.camera_wasd_speed * dt;
             self.s.camera.pan_by_screen(-dx * step, -dy * step);
-            self.s.camera.step_follow(dt, render_origin, false, false);
-        } else {
-            self.s.camera.step_follow(
-                dt,
-                render_origin,
-                true,
-                !self.s.gesture.has_active(),
-            );
         }
+        self.s.camera.step_follow(dt, self.s.my_render_origin());
 
         views::frame_view(&mut self.s)
     }

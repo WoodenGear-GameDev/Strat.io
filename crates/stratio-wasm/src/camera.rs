@@ -51,6 +51,8 @@ pub struct Camera {
     glide: Option<CameraGlide>,
     /// Последняя известная 60 FPS позиция своей базы (для цели `GlideTarget::Base` и сопровождения при гравитации).
     base_origin: (f32, f32),
+    /// Сдвигалась ли камера вручную (`pan_by_screen`) с момента прошлого `step_follow`.
+    panned_this_frame: bool,
     /// Радиус круга арены, которым ограничен центр камеры.
     arena_radius: f32,
     /// Размер окна канваса в CSS-пикселях.
@@ -68,6 +70,7 @@ impl Camera {
             mode: CameraMode::Base,
             glide: None,
             base_origin: (0.0, 0.0),
+            panned_this_frame: false,
             arena_radius,
             view_w,
             view_h,
@@ -98,21 +101,14 @@ impl Camera {
     }
 
     /// Единый покадровый шаг камеры: `smoothstep`-перелёт или сопровождение базы при гравитации колец.
-    pub fn step_follow(
-        &mut self,
-        dt_sec: f32,
-        render_origin: (f32, f32),
-        follow_base_delta: bool,
-        allow_follow: bool,
-    ) {
+    pub fn step_follow(&mut self, dt_sec: f32, render_origin: (f32, f32)) {
+        // Забираем и сразу сбрасываем флаг ручного сдвига, чтобы он действовал ровно один кадр.
+        let panned = std::mem::take(&mut self.panned_this_frame);
         let base_dx = render_origin.0 - self.base_origin.0;
         let base_dy = render_origin.1 - self.base_origin.1;
         self.base_origin = render_origin;
 
         if let Some(mut g) = self.glide {
-            if !allow_follow {
-                return;
-            }
             let (tx, ty) = match g.target {
                 GlideTarget::Point(x, y) => (x, y),
                 GlideTarget::Base => self.base_origin,
@@ -134,8 +130,7 @@ impl Camera {
             self.glide = if t >= 1.0 { None } else { Some(g) };
             self.clamp_to_arena();
         } else if self.mode == CameraMode::Base
-            && follow_base_delta
-            && allow_follow
+            && !panned
             && (base_dx != 0.0 || base_dy != 0.0)
             && base_dx.hypot(base_dy) <= BASE_DELTA_MAX_PX
         {
@@ -152,6 +147,7 @@ impl Camera {
             self.mode = CameraMode::Base;
             self.glide = None;
             self.base_origin = origin;
+            self.panned_this_frame = false;
             self.x = origin.0;
             self.y = origin.1;
         }
@@ -174,8 +170,9 @@ impl Camera {
 
     /// Сдвигает камеру на экранное смещение перетаскивания `(dx_screen, dy_screen)` в пределах арены.
     pub fn pan_by_screen(&mut self, dx_screen: f32, dy_screen: f32) {
-        // Любой ручной пан прерывает активный автоперелёт камеры.
+        // Любой ручной пан прерывает активный автоперелёт камеры и подавляет сопровождение на этот кадр.
         self.glide = None;
+        self.panned_this_frame = true;
         self.x -= dx_screen / self.zoom;
         self.y -= dy_screen / self.zoom;
         self.clamp_to_arena();
