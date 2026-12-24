@@ -126,7 +126,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         base_overlays: arena_view::build_base_overlays(s),
         buildings: buildings::build_buildings(s),
         tool_badges: buildings::build_tool_badges(s),
-        mode_toast: build_mode_toast(s),
+        mode_toasts: build_mode_toasts(s),
         drones,
         attractors: build_attractors(s),
         crystals: build_crystals(s),
@@ -186,21 +186,27 @@ pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
     grid::unit_rhombus_vertices(Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0)).to_vec()
 }
 
-fn build_mode_toast(s: &ClientState) -> Option<ModeToastView> {
-    let toast = s.mode_toast.as_ref()?;
-    let b = s.pred.base.buildings().get(&toast.slot)?;
-    let origin = s.my_render_origin();
-    let (bx, by) = arena::slot_world_pos(origin.0, origin.1, toast.slot, s.balance.world.hex_size);
-    let r = s.balance.buildings.spec(b.kind).radius;
+fn build_mode_toasts(s: &ClientState) -> Vec<ModeToastView> {
     const FADE_SEC: f32 = 0.45;
-    Some(ModeToastView {
-        x: bx,
-        y: by - r - 12.0,
-        title: toast.title.clone(),
-        energy_cost: toast.energy_cost,
-        unit: toast.unit.to_string(),
-        alpha: (toast.remaining_sec / FADE_SEC).clamp(0.0, 1.0),
-    })
+    let origin = s.my_render_origin();
+    let hex_size = s.balance.world.hex_size;
+    let mut out = Vec::with_capacity(s.mode_toasts.len());
+    for toast in s.mode_toasts.iter().flatten() {
+        let Some(b) = s.pred.base.buildings().get(&toast.slot) else {
+            continue;
+        };
+        let (bx, by) = arena::slot_world_pos(origin.0, origin.1, toast.slot, hex_size);
+        let r = s.balance.buildings.spec(b.kind).radius;
+        out.push(ModeToastView {
+            x: bx,
+            y: by - r - 12.0,
+            title: toast.title.clone(),
+            energy_cost: toast.energy_cost,
+            unit: toast.unit.to_string(),
+            alpha: (toast.remaining_sec / FADE_SEC).clamp(0.0, 1.0),
+        });
+    }
+    out
 }
 
 fn build_arc(target: Option<(f32, f32)>, start: (f32, f32), forbidden_r: f32) -> Vec<f32> {

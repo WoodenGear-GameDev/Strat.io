@@ -82,7 +82,8 @@ class GameStage implements StageHandle {
   private readonly toolBadgeLayer = new Container();
   private readonly baseLabels = new Map<number, Text>();
   private readonly toolBadges: ToolBadgeNode[] = [];
-  private readonly modeToastNode: ModeToastNode;
+  private readonly modeToastLayer = new Container();
+  private readonly modeToastNodes: ModeToastNode[] = [];
   private readonly fogOverlay: FogOverlay;
   private readonly fxState = new FxState();
   private readonly unitHex: Float32Array;
@@ -120,14 +121,13 @@ class GameStage implements StageHandle {
       this.fxLayer,
       this.labelsLayer,
     );
-    this.modeToastNode = createModeToastNode();
     this.topWorld.addChild(
       borderLayer,
       this.attractorsLayer,
       this.routeLayer,
       this.hoverLayer,
       this.toolBadgeLayer,
-      this.modeToastNode.wrap,
+      this.modeToastLayer,
     );
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
@@ -305,7 +305,7 @@ class GameStage implements StageHandle {
 
     this.drawHover(frame.hover);
     this.drawToolBadges(frame.tool_badges);
-    this.drawModeToast(frame.mode_toast);
+    this.drawModeToasts(frame.mode_toasts);
     drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
     drawDrones(
       this.dronesSprites,
@@ -567,45 +567,54 @@ class GameStage implements StageHandle {
     }
   }
 
-  private drawModeToast(toast: ModeToastView | null | undefined): void {
-    const node = this.modeToastNode;
-    if (!toast) {
-      node.wrap.visible = false;
-      return;
+  private drawModeToasts(toasts: ModeToastView[]): void {
+    for (let i = 0; i < toasts.length; i++) {
+      let node = this.modeToastNodes[i];
+      if (!node) {
+        node = createModeToastNode();
+        this.modeToastLayer.addChild(node.wrap);
+        this.modeToastNodes.push(node);
+      }
+
+      const toast = toasts[i];
+      node.wrap.visible = true;
+      node.wrap.position.set(toast.x, toast.y);
+      node.wrap.alpha = toast.alpha;
+
+      const c = toast.energy_cost;
+      const costNum = Number.isInteger(c) ? String(c) : c.toFixed(1).replace(/\.0$/, "");
+      const titleStr = `${toast.title} ·`;
+      const costStr = `${costNum}${toast.unit}`;
+      const sig = `${titleStr}|${costStr}`;
+      if (node.sig !== sig) {
+        node.sig = sig;
+        node.titleText.text = titleStr;
+        node.costText.text = costStr;
+
+        const padX = 9;
+        const gap = 4;
+        const boltW = 8;
+        const pillH = 22;
+        const titleW = node.titleText.width;
+        const costW = node.costText.width;
+        const totalW = padX * 2 + titleW + gap + boltW + 2 + costW;
+        const left = -totalW * 0.5;
+        const centerY = -pillH * 0.5;
+
+        node.bg.clear();
+        node.bg
+          .roundRect(left, -pillH, totalW, pillH, pillH * 0.5)
+          .fill({ color: 0x1a1c20, alpha: 0.94 })
+          .stroke({ width: 1, color: 0x2d323b, alpha: 1 });
+
+        node.titleText.position.set(left + padX, centerY);
+        node.bolt.position.set(left + padX + titleW + gap, centerY);
+        node.costText.position.set(left + padX + titleW + gap + boltW + 2, centerY);
+      }
     }
-    node.wrap.visible = true;
-    node.wrap.position.set(toast.x, toast.y);
-    node.wrap.alpha = toast.alpha;
 
-    const c = toast.energy_cost;
-    const costNum = Number.isInteger(c) ? String(c) : c.toFixed(1).replace(/\.0$/, "");
-    const titleStr = `${toast.title} ·`;
-    const costStr = `${costNum}${toast.unit}`;
-    const sig = `${titleStr}|${costStr}`;
-    if (node.sig !== sig) {
-      node.sig = sig;
-      node.titleText.text = titleStr;
-      node.costText.text = costStr;
-
-      const padX = 9;
-      const gap = 4;
-      const boltW = 8;
-      const pillH = 22;
-      const titleW = node.titleText.width;
-      const costW = node.costText.width;
-      const totalW = padX * 2 + titleW + gap + boltW + 2 + costW;
-      const left = -totalW * 0.5;
-      const centerY = -pillH * 0.5;
-
-      node.bg.clear();
-      node.bg
-        .roundRect(left, -pillH, totalW, pillH, pillH * 0.5)
-        .fill({ color: 0x1a1c20, alpha: 0.94 })
-        .stroke({ width: 1, color: 0x2d323b, alpha: 1 });
-
-      node.titleText.position.set(left + padX, centerY);
-      node.bolt.position.set(left + padX + titleW + gap, centerY);
-      node.costText.position.set(left + padX + titleW + gap + boltW + 2, centerY);
+    for (let i = toasts.length; i < this.modeToastNodes.length; i++) {
+      this.modeToastNodes[i].wrap.visible = false;
     }
   }
 

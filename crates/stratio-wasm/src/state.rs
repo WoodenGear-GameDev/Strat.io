@@ -47,7 +47,8 @@ pub struct ClientState {
     pub controls: ControlsState,
     pub smoother: VisualSmoother,
     pub toast: Option<(String, f32)>,
-    pub mode_toast: Option<ModeToastState>,
+    /// По одному перезаписываемому слоту на тип здания: `[0]` — Турель, `[1]` — Казарма.
+    pub mode_toasts: [Option<ModeToastState>; 2],
     pub fps: f32,
 }
 
@@ -74,7 +75,7 @@ impl ClientState {
             controls: ControlsState::new(),
             smoother: VisualSmoother::default(),
             toast: None,
-            mode_toast: None,
+            mode_toasts: [None, None],
             fps: 60.0,
         };
         tactics::rebuild_vision_cache(&mut s);
@@ -95,7 +96,7 @@ impl ClientState {
         self.controls.clear();
         self.smoother.clear();
         self.toast = None;
-        self.mode_toast = None;
+        self.mode_toasts = [None, None];
         self.camera.set_base_origin((0.0, 0.0), true);
         tactics::rebuild_vision_cache(self);
     }

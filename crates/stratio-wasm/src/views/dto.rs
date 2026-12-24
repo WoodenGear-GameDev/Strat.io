@@ -189,7 +189,7 @@ pub struct FrameView {
     pub base_overlays: Vec<BaseOverlayView>,
     pub buildings: Vec<BuildingView>,
     pub tool_badges: Vec<ToolBadgeView>,
-    pub mode_toast: Option<ModeToastView>,
+    pub mode_toasts: Vec<ModeToastView>,
     pub drones: Vec<DroneView>,
     pub attractors: Vec<AttractorView>,
     pub crystals: Vec<CrystalView>,

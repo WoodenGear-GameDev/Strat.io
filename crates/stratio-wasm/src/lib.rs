@@ -14,6 +14,7 @@ mod tactics;
 mod tools;
 mod views;
 
+use stratio_types::BuildingKind;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use hud_view::UiState;
@@ -473,6 +474,9 @@ impl ClientApp {
         if ok {
             if tool == EditTool::Upgrade && slot == tactics::hq_slot() {
                 tactics::on_hq_upgraded(&mut self.s);
+            }
+            if matches!(tool, EditTool::Build(BuildingKind::Barracks | BuildingKind::Turret)) {
+                tactics::show_building_mode_toast(&mut self.s, slot);
             }
             tactics::maybe_show_unlock_hint(&mut self.s, slot, tool);
         }

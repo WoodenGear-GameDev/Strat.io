@@ -522,10 +522,12 @@ pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
             s.toast = None;
         }
     }
-    if let Some(ref mut toast) = s.mode_toast {
-        toast.remaining_sec -= dt;
-        if toast.remaining_sec <= 0.0 {
-            s.mode_toast = None;
+    for slot in &mut s.mode_toasts {
+        if let Some(toast) = slot {
+            toast.remaining_sec -= dt;
+            if toast.remaining_sec <= 0.0 {
+                *slot = None;
+            }
         }
     }
     if let Some(ref mut hint) = s.unlock_hint {
@@ -709,6 +711,53 @@ pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool 
     ok
 }
 
+/// Показывает пилюлю режима и стоимости над Турелью или Казармой,
+/// перезаписывая предыдущую табличку того же типа здания.
+pub fn show_building_mode_toast(s: &mut ClientState, slot: SlotId) {
+    let Some(b) = s.pred.base.buildings().get(&slot) else {
+        return;
+    };
+    match b.kind {
+        BuildingKind::Turret => {
+            let Some(t_mode) = b.turret_mode() else {
+                return;
+            };
+            let name = match t_mode {
+                TurretMode::Autocannon => "Пулемёт",
+                TurretMode::Plasma => "Плазма",
+                TurretMode::Siege => "Осадная",
+            };
+            let energy_cost = s.balance.combat.turret_level_stats(t_mode, b.level).shot_cost;
+            s.mode_toasts[0] = Some(ModeToastState {
+                slot,
+                title: name.to_string(),
+                energy_cost,
+                unit: "/выстр",
+                remaining_sec: MODE_TOAST_DURATION_SEC,
+            });
+        }
+        BuildingKind::Barracks => {
+            let Some(kind) = b.barracks_drone() else {
+                return;
+            };
+            let name = match kind {
+                DroneKind::Raider => "Рейдер",
+                DroneKind::Shooter => "Стрелок",
+                DroneKind::Titan => "Титан",
+            };
+            let energy_cost = s.balance.drones.spec(kind).cost;
+            s.mode_toasts[1] = Some(ModeToastState {
+                slot,
+                title: name.to_string(),
+                energy_cost,
+                unit: "/дрон",
+                remaining_sec: MODE_TOAST_DURATION_SEC,
+            });
+        }
+        _ => {}
+    }
+}
+
 fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> bool {
     let Some(kind) = DroneKind::from_u8(kind_code) else {
         return false;
@@ -725,19 +774,7 @@ fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> 
     .is_ok()
     {
         s.net.queue_base_action(action);
-        let name = match kind {
-            DroneKind::Raider => "Рейдер",
-            DroneKind::Shooter => "Стрелок",
-            DroneKind::Titan => "Титан",
-        };
-        let energy_cost = s.balance.drones.spec(kind).cost;
-        s.mode_toast = Some(ModeToastState {
-            slot,
-            title: name.to_string(),
-            energy_cost,
-            unit: "/дрон",
-            remaining_sec: MODE_TOAST_DURATION_SEC,
-        });
+        show_building_mode_toast(s, slot);
         true
     } else {
         false
@@ -760,20 +797,7 @@ fn set_turret_mode_slot(s: &mut ClientState, slot: SlotId, mode: u8) -> bool {
     .is_ok()
     {
         s.net.queue_base_action(action);
-        let level = s.pred.base.buildings().get(&slot).map(|b| b.level).unwrap_or(2);
-        let name = match t_mode {
-            TurretMode::Autocannon => "Пулемёт",
-            TurretMode::Plasma => "Плазма",
-            TurretMode::Siege => "Осадная",
-        };
-        let energy_cost = s.balance.combat.turret_level_stats(t_mode, level).shot_cost;
-        s.mode_toast = Some(ModeToastState {
-            slot,
-            title: name.to_string(),
-            energy_cost,
-            unit: "/выстр",
-            remaining_sec: MODE_TOAST_DURATION_SEC,
-        });
+        show_building_mode_toast(s, slot);
         true
     } else {
         false
