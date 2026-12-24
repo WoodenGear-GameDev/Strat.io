@@ -14,11 +14,13 @@ use stratio_types::{
 
 use crate::input::TapEvent;
 use crate::net::{SquadCmd, TeleportState};
-use crate::state::ClientState;
+use crate::state::{ClientState, ModeToastState};
 use crate::tools::{self, EditTool, InteractionMode};
 
 /// Длительность показа тоста ошибки (`ActionError`) в секундах.
 const TOAST_DURATION_SEC: f32 = 2.6;
+/// Длительность показа пилюли смены режима здания в секундах.
+const MODE_TOAST_DURATION_SEC: f32 = 2.2;
 /// Длительность показа подсказки первого открытия в матче в секундах.
 const UNLOCK_HINT_DURATION_SEC: f32 = 4.0;
 /// Коэффициент EMA-сглаживания счётчика FPS для отладочной панели `DBG`.
@@ -519,6 +521,12 @@ pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
             s.toast = None;
         }
     }
+    if let Some(ref mut toast) = s.mode_toast {
+        toast.remaining_sec -= dt;
+        if toast.remaining_sec <= 0.0 {
+            s.mode_toast = None;
+        }
+    }
     if let Some((_, ref mut rem)) = s.unlock_hint {
         *rem -= dt;
         if *rem <= 0.0 {
@@ -700,6 +708,19 @@ fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> 
     .is_ok()
     {
         s.net.queue_base_action(action);
+        let name = match kind {
+            DroneKind::Raider => "Рейдер",
+            DroneKind::Shooter => "Стрелок",
+            DroneKind::Titan => "Титан",
+        };
+        let energy_cost = s.balance.drones.spec(kind).cost;
+        s.mode_toast = Some(ModeToastState {
+            slot,
+            title: name.to_string(),
+            energy_cost,
+            unit: "/дрон",
+            remaining_sec: MODE_TOAST_DURATION_SEC,
+        });
         true
     } else {
         false
@@ -722,6 +743,20 @@ fn set_turret_mode_slot(s: &mut ClientState, slot: SlotId, mode: u8) -> bool {
     .is_ok()
     {
         s.net.queue_base_action(action);
+        let level = s.pred.base.buildings().get(&slot).map(|b| b.level).unwrap_or(2);
+        let name = match t_mode {
+            TurretMode::Autocannon => "Пулемёт",
+            TurretMode::Plasma => "Плазма",
+            TurretMode::Siege => "Осадная",
+        };
+        let energy_cost = s.balance.combat.turret_level_stats(t_mode, level).shot_cost;
+        s.mode_toast = Some(ModeToastState {
+            slot,
+            title: name.to_string(),
+            energy_cost,
+            unit: "/выстр",
+            remaining_sec: MODE_TOAST_DURATION_SEC,
+        });
         true
     } else {
         false

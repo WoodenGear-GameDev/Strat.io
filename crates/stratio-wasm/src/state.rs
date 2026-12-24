@@ -4,6 +4,7 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::vision::VisionArea;
+use stratio_types::SlotId;
 
 use crate::camera::Camera;
 use crate::input::{ControlsState, GestureTracker};
@@ -11,6 +12,15 @@ use crate::net::{NetClient, PredictedState};
 use crate::smoothing::VisualSmoother;
 use crate::tactics;
 use crate::tools::InteractionMode;
+
+/// Кратковременное не-ошибочное уведомление при переключении режима здания (Казарма / Турель).
+pub struct ModeToastState {
+    pub slot: SlotId,
+    pub title: String,
+    pub energy_cost: f32,
+    pub unit: &'static str,
+    pub remaining_sec: f32,
+}
 
 /// Единое состояние браузерного клиента.
 pub struct ClientState {
@@ -29,6 +39,7 @@ pub struct ClientState {
     pub controls: ControlsState,
     pub smoother: VisualSmoother,
     pub toast: Option<(String, f32)>,
+    pub mode_toast: Option<ModeToastState>,
     pub fps: f32,
 }
 
@@ -54,6 +65,7 @@ impl ClientState {
             controls: ControlsState::new(),
             smoother: VisualSmoother::default(),
             toast: None,
+            mode_toast: None,
             fps: 60.0,
         };
         tactics::rebuild_vision_cache(&mut s);
@@ -73,6 +85,7 @@ impl ClientState {
         self.controls.clear();
         self.smoother.clear();
         self.toast = None;
+        self.mode_toast = None;
         self.camera.set_base_origin((0.0, 0.0), true);
         tactics::rebuild_vision_cache(self);
     }

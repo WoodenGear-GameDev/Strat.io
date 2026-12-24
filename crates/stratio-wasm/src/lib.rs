@@ -309,7 +309,19 @@ impl ClientApp {
             }
             return false;
         }
-        brush_world.is_some_and(|(wx, wy)| self.apply_brush_point(wx, wy, true))
+        if let Some((wx, wy)) = brush_world {
+            if self.apply_brush_point(wx, wy, true) {
+                return true;
+            }
+            if matches!(self.s.mode.edit_tool(), Some(EditTool::Upgrade | EditTool::Repair))
+                && tactics::has_mode_carousel_at(&self.s, wx, wy)
+            {
+                self.s.mode = InteractionMode::neutral();
+                self.s.gesture.on_cancel(id);
+                return tactics::cycle_building_mode_at(&mut self.s, wx, wy);
+            }
+        }
+        false
     }
 
     pub fn pointer_move(&mut self, id: i32, sx: f32, sy: f32) -> bool {

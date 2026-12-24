@@ -10,6 +10,7 @@ import type {
   BaseOverlayView,
   ClientApp,
   HoverSnapView,
+  ModeToastView,
   ToolBadgeView,
 } from "../wasm-pkg/stratio_wasm";
 import { drawBuildings } from "./buildings";
@@ -27,11 +28,21 @@ const HOVER_UPGRADE = 0x34e5b5;
 const HOVER_SELL = 0xff7a92;
 const BADGE_ENERGY_COLOR = 0xfbbf24;
 const BADGE_ESSENCE_COLOR = 0xf87171;
+const MODE_TOAST_ENERGY_COLOR = 0xe8c584;
 
 interface ToolBadgeNode {
   wrap: Container;
   energyText: Text;
   essenceText: Text;
+}
+
+interface ModeToastNode {
+  wrap: Container;
+  bg: Graphics;
+  titleText: Text;
+  bolt: Graphics;
+  costText: Text;
+  sig: string;
 }
 
 interface TerritoryNode {
@@ -71,6 +82,7 @@ class GameStage implements StageHandle {
   private readonly toolBadgeLayer = new Container();
   private readonly baseLabels = new Map<number, Text>();
   private readonly toolBadges: ToolBadgeNode[] = [];
+  private readonly modeToastNode: ModeToastNode;
   private readonly fogOverlay: FogOverlay;
   private readonly fxState = new FxState();
   private readonly unitHex: Float32Array;
@@ -108,12 +120,14 @@ class GameStage implements StageHandle {
       this.fxLayer,
       this.labelsLayer,
     );
+    this.modeToastNode = createModeToastNode();
     this.topWorld.addChild(
       borderLayer,
       this.attractorsLayer,
       this.routeLayer,
       this.hoverLayer,
       this.toolBadgeLayer,
+      this.modeToastNode.wrap,
     );
     app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
     this.bindEvents();
@@ -291,6 +305,7 @@ class GameStage implements StageHandle {
 
     this.drawHover(frame.hover);
     this.drawToolBadges(frame.tool_badges);
+    this.drawModeToast(frame.mode_toast);
     drawRouteArcs(this.routeLayer, frame.squad_arc, frame.base_arc);
     drawDrones(
       this.dronesSprites,
@@ -552,6 +567,48 @@ class GameStage implements StageHandle {
     }
   }
 
+  private drawModeToast(toast: ModeToastView | null | undefined): void {
+    const node = this.modeToastNode;
+    if (!toast) {
+      node.wrap.visible = false;
+      return;
+    }
+    node.wrap.visible = true;
+    node.wrap.position.set(toast.x, toast.y);
+    node.wrap.alpha = toast.alpha;
+
+    const c = toast.energy_cost;
+    const costNum = Number.isInteger(c) ? String(c) : c.toFixed(1).replace(/\.0$/, "");
+    const titleStr = `${toast.title} ·`;
+    const costStr = `${costNum}${toast.unit}`;
+    const sig = `${titleStr}|${costStr}`;
+    if (node.sig !== sig) {
+      node.sig = sig;
+      node.titleText.text = titleStr;
+      node.costText.text = costStr;
+
+      const padX = 9;
+      const gap = 4;
+      const boltW = 8;
+      const pillH = 22;
+      const titleW = node.titleText.width;
+      const costW = node.costText.width;
+      const totalW = padX * 2 + titleW + gap + boltW + 2 + costW;
+      const left = -totalW * 0.5;
+      const centerY = -pillH * 0.5;
+
+      node.bg.clear();
+      node.bg
+        .roundRect(left, -pillH, totalW, pillH, pillH * 0.5)
+        .fill({ color: 0x1a1c20, alpha: 0.94 })
+        .stroke({ width: 1, color: 0x2d323b, alpha: 1 });
+
+      node.titleText.position.set(left + padX, centerY);
+      node.bolt.position.set(left + padX + titleW + gap, centerY);
+      node.costText.position.set(left + padX + titleW + gap + boltW + 2, centerY);
+    }
+  }
+
   private drawHover(snap: HoverSnapView | null | undefined): void {
     const g = this.hoverLayer;
     g.clear();
@@ -708,4 +765,48 @@ function makeBadgeText(fill: number): Text {
   });
   t.anchor.set(0.5, 0.5);
   return t;
+}
+
+function createModeToastNode(): ModeToastNode {
+  const wrap = new Container();
+  wrap.visible = false;
+
+  const bg = new Graphics();
+  const titleText = new Text({
+    text: "",
+    style: {
+      fontFamily: "Inter, system-ui, sans-serif",
+      fontSize: 11,
+      fontWeight: "600",
+      fill: 0xe3e5e8,
+    },
+  });
+  titleText.anchor.set(0, 0.5);
+
+  // Компактная векторная молния энергии (масштаб ~8×11 px, центрирована по Y).
+  const bolt = new Graphics();
+  bolt
+    .poly([
+      4.5, -5.5,
+      0.0, 0.8,
+      3.4, 0.8,
+      2.6, 5.5,
+      8.0, -0.8,
+      4.6, -0.8,
+    ])
+    .fill({ color: MODE_TOAST_ENERGY_COLOR });
+
+  const costText = new Text({
+    text: "",
+    style: {
+      fontFamily: "Inter, system-ui, sans-serif",
+      fontSize: 11,
+      fontWeight: "600",
+      fill: MODE_TOAST_ENERGY_COLOR,
+    },
+  });
+  costText.anchor.set(0, 0.5);
+
+  wrap.addChild(bg, titleText, bolt, costText);
+  return { wrap, bg, titleText, bolt, costText, sig: "" };
 }
