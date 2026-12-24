@@ -46,6 +46,9 @@ pub enum GameCommand {
         x: f32,
         y: f32,
     },
+    SetTeleportAim {
+        active: bool,
+    },
 }
 
 /// Исполняет одну команду `GameCommand` от имени участника `player_id`.
@@ -94,6 +97,11 @@ pub fn apply_command(
                 return Err(ActionError::InvalidSlot);
             }
             movement::start_teleport(&mut world.bases, &world.drones.items, player_id, x, y, balance)
+        }
+        GameCommand::SetTeleportAim { active } => {
+            world.bases.get_mut(&player_id).ok_or(ActionError::InvalidSlot)?.teleport_aiming =
+                active;
+            Ok(())
         }
     }
 }

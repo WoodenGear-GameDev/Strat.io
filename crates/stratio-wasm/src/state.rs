@@ -41,6 +41,7 @@ pub struct ClientState {
     pub pending_haptic: bool,
     pub seen_unlock_hints: u8,
     pub unlock_hint: Option<UnlockHintState>,
+    pub sent_teleport_aim: bool,
     pub vision_cache: Vec<VisionArea>,
     pub gesture: GestureTracker,
     pub controls: ControlsState,
@@ -67,6 +68,7 @@ impl ClientState {
             pending_haptic: false,
             seen_unlock_hints: 0,
             unlock_hint: None,
+            sent_teleport_aim: false,
             vision_cache: Vec::new(),
             gesture: GestureTracker::new(),
             controls: ControlsState::new(),
@@ -88,6 +90,7 @@ impl ClientState {
         self.pending_haptic = false;
         self.seen_unlock_hints = 0;
         self.unlock_hint = None;
+        self.sent_teleport_aim = false;
         self.gesture.clear();
         self.controls.clear();
         self.smoother.clear();

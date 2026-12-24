@@ -22,8 +22,8 @@ pub(crate) fn step_barracks_for_base(
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
-    // Во время зарядки Гиперпрыжка казармы базы на паузе (таймеры и спавн остановлены).
-    if dt_sec <= 0.0 || base.motion.is_teleporting() {
+    // Во время прицеливания или зарядки Гиперпрыжка казармы базы на паузе.
+    if dt_sec <= 0.0 || base.is_energy_paused() {
         return;
     }
 

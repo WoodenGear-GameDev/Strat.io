@@ -7,7 +7,7 @@ use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, TurretMode};
 use crate::snapshot::WorldSnapshot;
 
 /// Текущая версия сетевого протокола (сверяется при `Join` для защиты от устаревшего клиента).
-pub const PROTOCOL_VERSION: u16 = 12;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// Компактная сводка времени тика и нагрузки сервера за последнюю секунду (для `?dbg=1`).
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -82,6 +82,8 @@ pub enum ClientMsg {
     },
     /// Старт зарядки Гиперпрыжка (`1.05` с) в точку `(x, y)` с номером `seq` для предикта.
     BaseTeleport { seq: u32, x: f32, y: f32 },
+    /// Включение/выключение режима прицеливания Гиперпрыжка (пауза турелей и казарм на сервере).
+    SetTeleportAim { seq: u32, active: bool },
     /// Замер задержки (RTT) до сервера.
     Ping { client_ts_ms: u32 },
 }

@@ -59,6 +59,7 @@ pub(crate) fn start_teleport(
     }
 
     base_mut.combat.shield = BaseShield::None;
+    base_mut.teleport_aiming = false;
     base_mut.motion = BaseMotion::Teleporting {
         target_x: to_x,
         target_y: to_y,

@@ -295,6 +295,15 @@ impl NetClient {
         self.push_raw(&ClientMsg::BaseTeleport { seq, x, y });
     }
 
+    pub fn send_teleport_aim(&mut self, active: bool) {
+        if !self.is_active() {
+            return;
+        }
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.push_raw(&ClientMsg::SetTeleportAim { seq, active });
+    }
+
     pub fn on_server_packet(
         &mut self,
         bytes: &[u8],

@@ -71,7 +71,19 @@ impl ClientApp {
         self.s.net.on_disconnect(&self.s.balance);
     }
 
+    fn sync_teleport_aim(&mut self) {
+        if !self.s.net.is_active() {
+            return;
+        }
+        let active = self.s.mode.is_teleport_mode();
+        if active != self.s.sent_teleport_aim {
+            self.s.sent_teleport_aim = active;
+            self.s.net.send_teleport_aim(active);
+        }
+    }
+
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
+        self.sync_teleport_aim();
         self.s.net.take_outgoing()
     }
 
@@ -155,6 +167,7 @@ impl ClientApp {
 
     /// Покадровый шаг (60–144 FPS): локальный тик базы, сглаживание, камера, и единый `FrameView`.
     pub fn step_frame(&mut self, dt_sec: f32) -> FrameView {
+        self.sync_teleport_aim();
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         tactics::step_hud_timers(&mut self.s, dt);
         if let InteractionMode::TeleportConfirm {
