@@ -7,8 +7,11 @@ use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
 use stratio_types::{DroneKind, SlotId, TurretMode};
 
-use super::memory::EnergyBudget;
+use super::memory::{BotMemory, EnergyBudget};
 use super::perception::BotView;
+
+/// Максимальный возраст записи в `seen_bases`, при котором вражеская база рядом ещё держит боевой режим Турелей.
+const RECENT_ENEMY_BASE_MEMORY_SEC: f32 = 10.0;
 
 /// Описание одной Турели с открытыми режимами для сортировки от внешних к внутренним.
 struct TurretEntry {
@@ -22,6 +25,7 @@ struct TurretEntry {
 /// возврат в `Autocannon` при энергоголоде, без перекидывания `Siege <-> Plasma`, пока есть `Autocannon`).
 pub fn pick_action(
     view: &BotView<'_>,
+    mem: &BotMemory,
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
@@ -79,9 +83,16 @@ pub fn pick_action(
             }
         }
     }
-    let enemy_base_near = view.visible_bases.iter().any(|vb| {
-        !vb.has_shield && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r + 120.0
+    let base_scan_r = scan_r + 120.0;
+    let enemy_base_visible = view.visible_bases.iter().any(|vb| {
+        !vb.has_shield && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= base_scan_r
     });
+    let enemy_base_remembered = mem.seen_bases.values().any(|seen| {
+        !seen.has_shield
+            && seen.age_sec <= RECENT_ENEMY_BASE_MEMORY_SEC
+            && (seen.pos.x - base.x).hypot(seen.pos.y - base.y) <= base_scan_r
+    });
+    let enemy_base_near = enemy_base_visible || enemy_base_remembered;
 
     let total = turrets.len();
     let siege_capable = turrets.iter().filter(|t| t.level >= siege_min_lv).count();

@@ -178,7 +178,7 @@ pub fn step(
                 return Some((FocusArea::Base, cmd, false));
             }
             if mem.turret_mode_cooldown_sec <= 0.0
-                && let Some(cmd) = turrets::pick_action(&view, &budget, arch, balance)
+                && let Some(cmd) = turrets::pick_action(&view, mem, &budget, arch, balance)
             {
                 mem.turret_mode_cooldown_sec = pacing.turret_mode_cooldown_sec;
                 return Some((FocusArea::Base, cmd, false));

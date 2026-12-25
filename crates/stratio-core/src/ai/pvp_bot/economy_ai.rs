@@ -45,10 +45,10 @@ pub fn pick_action(
         return Some(cmd);
     }
 
-    // 3. Периодическая адаптация состава дронов в Казармах по видимой разведке врага (`6.0` с).
+    // 3. Периодическая адаптация состава дронов в Казармах по памяти разведки `seen_bases` (`6.0` с).
     if mem.barracks_adapt_timer_sec <= 0.0 {
         mem.barracks_adapt_timer_sec = balance.ai.base_build.barracks_adapt_interval_sec;
-        if let Some(cmd) = pick_barracks_drone_mode(view, arch, balance) {
+        if let Some(cmd) = pick_barracks_drone_mode(view, mem, arch, balance) {
             return Some(cmd);
         }
     }
@@ -144,10 +144,11 @@ fn pick_hq_upgrade(
     }
 }
 
-/// Подстраивает типы дронов в Казармах под `arch.role.army_mix` и видимую разведку врага из `BotView`.
+/// Подстраивает типы дронов в Казармах под `arch.role.army_mix` и разведку врагов (`mem.seen_bases` + `BotView`).
 /// Казармы сортируются `Lv1 -> Lv3`, минимальный уровень Казармы берётся из `balance.drones`.
 fn pick_barracks_drone_mode(
     view: &BotView<'_>,
+    mem: &BotMemory,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
@@ -170,7 +171,7 @@ fn pick_barracks_drone_mode(
     }
     barracks.sort_by_key(|entry| entry.level);
 
-    let mut mix = adapted_army_mix(view, arch, &barracks, balance);
+    let mut mix = adapted_army_mix(view, mem, arch, &barracks, balance);
     let mix_sum = (mix[0] + mix[1] + mix[2]).max(0.01);
     mix = [mix[0] / mix_sum, mix[1] / mix_sum, mix[2] / mix_sum];
 
@@ -223,9 +224,10 @@ fn pick_barracks_drone_mode(
     None
 }
 
-/// Сдвигает базовые доли `[Рейдер, Стрелок, Титан]` по видимой разведке врагов (`view.visible_bases`).
+/// Сдвигает базовые доли `[Рейдер, Стрелок, Титан]` по памяти разведки (`mem.seen_bases`) и `view.visible_bases`.
 fn adapted_army_mix(
     view: &BotView<'_>,
+    mem: &BotMemory,
     arch: &BotArchetypeConfig,
     barracks: &[BarracksEntry],
     balance: &BalanceConfig,
@@ -236,11 +238,11 @@ fn adapted_army_mix(
     }
 
     let mut mix = arch.role.army_mix;
-    let mut seen_turrets = 0usize;
+    // Турели суммируем по памяти `seen_bases` (40 с), чтобы Казармы не мигали при уходе врага на край тумана.
+    let seen_turrets: usize = mem.seen_bases.values().map(|s| s.turret_count).sum();
     let mut seen_engines = 0usize;
     let mut seen_modules = 0usize;
     for vb in &view.visible_bases {
-        seen_turrets += vb.visible_turret_count;
         seen_engines += vb.visible_engine_count;
         seen_modules += vb.visible_module_count;
     }
