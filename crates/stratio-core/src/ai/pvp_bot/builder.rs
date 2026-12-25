@@ -7,9 +7,9 @@ use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::movement;
 use stratio_types::{BuildingKind, SlotId};
-use crate::world::PlayerBase;
 
-use super::memory::{BotMemory, EnergyBudget, PendingReplace};
+use super::budget::{self, EnergyBudget};
+use super::memory::{BotMemory, PendingReplace};
 use super::perception::BotView;
 use super::placement;
 
@@ -61,7 +61,7 @@ pub fn pick_action(
     let free_full_hexes = placement::count_free_full_hexes(&base.grid);
 
     let income = building::income_per_sec(&base.grid, balance);
-    let expected_drain = estimate_energy_drain(base, budget, balance);
+    let expected_drain = budget::estimate_energy_drain(base, budget, balance);
     let target_income = expected_drain * (1.05 + 0.35 * ch.greed);
 
     // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
@@ -324,19 +324,4 @@ pub fn pick_action(
     }
 
     None
-}
-
-/// Оценивает ожидаемое потребление энергии по реалистичному `duty cycle`.
-fn estimate_energy_drain(base: &PlayerBase, budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
-    let cfg = &balance.ai.base_build;
-    let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
-    for b in base.grid.buildings().values() {
-        if let Some(drone_kind) = b.barracks_drone() {
-            let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
-            let d_spec = balance.drones.spec(drone_kind);
-            let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);
-            drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
-        }
-    }
-    drain
 }

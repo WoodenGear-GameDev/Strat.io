@@ -1,13 +1,8 @@
-//! Личная память PvP-бота и общие расчётные показатели (бюджет энергии, мощь своих турелей),
-//! вычисляемые один раз за цикл решения вместо дублирования между подмодулями `pvp_bot`.
+//! Личная память PvP-бота (живёт внутри `AiState`, вне `WorldState`).
 
 use std::collections::BTreeMap;
 
-use crate::building;
-use crate::config::{BalanceConfig, BotArchetypeConfig};
-use crate::movement;
 use stratio_types::{BuildingKind, SlotId};
-use crate::world::PlayerBase;
 
 use super::missions::SquadMission;
 use super::perception::{Point, SeenBase};
@@ -80,77 +75,4 @@ pub struct BotMemory {
     pub mission_hold_sec: f32,
     pub last_order_age_sec: f32,
     pub scout_angle: f32,
-}
-
-/// Снимок энергетического бюджета базы на текущий цикл решения (считается 1 раз и передаётся в подмодули).
-#[derive(Clone, Copy)]
-pub struct EnergyBudget {
-    pub in_combat: bool,
-    pub cap: f32,
-    pub energy_ratio: f32,
-    pub reserve: f32,
-    pub spendable: f32,
-    pub turret_eps: f32,
-    pub escape_tp_cost: f32,
-}
-
-/// Вычисляет `EnergyBudget` один раз за тик решения: боевой резерв турелей + резерв на побег ТП (Lv2–3).
-pub fn compute_energy_budget(
-    base: &PlayerBase,
-    arch: &BotArchetypeConfig,
-    balance: &BalanceConfig,
-) -> EnergyBudget {
-    let cfg = &balance.ai.base_build;
-    let in_combat = base.combat.last_attacked_sec < balance.ai.tactics.defend_home_window_sec * 2.0;
-    let cap = building::energy_cap(&base.grid, balance).max(1.0);
-    let energy = base.economy.energy();
-    let energy_ratio = energy / cap;
-
-    let mut turret_eps = 0.0_f32;
-    for b in base.grid.buildings().values() {
-        if let Some(mode) = b.turret_mode() {
-            let stats = balance.combat.turret_level_stats(mode, b.level);
-            turret_eps += stats.shot_cost * stats.fire_rate;
-        }
-    }
-
-    let escape_tp_cost = if base.grid.hq_level() >= 2 {
-        movement::teleport_cost(
-            &base.grid,
-            base.x,
-            base.y,
-            base.x + cfg.escape_tp_estimate_dist_px,
-            base.y,
-            balance,
-        )
-    } else {
-        0.0
-    };
-
-    let reserve = if !in_combat && base.grid.buildings().len() < cfg.early_no_reserve_buildings {
-        0.0
-    } else {
-        let sec = if in_combat {
-            arch.role.turret_reserve_sec
-        } else {
-            arch.role.turret_reserve_sec * cfg.idle_reserve_mult
-        };
-        let turret_reserve = turret_eps * sec;
-        if base.grid.hq_level() <= 1 {
-            turret_reserve.min(cap * cfg.lv1_reserve_cap_ratio)
-        } else {
-            let tp_reserve = escape_tp_cost * cfg.escape_tp_reserve_ratio;
-            (turret_reserve + tp_reserve).min(cap * cfg.lv23_reserve_cap_ratio)
-        }
-    };
-
-    EnergyBudget {
-        in_combat,
-        cap,
-        energy_ratio,
-        reserve,
-        spendable: (energy - reserve).max(0.0),
-        turret_eps,
-        escape_tp_cost,
-    }
 }

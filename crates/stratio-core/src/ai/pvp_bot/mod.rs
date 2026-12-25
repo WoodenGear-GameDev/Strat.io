@@ -1,8 +1,9 @@
 //! Оркестратор PvP-ботов: хранит личную память `BotMemory` (вне `WorldState`),
 //! строит честный срез `BotView` через `perception::build_view` и обновляет гистерезис боеготовности.
 
+mod budget;
 mod builder;
-mod economy_ai;
+mod maintenance;
 mod memory;
 mod missions;
 mod mobility;
@@ -158,8 +159,8 @@ pub fn step(
             continue;
         }
 
-        // Бюджет энергии вычисляется 1 раз и переиспользуется в `mobility`, `turrets`, `economy_ai` и `builder`.
-        let budget = memory::compute_energy_budget(base, arch, balance);
+        // Бюджет энергии вычисляется 1 раз и переиспользуется в `mobility`, `turrets`, `maintenance` и `builder`.
+        let budget = budget::compute_energy_budget(base, arch, balance);
 
         // До `max_actions_per_focus` (`3`) действий подряд в одном контуре, затем перевод взгляда.
         let prefer_squad = if urgent_defend && mem.mission != SquadMission::DefendHome {
@@ -188,7 +189,7 @@ pub fn step(
             {
                 return Some((FocusArea::Base, cmd, false));
             }
-            economy_ai::pick_action(&view, mem, &budget, arch, balance)
+            maintenance::pick_action(&view, mem, &budget, arch, balance)
                 .or_else(|| builder::pick_action(&view, mem, &budget, arch, balance))
                 .map(|cmd| (FocusArea::Base, cmd, false))
         };

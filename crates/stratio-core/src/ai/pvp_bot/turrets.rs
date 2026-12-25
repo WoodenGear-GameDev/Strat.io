@@ -7,7 +7,8 @@ use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
 use stratio_types::{DroneKind, SlotId, TurretMode};
 
-use super::memory::{BotMemory, EnergyBudget};
+use super::budget::EnergyBudget;
+use super::memory::BotMemory;
 use super::perception::BotView;
 
 /// Максимальный возраст записи в `seen_bases`, при котором вражеская база рядом ещё держит боевой режим Турелей.

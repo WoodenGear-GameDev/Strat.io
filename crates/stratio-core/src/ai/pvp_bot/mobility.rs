@@ -12,7 +12,8 @@ use crate::movement::{self, BaseDisk};
 use crate::world::{BaseMotion, PlayerBase};
 use stratio_types::OrderTarget;
 
-use super::memory::{BaseGoalKind, BaseMoveGoal, BotMemory, EnergyBudget};
+use super::budget::{self, EnergyBudget};
+use super::memory::{BaseGoalKind, BaseMoveGoal, BotMemory};
 use super::perception::{BotView, Point};
 use super::positioning;
 
@@ -59,7 +60,7 @@ pub fn step_towards_goal(
     let reserve = if goal.spend_all_energy {
         0.0
     } else {
-        dynamic_attack_tp_reserve(budget, balance)
+        budget::attack_tp_reserve(budget, balance)
     };
 
     // 1. Телепорт в приоритете: при срочном побеге без приоритета Движков,
@@ -264,12 +265,6 @@ fn try_teleport_cmd(
             balance,
         ))
     .then_some(GameCommand::BaseTeleport { x: pt.x, y: pt.y })
-}
-
-/// Динамический остаток энергии после атакующего/позиционного ТП: `attack_tp_post_turret_sec`
-/// огня турелей плюс `50%` оценочной цены защитного побега на `Lv2+`.
-fn dynamic_attack_tp_reserve(budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
-    budget.turret_eps * balance.ai.tactics.attack_tp_post_turret_sec + budget.escape_tp_cost * 0.5
 }
 
 /// Собирает известные боту диски чужих баз (из `view.visible_bases` и памяти `mem.seen_bases`)

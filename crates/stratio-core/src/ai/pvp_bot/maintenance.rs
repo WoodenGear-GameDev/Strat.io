@@ -1,6 +1,5 @@
-//! Экономическая поддержка базы PvP-бота: приоритетный ремонт, ворота апгрейда Ядра
-//! и адаптация состава дронов Казарм строго по видимой разведке из `&BotView`
-//! и предвычисленному `&EnergyBudget`.
+//! Приоритетное обслуживание базы PvP-бота (до стройки): ремонт, ворота апгрейда Ядра
+//! и адаптация состава дронов Казарм строго по памяти разведки и `&EnergyBudget`.
 
 use crate::building;
 use crate::command::GameCommand;
@@ -9,7 +8,8 @@ use stratio_types::AxialCoord;
 use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::world::PlayerBase;
 
-use super::memory::{BotMemory, EnergyBudget};
+use super::budget::EnergyBudget;
+use super::memory::BotMemory;
 use super::perception::BotView;
 
 /// Описание одной Казармы при распределении типов дронов.
