@@ -139,7 +139,7 @@ pub fn pick_teleport(
         && base.x.hypot(base.y) > min_r + 650.0
     {
         let angle = base.y.atan2(base.x);
-        let target_r = min_r + my_zr + 60.0;
+        let target_r = min_r + safe_ring_margin(base, my_zr, balance) + 40.0;
         let pt = Point {
             x: target_r * angle.cos(),
             y: target_r * angle.sin(),
@@ -171,7 +171,12 @@ pub fn pick_move(
         && let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance)
     {
         let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
-        let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r, tac.kite_step_px);
+        let safe_min_r = if min_r > 0.0 {
+            min_r + safe_ring_margin(base, my_zr, balance)
+        } else {
+            0.0
+        };
+        let pt = pick_best_kite_point(view, mem, away_angle, safe_min_r, max_r, tac.kite_step_px);
         return issue_move_if_far(base, pt, tac.move_antispam_dist);
     }
 
@@ -403,7 +408,7 @@ fn pick_best_kite_point(
             y: base.y + ang.sin() * kite_step_px,
         };
         let r = pt.x.hypot(pt.y);
-        if r < min_r + 40.0 || r > max_r {
+        if r < min_r || r > max_r {
             continue;
         }
         let score = min_dist_to_known_bases(mem, pt) - off.abs() * 120.0;
@@ -429,6 +434,13 @@ fn min_dist_to_known_bases(mem: &BotMemory, pt: Point) -> f32 {
         .values()
         .map(|seen| (pt.x - seen.pos.x).hypot(pt.y - seen.pos.y))
         .fold(f32::INFINITY, f32::min)
+}
+
+/// Безопасный отступ центра базы от внутренней границы кольца: учитывает радиус зоны,
+/// док гарнизона вокруг окружности Вельцля и запас на орбитальный разброс дронов.
+fn safe_ring_margin(base: &PlayerBase, my_zr: f32, balance: &BalanceConfig) -> f32 {
+    let dock_r = arena::dock_radius(base.grid.welzl().radius, balance);
+    my_zr.max(dock_r) + 90.0
 }
 
 fn issue_move_if_far(base: &PlayerBase, pt: Point, antispam_dist: f32) -> Option<GameCommand> {

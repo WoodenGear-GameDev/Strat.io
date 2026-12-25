@@ -26,31 +26,30 @@ struct RepairCandidate {
 }
 
 /// Выбирает до одной команды поддержки базы (ремонт, апгрейд Ядра или смена дронов).
-/// Возвращает `(GameCommand, is_upgrade)`, где `is_upgrade == true` включает паузу инструмента апгрейда.
 pub fn pick_action(
     view: &BotView<'_>,
     mem: &mut BotMemory,
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
-) -> Option<(GameCommand, bool)> {
+) -> Option<GameCommand> {
     let base = view.me;
 
     // 1. Приоритетный ремонт повреждённых зданий (в бою только Ядро, Узлы и при высоком `preservation` — Турели).
     if let Some(cmd) = pick_repair_action(base, budget, arch, balance) {
-        return Some((cmd, false));
+        return Some(cmd);
     }
 
     // 2. Апгрейд Ядра (`Lv1 -> Lv2 -> Lv3`) при прохождении ворот числа зданий.
     if let Some(cmd) = pick_hq_upgrade(base, budget, arch, balance) {
-        return Some((cmd, true));
+        return Some(cmd);
     }
 
     // 3. Периодическая адаптация состава дронов в Казармах по видимой разведке врага (`6.0` с).
     if mem.barracks_adapt_timer_sec <= 0.0 {
         mem.barracks_adapt_timer_sec = balance.ai.base_build.barracks_adapt_interval_sec;
         if let Some(cmd) = pick_barracks_drone_mode(view, arch, balance) {
-            return Some((cmd, false));
+            return Some(cmd);
         }
     }
 

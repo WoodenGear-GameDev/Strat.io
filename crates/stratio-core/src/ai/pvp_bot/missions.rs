@@ -492,7 +492,7 @@ fn pick_scout_point(
 
     mem.scout_angle = (mem.scout_angle + SCOUT_ANGLE_STEP_RAD).rem_euclid(TAU);
     let radius = if arch.role.prefer_border_camp && min_r > 0.0 {
-        min_r + 120.0
+        min_r + 260.0
     } else {
         arena::equilibrium_radius(hq_lv, balance)
     };

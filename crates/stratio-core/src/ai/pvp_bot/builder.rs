@@ -9,7 +9,7 @@ use crate::movement;
 use stratio_types::{BuildingKind, SlotId};
 use crate::world::PlayerBase;
 
-use super::memory::{BotMemory, BuildTool, EnergyBudget, PendingReplace};
+use super::memory::{BotMemory, EnergyBudget, PendingReplace};
 use super::perception::BotView;
 use super::placement;
 
@@ -18,7 +18,6 @@ struct BuildCandidate {
     score: f32,
     energy_cost: f32,
     cmd: GameCommand,
-    tool: BuildTool,
 }
 
 /// Выбирает лучшую постройку, апгрейд или осознанную продажу (`Sell`) за один цикл.
@@ -28,7 +27,7 @@ pub fn pick_action(
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
-) -> Option<(GameCommand, Option<BuildTool>)> {
+) -> Option<GameCommand> {
     let base = view.me;
     let cfg = &balance.ai.base_build;
     let ch = &arch.character;
@@ -47,17 +46,10 @@ pub fn pick_action(
             && spendable >= cost.energy
             && base.economy.essence() >= cost.essence
         {
-            let tool = match pending.kind {
-                BuildingKind::Node => BuildTool::Node,
-                _ => BuildTool::Engine,
-            };
-            return Some((
-                GameCommand::Build {
-                    slot: pending.slot,
-                    kind: pending.kind,
-                },
-                Some(tool),
-            ));
+            return Some(GameCommand::Build {
+                slot: pending.slot,
+                kind: pending.kind,
+            });
         }
     }
 
@@ -100,13 +92,12 @@ pub fn pick_action(
     };
 
     let mut best: Option<BuildCandidate> = None;
-    let mut consider = |score: f32, energy_cost: f32, cmd: GameCommand, tool: BuildTool| {
+    let mut consider = |score: f32, energy_cost: f32, cmd: GameCommand| {
         if score > 0.0 && best.as_ref().is_none_or(|prev| score > prev.score) {
             best = Some(BuildCandidate {
                 score,
                 energy_cost,
                 cmd,
-                tool,
             });
         }
     };
@@ -133,7 +124,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Generator,
                 },
-                BuildTool::Generator,
             );
         }
     }
@@ -163,7 +153,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Turret,
                 },
-                BuildTool::Turret,
             );
         }
 
@@ -181,7 +170,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Barracks,
                 },
-                BuildTool::Barracks,
             );
         }
     }
@@ -206,7 +194,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Node,
                 },
-                BuildTool::Node,
             );
         }
     }
@@ -241,7 +228,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Engine,
                 },
-                BuildTool::Engine,
             );
         }
     }
@@ -283,12 +269,12 @@ pub fn pick_action(
         } else if b.kind == BuildingKind::Generator && income < target_income {
             score += 1.0 + ch.greed * 0.6;
         }
-        consider(score, cost.energy, GameCommand::Upgrade { slot }, BuildTool::Upgrade);
+        consider(score, cost.energy, GameCommand::Upgrade { slot });
     }
 
     if let Some(cand) = best {
         if spendable >= cand.energy_cost {
-            return Some((cand.cmd, Some(cand.tool)));
+            return Some(cand.cmd);
         }
         // Лучшее действие уже выбрано, но Энергия ещё копится — ждём и не тратим её на дешёвые модули.
         return None;
@@ -333,7 +319,7 @@ pub fn pick_action(
                 slot: SlotId::Full(slot.coord()),
                 kind: desired_kind,
             });
-            return Some((GameCommand::Sell { slot }, None));
+            return Some(GameCommand::Sell { slot });
         }
     }
 

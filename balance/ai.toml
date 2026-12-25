@@ -12,11 +12,10 @@ despawn_grace_sec = 15.0
 [pacing]
 # Базовый интервал цикла принятия решений (1 игровая команда за цикл).
 decision_interval_sec = 0.35
-# Человеческие паузы перевода фокуса камеры (отряд <-> база) и работы с панелью стройки.
+# Человеческие паузы перевода фокуса камеры (отряд <-> база) и амортизированный КД стройки/апгрейда.
 focus_pan_to_base_sec = 1.2
 focus_pan_to_squad_sec = 0.65
-build_same_tool_sec = 0.35
-build_switch_tool_sec = 1.0
+build_action_sec = 0.55
 # Человеческий кулдаун переключения режима Турели ботом (на сервере turret_reconfig_sec = 0.0).
 turret_mode_cooldown_sec = 1.6
 # Минимальная пауза между Гиперпрыжками одного бота.
@@ -95,7 +94,7 @@ turret_plasma_idle_range = [0.25, 0.55]
 turret_plasma_swarm_range = [0.55, 0.80]
 kite_min_speed = 55.0
 attack_move_min_speed = 45.0
-attractor_move_max_dist = 1500.0
+attractor_move_max_dist = 2400.0
 enemy_move_max_dist = 1300.0
 attractor_stop_extra_px = 115.0
 enemy_stop_extra_px = 10.0
@@ -122,7 +121,7 @@ siege_min_squad_drones = 3
 garrison_merge_min_drones = 4
 wave_ready_ratio_range = [0.30, 0.55]
 beacon_lv1_min_damaged_hp = 0.95
-beacon_cross_ring_max_dist = 1400.0
+beacon_cross_ring_max_dist = 2200.0
 defend_home_window_sec = 4.0
 mission_hold_rally_sec = 2.0
 
@@ -133,14 +132,14 @@ mission_hold_rally_sec = 2.0
 [[archetypes]]
 id = "turret_dropper"
 weight = 1.0
-role = { turret_share = 0.80, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 5.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.72, greed = 0.60, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.55, opportunism = 0.65, risk_tolerance = 0.75 }
+role = { turret_share = 0.80, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 5.5, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.72, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.68, opportunism = 0.65, risk_tolerance = 0.75 }
 
 [[archetypes]]
 id = "swarm_siege"
 weight = 1.1
 role = { turret_share = 0.10, target_speed = 0.0, army_mix = [0.15, 0.45, 0.40], turret_reserve_sec = 1.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.85, upgrade_drive = 0.50, greed = 0.50, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, preservation = 0.45, opportunism = 0.50, risk_tolerance = 0.65 }
+character = { expand_drive = 0.85, upgrade_drive = 0.65, greed = 0.55, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, preservation = 0.60, opportunism = 0.50, risk_tolerance = 0.65 }
 
 [[archetypes]]
 id = "tempo_hybrid"
@@ -152,7 +151,7 @@ character = { expand_drive = 0.65, upgrade_drive = 0.65, greed = 0.55, mobility_
 id = "border_bully"
 weight = 1.0
 role = { turret_share = 0.55, target_speed = 115.0, army_mix = [0.25, 0.45, 0.30], turret_reserve_sec = 5.0, uses_reinforce = true, prefer_border_camp = true, prefer_node_snipe = false }
-character = { expand_drive = 0.65, upgrade_drive = 0.60, greed = 0.45, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, preservation = 0.45, opportunism = 0.75, risk_tolerance = 0.70 }
+character = { expand_drive = 0.65, upgrade_drive = 0.72, greed = 0.65, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, preservation = 0.60, opportunism = 0.75, risk_tolerance = 0.70 }
 
 [[archetypes]]
 id = "opportunist"
@@ -164,7 +163,7 @@ character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_
 id = "node_sniper"
 weight = 0.9
 role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.50, 0.35, 0.15], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
-character = { expand_drive = 0.50, upgrade_drive = 0.75, greed = 0.50, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.60, risk_tolerance = 0.45 }
+character = { expand_drive = 0.68, upgrade_drive = 0.75, greed = 0.62, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.75, risk_tolerance = 0.45 }
 
 [[archetypes]]
 id = "greedy_turtle"

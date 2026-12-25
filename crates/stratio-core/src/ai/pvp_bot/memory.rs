@@ -19,17 +19,6 @@ pub enum FocusArea {
     Squad,
 }
 
-/// Инструмент панели стройки/апгрейда (для задержки `build_same_tool_sec` vs `build_switch_tool_sec`).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum BuildTool {
-    Generator,
-    Turret,
-    Barracks,
-    Node,
-    Engine,
-    Upgrade,
-}
-
 /// Одноразовое намерение построить `kind` в только что освобождённый через `Sell` целый гекс `slot`.
 #[derive(Clone, Copy)]
 pub struct PendingReplace {
@@ -46,7 +35,6 @@ pub struct BotMemory {
     pub teleport_cooldown_sec: f32,
     pub focus: FocusArea,
     pub actions_in_focus: u8,
-    pub last_build_tool: Option<BuildTool>,
     pub pending_replace: Option<PendingReplace>,
     pub seen_bases: BTreeMap<u32, SeenBase>,
     /// Суммарное HP живых зданий на прошлом тике (для честной скорости потери прочности).
