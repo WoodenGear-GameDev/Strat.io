@@ -298,7 +298,58 @@ fn execute_mission(
     let base = view.me;
     let tac = &balance.ai.missions;
     match mem.mission {
-        SquadMission::DefendHome | SquadMission::Rally => {
+        SquadMission::Rally => {
+            if !matches!(base.squad.order, SquadOrder::None) {
+                return Some(GameCommand::SquadRecallHome);
+            }
+            None
+        }
+        SquadMission::DefendHome => {
+            // Гарнизон в Stratio бьёт только вражеских дронов и игнорирует здания.
+            // Если рядом нет вражеских дронов, но вплотную стоит вражеская база-пушечник —
+            // поднимаем гарнизон в контратаку по её модулям вместо бесполезного кружения дома.
+            let my_pos = Point {
+                x: base.x,
+                y: base.y,
+            };
+            let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
+            let def_r = my_zr + tac.defense_scan_extra_px;
+            let enemy_drones_near =
+                power::drones_power_near(&view.enemy_drones, my_pos, def_r, balance) > 0.0;
+
+            if !enemy_drones_near && !view.my_drones.is_empty() {
+                let close_attacker = view
+                    .visible_bases
+                    .iter()
+                    .filter(|vb| {
+                        !vb.has_shield
+                            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
+                                <= my_zr + vb.zone_radius + tac.defense_scan_extra_px + 130.0
+                    })
+                    .min_by(|a, b| {
+                        let da = (a.pos.x - base.x).hypot(a.pos.y - base.y);
+                        let db = (b.pos.x - base.x).hypot(b.pos.y - base.y);
+                        da.total_cmp(&db)
+                    });
+
+                if let Some(vb) = close_attacker
+                    && let Some(slot) =
+                        target_select::pick_drone_target(vb, my_pos, view, mem, arch, balance)
+                {
+                    let already = base.squad.order.is_targeting_entity(vb.id, Some(slot));
+                    if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
+                        return None;
+                    }
+                    mem.last_order_age_sec = 0.0;
+                    return Some(GameCommand::SquadOrder(OrderTarget::Focus(
+                        StaticTargetRef::Building(TargetSlot {
+                            owner_id: vb.id,
+                            slot,
+                        }),
+                    )));
+                }
+            }
+
             if !matches!(base.squad.order, SquadOrder::None) {
                 return Some(GameCommand::SquadRecallHome);
             }
