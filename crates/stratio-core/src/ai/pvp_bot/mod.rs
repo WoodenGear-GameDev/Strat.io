@@ -8,6 +8,7 @@ mod missions;
 mod mobility;
 mod perception;
 mod placement;
+mod positioning;
 mod turrets;
 
 use std::collections::{BTreeMap, HashMap};
@@ -107,6 +108,7 @@ pub fn step(
             focus: FocusArea::Base,
             actions_in_focus: 0,
             pending_replace: None,
+            move_goal: None,
             seen_bases: BTreeMap::new(),
             prev_total_hp: 0.0,
             combat_peak_hp: 0.0,
@@ -135,6 +137,9 @@ pub fn step(
         mem.turret_mode_cooldown_sec = (mem.turret_mode_cooldown_sec - dt_sec).max(0.0);
         mem.teleport_cooldown_sec = (mem.teleport_cooldown_sec - dt_sec).max(0.0);
         mem.mission_hold_sec = (mem.mission_hold_sec - dt_sec).max(0.0);
+        if let Some(goal) = &mut mem.move_goal {
+            goal.hold_sec = (goal.hold_sec - dt_sec).max(0.0);
+        }
         mem.last_order_age_sec += dt_sec;
 
         let arch = &balance.ai.archetypes[mem.archetype_idx];
@@ -165,10 +170,10 @@ pub fn step(
         };
 
         let pick_base = |mem: &mut BotMemory, rng: &mut u64| {
-            if mem.teleport_cooldown_sec <= 0.0
-                && let Some(cmd) = mobility::pick_teleport(&view, mem, &budget, arch, rng, balance)
+            positioning::update_goal(&view, mem, arch, balance);
+            if let Some(cmd) =
+                mobility::step_towards_goal(&view, mem, &budget, true, rng, balance)
             {
-                mem.teleport_cooldown_sec = pacing.teleport_cooldown_sec;
                 return Some((FocusArea::Base, cmd, false));
             }
             if mem.turret_mode_cooldown_sec <= 0.0
@@ -177,7 +182,9 @@ pub fn step(
                 mem.turret_mode_cooldown_sec = pacing.turret_mode_cooldown_sec;
                 return Some((FocusArea::Base, cmd, false));
             }
-            if let Some(cmd) = mobility::pick_move(&view, mem, arch, balance) {
+            if let Some(cmd) =
+                mobility::step_towards_goal(&view, mem, &budget, false, rng, balance)
+            {
                 return Some((FocusArea::Base, cmd, false));
             }
             economy_ai::pick_action(&view, mem, &budget, arch, balance)
