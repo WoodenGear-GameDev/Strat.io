@@ -103,7 +103,7 @@ pub fn pick_action(
 
     let desired_siege = if siege_capable == 0 {
         0
-    } else if arch.role.turret_share >= 0.70 || enemy_base_near || enemy_titans > 0 {
+    } else if enemy_base_near || enemy_titans > 0 {
         ((siege_capable as f32) * tac.turret_siege_share).ceil() as usize
     } else {
         siege_capable / 3
@@ -151,6 +151,16 @@ pub fn pick_action(
     if cur_plasma > desired_plasma
         && enemy_swarm == 0
         && let Some(t) = turrets.iter().find(|t| t.mode == TurretMode::Plasma)
+    {
+        return Some(GameCommand::SetTurretMode {
+            slot: t.slot,
+            mode: TurretMode::Autocannon,
+        });
+    }
+    if cur_siege > desired_siege
+        && !enemy_base_near
+        && enemy_titans == 0
+        && let Some(t) = turrets.iter().find(|t| t.mode == TurretMode::Siege)
     {
         return Some(GameCommand::SetTurretMode {
             slot: t.slot,
