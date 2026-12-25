@@ -151,8 +151,8 @@ sniper_raider_ranks = { generator = 0, node = 1, engine = 2, barracks = 3, turre
 [[archetypes]]
 id = "turret_dropper"
 weight = 1.0
-role = { turret_share = 0.80, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 5.5, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.72, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.68, opportunism = 0.65, risk_tolerance = 0.75 }
+role = { turret_share = 0.74, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 6.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.78, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.75, opportunism = 0.65, risk_tolerance = 0.75 }
 
 [[archetypes]]
 id = "swarm_siege"
