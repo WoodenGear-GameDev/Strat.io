@@ -12,6 +12,7 @@ mod placement;
 mod positioning;
 mod power;
 mod repair;
+mod target_select;
 mod turrets;
 
 use std::collections::{BTreeMap, HashMap};

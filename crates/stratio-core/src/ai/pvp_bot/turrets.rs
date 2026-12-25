@@ -10,6 +10,7 @@ use stratio_types::{DroneKind, SlotId, TurretMode};
 use super::budget::EnergyBudget;
 use super::memory::BotMemory;
 use super::perception::BotView;
+use super::target_select;
 
 /// Максимальный возраст записи в `seen_bases`, при котором вражеская база рядом ещё держит боевой режим Турелей.
 const RECENT_ENEMY_BASE_MEMORY_SEC: f32 = 10.0;
@@ -26,7 +27,7 @@ struct TurretEntry {
 /// возврат в `Autocannon` при энергоголоде, без перекидывания `Siege <-> Plasma`, пока есть `Autocannon`).
 pub fn pick_action(
     view: &BotView<'_>,
-    mem: &BotMemory,
+    mem: &mut BotMemory,
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
@@ -157,5 +158,7 @@ pub fn pick_action(
             mode: TurretMode::Autocannon,
         });
     }
-    None
+
+    // Если режимы турелей уже настроены — подбираем или сбрасываем фокус на приоритетный модуль врага.
+    target_select::pick_turret_focus(view, mem, enemy_swarm, balance)
 }

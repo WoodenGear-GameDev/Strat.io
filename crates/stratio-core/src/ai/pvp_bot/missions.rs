@@ -9,12 +9,13 @@ use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone;
-use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot};
+use stratio_types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
 use crate::world::{PlayerBase, SquadOrder};
 
 use super::memory::BotMemory;
-use super::perception::{BotView, Point, SeenBase, VisibleBase, VisibleDrone};
+use super::perception::{BotView, Point, SeenBase, VisibleDrone};
 use super::power;
+use super::target_select;
 
 /// Шаг поворота угла патрульной разведки кольца (в радианах, ~54°).
 const SCOUT_ANGLE_STEP_RAD: f32 = 0.95;
@@ -317,21 +318,24 @@ fn execute_mission(
             )))
         }
         SquadMission::SiegeBase { target_id } => {
-            // Выбираем модуль **строго** из видимых прямо сейчас `visible_modules`!
-            if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id)
-                && let Some(slot) = pick_visible_target_module(vb, view, arch, balance)
-            {
-                let already = base.squad.order.is_targeting_entity(target_id, Some(slot));
-                if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
-                    return None;
+            // Выбираем модуль **строго** из видимых прямо сейчас `visible_modules` через `target_select`!
+            if let Some(vb) = view.visible_bases.iter().find(|b| b.id == target_id) {
+                let origin = squad_centroid(&view.my_drones, base);
+                if let Some(slot) =
+                    target_select::pick_drone_target(vb, origin, view, mem, arch, balance)
+                {
+                    let already = base.squad.order.is_targeting_entity(target_id, Some(slot));
+                    if already && !force_resend && mem.last_order_age_sec < tac.order_antispam_sec {
+                        return None;
+                    }
+                    mem.last_order_age_sec = 0.0;
+                    return Some(GameCommand::SquadOrder(OrderTarget::Focus(
+                        StaticTargetRef::Building(TargetSlot {
+                            owner_id: target_id,
+                            slot,
+                        }),
+                    )));
                 }
-                mem.last_order_age_sec = 0.0;
-                return Some(GameCommand::SquadOrder(OrderTarget::Focus(
-                    StaticTargetRef::Building(TargetSlot {
-                        owner_id: target_id,
-                        slot,
-                    }),
-                )));
             }
             // Цель в тумане: летим в последнюю известную точку из `seen_bases` без подглядывания модулей.
             let seen = mem.seen_bases.get(&target_id)?;
@@ -407,73 +411,6 @@ fn issue_point_order(
         x: pos.x,
         y: pos.y,
     }))
-}
-
-/// Приоритеты модулей внутри видимой базы `vb` (только по `vb.visible_modules`).
-fn pick_visible_target_module(
-    vb: &VisibleBase,
-    view: &BotView<'_>,
-    arch: &BotArchetypeConfig,
-    balance: &BalanceConfig,
-) -> Option<SlotId> {
-    let finish_hp = balance.ai.tactics.hq_finish_focus_hp;
-    if let Some(hq) = vb
-        .visible_modules
-        .iter()
-        .find(|m| m.kind == BuildingKind::Hq && m.hp_ratio < finish_hp)
-    {
-        return Some(hq.slot);
-    }
-
-    let raiders = view
-        .my_drones
-        .iter()
-        .filter(|d| d.kind == DroneKind::Raider)
-        .count();
-    let raiders_majority = !view.my_drones.is_empty() && raiders * 2 > view.my_drones.len();
-
-    vb.visible_modules
-        .iter()
-        .min_by_key(|m| {
-            if arch.role.prefer_node_snipe {
-                if raiders_majority {
-                    match m.kind {
-                        BuildingKind::Generator => 0,
-                        BuildingKind::Node => 1,
-                        BuildingKind::Barracks => 2,
-                        BuildingKind::Engine => 3,
-                        _ => 4,
-                    }
-                } else {
-                    match m.kind {
-                        BuildingKind::Node => 0,
-                        BuildingKind::Generator => 1,
-                        BuildingKind::Barracks => 2,
-                        BuildingKind::Engine => 3,
-                        _ => 4,
-                    }
-                }
-            } else if raiders_majority {
-                match m.kind {
-                    BuildingKind::Generator => 0,
-                    BuildingKind::Barracks => 1,
-                    BuildingKind::Engine => 2,
-                    BuildingKind::Turret => 3,
-                    BuildingKind::Node => 4,
-                    BuildingKind::Hq => 5,
-                }
-            } else {
-                match m.kind {
-                    BuildingKind::Barracks => 0,
-                    BuildingKind::Engine => 1,
-                    BuildingKind::Turret => 2,
-                    BuildingKind::Node => 3,
-                    BuildingKind::Hq => 4,
-                    BuildingKind::Generator => 5,
-                }
-            }
-        })
-        .map(|m| m.slot)
 }
 
 /// Разведка строго по легальным глобальным маркерам (`red_fog`)

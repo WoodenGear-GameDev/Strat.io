@@ -76,7 +76,7 @@ pub struct VisibleBase {
 }
 
 /// Запись о замеченной базе в личной памяти тумана войны бота.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct SeenBase {
     pub pos: Point,
     pub hq_level: u8,
@@ -85,6 +85,9 @@ pub struct SeenBase {
     pub defense_power: f32,
     pub has_shield: bool,
     pub age_sec: f32,
+    /// Кэш 1-шагового BFS-каскада (пересчитывается в `target_select.rs` только при смене числа видимых модулей).
+    pub cascade_visible_count: usize,
+    pub cascade_gains: Vec<(SlotId, u8)>,
 }
 
 /// Отфильтрованный срез мира для одного PvP-бота.
@@ -344,18 +347,31 @@ fn update_seen_bases(
     for vb in visible_bases {
         if vb.center_visible {
             let hq_level = vb.hq_level.unwrap_or(1);
-            seen_bases.insert(
-                vb.id,
-                SeenBase {
-                    pos: vb.pos,
-                    hq_level,
-                    hp_ratio: vb.visible_hp_ratio,
-                    turret_count: vb.visible_turret_count,
-                    defense_power: vb.visible_defense_power,
-                    has_shield: vb.has_shield,
-                    age_sec: 0.0,
-                },
-            );
+            if let Some(existing) = seen_bases.get_mut(&vb.id) {
+                // Обновляем на месте, сохраняя кэш `cascade_visible_count` / `cascade_gains`.
+                existing.pos = vb.pos;
+                existing.hq_level = hq_level;
+                existing.hp_ratio = vb.visible_hp_ratio;
+                existing.turret_count = vb.visible_turret_count;
+                existing.defense_power = vb.visible_defense_power;
+                existing.has_shield = vb.has_shield;
+                existing.age_sec = 0.0;
+            } else {
+                seen_bases.insert(
+                    vb.id,
+                    SeenBase {
+                        pos: vb.pos,
+                        hq_level,
+                        hp_ratio: vb.visible_hp_ratio,
+                        turret_count: vb.visible_turret_count,
+                        defense_power: vb.visible_defense_power,
+                        has_shield: vb.has_shield,
+                        age_sec: 0.0,
+                        cascade_visible_count: 0,
+                        cascade_gains: Vec::new(),
+                    },
+                );
+            }
         } else if let Some(existing) = seen_bases.get_mut(&vb.id) {
             // Частичный обзор края: освежаем время, не затирая известные `hq_level`, `hp_ratio` и оборону.
             existing.age_sec = 0.0;
@@ -376,6 +392,8 @@ fn update_seen_bases(
                     defense_power: floor_def,
                     has_shield: vb.has_shield,
                     age_sec: 0.0,
+                    cascade_visible_count: 0,
+                    cascade_gains: Vec::new(),
                 },
             );
         }
