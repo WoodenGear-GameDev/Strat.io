@@ -159,6 +159,11 @@ impl Camera {
         self.view_h = view_h;
     }
 
+    /// Возвращает размеры окна просмотра `(view_w, view_h)` в CSS-пикселях.
+    pub fn viewport(&self) -> (f32, f32) {
+        (self.view_w, self.view_h)
+    }
+
     /// Меняет масштаб в `factor` раз, сохраняя мировую точку под `(screen_x, screen_y)` на месте.
     pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
         let (world_x, world_y) = self.screen_to_world(screen_x, screen_y);
@@ -166,6 +171,13 @@ impl Camera {
         self.x = world_x - (screen_x - self.view_w * 0.5) / self.zoom;
         self.y = world_y - (screen_y - self.view_h * 0.5) / self.zoom;
         self.clamp_to_arena();
+    }
+
+    /// Меняет масштаб вокруг центра экрана; возвращает `true`, если масштаб пересёк `1.0`.
+    pub fn zoom_center(&mut self, factor: f32) -> bool {
+        let prev = self.zoom;
+        self.zoom_at(self.view_w * 0.5, self.view_h * 0.5, factor);
+        (prev < 1.0 && self.zoom >= 1.0) || (prev > 1.0 && self.zoom <= 1.0)
     }
 
     /// Сдвигает камеру на экранное смещение перетаскивания `(dx_screen, dy_screen)` в пределах арены.

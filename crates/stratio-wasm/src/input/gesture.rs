@@ -18,6 +18,16 @@ const MIN_PINCH_DIST_PX: f32 = 1.0;
 const LONG_PRESS_SEC: f32 = 0.22;
 /// Задержка перед показом кольца прогресса, чтобы на быстрых тапах оно не мелькало.
 const LONG_PRESS_VISUAL_DELAY_SEC: f32 = 0.07;
+/// Максимальная ширина экрана для мобильного одноручного зума по краям (CSS-пиксели).
+const MOBILE_MAX_WIDTH_PX: f32 = 760.0;
+/// Ширина полосы захвата вдоль левого и правого края (CSS-пиксели).
+const EDGE_ZOOM_HIT_W_PX: f32 = 36.0;
+/// Полувысота зоны захвата вертикального свайпа вокруг центра шкалы (CSS-пиксели).
+const EDGE_ZOOM_HALF_H_PX: f32 = 76.0;
+/// Минимальное отношение |dy| / |dx| для распознавания вертикального свайпа зума.
+const EDGE_ZOOM_ANGLE_RATIO: f32 = 1.25;
+/// Чувствительность логарифмического зума (~185 px свайпа на весь диапазон `0.55..1.85`).
+const EDGE_ZOOM_SENSITIVITY: f32 = 0.0065;
 
 /// Подтверждённый короткий клик/тап (без пана, кисти и 2-пальцевого пинча).
 #[derive(Clone, Copy)]
@@ -32,6 +42,7 @@ pub struct TapEvent {
 pub enum MoveOutcome {
     None,
     CameraMoved,
+    EdgeZoomed { crossed_default: bool },
     BrushPoints(Vec<(f32, f32)>),
 }
 
@@ -55,6 +66,8 @@ enum GestureKind {
     LongPressed,
     /// 1-пальцевое перетаскивание карты.
     Pan,
+    /// Одноручный вертикальный зум по краю экрана (`-1` = левый край, `1` = правый край).
+    EdgeZoom { side: i8 },
     /// Непрерывный штрих инструмента по слотам своей базы.
     Brush {
         prev_world: (f32, f32),
@@ -84,6 +97,14 @@ impl GestureTracker {
 
     pub fn is_pinch(&self) -> bool {
         matches!(self.kind, GestureKind::Pinch { .. })
+    }
+
+    /// Возвращает активную сторону одноручного зума (`-1` = левый, `1` = правый, `0` = неактивен).
+    pub fn edge_zoom_side(&self) -> i8 {
+        match self.kind {
+            GestureKind::EdgeZoom { side } => side,
+            _ => 0,
+        }
     }
 
     pub fn is_touch_pointer(&self, id: i32) -> bool {
@@ -212,7 +233,13 @@ impl GestureTracker {
         p.x = screen_x;
         p.y = screen_y;
         let dist_from_start = (p.x - p.start_x).hypot(p.y - p.start_y);
-        let threshold = if p.is_touch {
+        let is_touch = p.is_touch;
+        let button = p.button;
+        let start_x = p.start_x;
+        let start_y = p.start_y;
+        let cur_x = p.x;
+        let cur_y = p.y;
+        let threshold = if is_touch {
             TOUCH_DRAG_THRESHOLD_PX
         } else {
             MOUSE_DRAG_THRESHOLD_PX
@@ -224,6 +251,21 @@ impl GestureTracker {
                 if dist_from_start < threshold {
                     return MoveOutcome::None;
                 }
+                let (view_w, view_h) = camera.viewport();
+                let side = if is_touch && button == 0 {
+                    edge_zoom_side_at(start_x, start_y, view_w, view_h)
+                } else {
+                    0
+                };
+                if side != 0
+                    && (cur_y - start_y).abs() > (cur_x - start_x).abs() * EDGE_ZOOM_ANGLE_RATIO
+                {
+                    self.kind = GestureKind::EdgeZoom { side };
+                    // Вверх (`dy < 0`) даёт `factor > 1.0` (приближение), вниз — отдаление.
+                    let factor = (-dy * EDGE_ZOOM_SENSITIVITY).exp();
+                    let crossed_default = camera.zoom_center(factor);
+                    return MoveOutcome::EdgeZoomed { crossed_default };
+                }
                 self.kind = GestureKind::Pan;
                 camera.pan_by_screen(dx, dy);
                 MoveOutcome::CameraMoved
@@ -231,6 +273,12 @@ impl GestureTracker {
             GestureKind::Pan => {
                 camera.pan_by_screen(dx, dy);
                 MoveOutcome::CameraMoved
+            }
+            GestureKind::EdgeZoom { .. } => {
+                // Вверх (`dy < 0`) даёт `factor > 1.0` (приближение), вниз — отдаление.
+                let factor = (-dy * EDGE_ZOOM_SENSITIVITY).exp();
+                let crossed_default = camera.zoom_center(factor);
+                MoveOutcome::EdgeZoomed { crossed_default }
             }
             GestureKind::Brush { prev_world, .. } => {
                 let (wx, wy) = camera.screen_to_world(screen_x, screen_y);
@@ -292,6 +340,24 @@ impl GestureTracker {
 
     fn find_mut(&mut self, id: i32) -> Option<&mut ActivePointer> {
         self.active.iter_mut().find(|p| p.id == id)
+    }
+}
+
+/// Определяет, попадает ли старт касания в зону одноручного зума (`-1`/`1`) или нет (`0`).
+fn edge_zoom_side_at(x: f32, y: f32, view_w: f32, view_h: f32) -> i8 {
+    if view_w > MOBILE_MAX_WIDTH_PX {
+        return 0;
+    }
+    let cy = (view_h * 0.48).clamp(150.0, (view_h - 190.0).max(150.0));
+    if (y - cy).abs() > EDGE_ZOOM_HALF_H_PX {
+        return 0;
+    }
+    if x <= EDGE_ZOOM_HIT_W_PX {
+        -1
+    } else if x >= view_w - EDGE_ZOOM_HIT_W_PX {
+        1
+    } else {
+        0
     }
 }
 

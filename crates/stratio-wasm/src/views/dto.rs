@@ -203,6 +203,7 @@ pub struct FrameView {
     pub melee_hits: Vec<MeleeHitView>,
     pub reward_bursts: Vec<RewardBurstView>,
     pub long_press: Option<LongPressView>,
+    pub edge_zoom_side: i8,
     pub haptic_pulse: bool,
 }
 

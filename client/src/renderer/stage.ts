@@ -16,7 +16,13 @@ import type {
 import { drawBuildings } from "./buildings";
 import { drawDrones, drawRouteArcs } from "./drones";
 import { FogOverlay } from "./fog";
-import { drawAttractors, drawCrystals, drawNearestBeaconIndicator, FxState } from "./fx";
+import {
+  drawAttractors,
+  drawCrystals,
+  drawEdgeZoomRulers,
+  drawNearestBeaconIndicator,
+  FxState,
+} from "./fx";
 import { getPlayerTheme } from "./palette";
 import { drawDashedCircle, drawProgressArc, scalePoly } from "./primitives";
 import { SpritePool, TextureCache } from "./sprites";
@@ -77,6 +83,7 @@ class GameStage implements StageHandle {
   private readonly fxLayer = new Graphics();
   private readonly attractorsLayer = new Graphics();
   private readonly hudFxLayer = new Graphics();
+  private readonly edgeZoomLabel: Text;
   private readonly hoverLayer = new Graphics();
   private readonly labelsLayer = new Container();
   private readonly toolBadgeLayer = new Container();
@@ -129,7 +136,23 @@ class GameStage implements StageHandle {
       this.toolBadgeLayer,
       this.modeToastLayer,
     );
-    app.stage.addChild(this.world, this.fogOverlay.sprite, this.topWorld, this.hudFxLayer);
+    this.edgeZoomLabel = new Text({
+      text: "",
+      style: {
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+        fontSize: 11,
+        fontWeight: "600",
+        fill: 0xe2e6ed,
+      },
+    });
+    this.edgeZoomLabel.visible = false;
+    app.stage.addChild(
+      this.world,
+      this.fogOverlay.sprite,
+      this.topWorld,
+      this.hudFxLayer,
+      this.edgeZoomLabel,
+    );
     this.bindEvents();
   }
 
@@ -356,6 +379,31 @@ class GameStage implements StageHandle {
       this.app.screen.height,
       frame.anim_time,
     );
+    drawEdgeZoomRulers(
+      this.hudFxLayer,
+      zoom,
+      frame.edge_zoom_side,
+      this.app.screen.width,
+      this.app.screen.height,
+    );
+    if (frame.edge_zoom_side !== 0 && this.app.screen.width <= 760) {
+      const cy = Math.max(
+        150,
+        Math.min(Math.max(150, this.app.screen.height - 190), this.app.screen.height * 0.48),
+      );
+      const labelText = `${zoom.toFixed(1)}×`;
+      if (this.edgeZoomLabel.text !== labelText) {
+        this.edgeZoomLabel.text = labelText;
+      }
+      this.edgeZoomLabel.anchor.set(frame.edge_zoom_side < 0 ? 0 : 1, 0.5);
+      this.edgeZoomLabel.position.set(
+        frame.edge_zoom_side < 0 ? 26 : this.app.screen.width - 26,
+        cy,
+      );
+      this.edgeZoomLabel.visible = true;
+    } else {
+      this.edgeZoomLabel.visible = false;
+    }
     if (frame.long_press) {
       const { x, y, progress } = frame.long_press;
       this.hudFxLayer

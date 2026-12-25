@@ -213,7 +213,7 @@ export function drawNearestBeaconIndicator(
 
   const dx = nearestSx - cx;
   const dy = nearestSy - cy;
-  const padX = 28;
+  const padX = screenW <= 760 ? 46 : 28;
   const padTop = 76;
   const padBottom = 156;
   const minX = padX;
@@ -263,6 +263,62 @@ export function drawNearestBeaconIndicator(
     .lineTo(tipX, tipY)
     .lineTo(baseX - px, baseY - py)
     .stroke({ width: 2, color, alpha, cap: "round", join: "round" });
+}
+
+/** Рисует тактические шкалы-линейки одноручного зума по краям экрана (только на ширине `<= 760 px`). */
+export function drawEdgeZoomRulers(
+  g: Graphics,
+  zoom: number,
+  activeSide: number,
+  viewW: number,
+  viewH: number,
+): void {
+  if (viewW > 760) {
+    return;
+  }
+
+  const cy = Math.max(150, Math.min(Math.max(150, viewH - 190), viewH * 0.48));
+  const halfH = 56;
+  const scrollPx = (Math.log(Math.max(0.55, zoom)) / Math.log(1.85 / 0.55)) * 160;
+  const step = 10;
+  const offset = ((scrollPx % step) + step) % step;
+  const baseIdx = Math.floor(scrollPx / step);
+  const minI = Math.ceil((offset - halfH) / step);
+  const maxI = Math.floor((offset + halfH) / step);
+
+  for (const side of [-1, 1]) {
+    const isActive = activeSide === side;
+    const isDimmed = activeSide !== 0 && !isActive;
+    const baseAlpha = isActive ? 0.88 : isDimmed ? 0.14 : 0.42;
+    const edgeX = side < 0 ? 4 : viewW - 4;
+    const dir = side < 0 ? 1 : -1;
+
+    g.moveTo(edgeX, cy - halfH * 0.85)
+      .lineTo(edgeX, cy + halfH * 0.85)
+      .stroke({ width: 1, color: 0xe2e6ed, alpha: isActive ? 0.32 : isDimmed ? 0.06 : 0.14 });
+
+    for (let i = minI; i <= maxI; i += 1) {
+      const y = cy + (i * step - offset);
+      const t = Math.abs(y - cy) / halfH;
+      const alpha = baseAlpha * Math.max(0, 1 - Math.pow(t, 2.4));
+      if (alpha < 0.02) {
+        continue;
+      }
+      const tickIdx = baseIdx + i;
+      const isMajor = Math.abs(tickIdx % 5) === 0;
+      const len = isActive ? (isMajor ? 15 : 9) : isMajor ? 12 : 7;
+      g.moveTo(edgeX, y)
+        .lineTo(edgeX + dir * len, y)
+        .stroke({ width: isMajor ? 2 : 1.5, color: 0xe2e6ed, alpha });
+    }
+
+    const pointerLen = isActive ? 17 : 14;
+    const pointerWidth = isActive ? 2.5 : 2;
+    const pointerAlpha = isActive ? 0.96 : isDimmed ? 0.2 : 0.72;
+    g.moveTo(edgeX, cy)
+      .lineTo(edgeX + dir * pointerLen, cy)
+      .stroke({ width: pointerWidth, color: 0x8ab4f8, alpha: pointerAlpha });
+  }
 }
 
 /**

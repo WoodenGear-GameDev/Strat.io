@@ -350,6 +350,13 @@ impl ClientApp {
                 self.s.controls.clear_double_tap();
                 false
             }
+            MoveOutcome::EdgeZoomed { crossed_default } => {
+                self.s.controls.clear_double_tap();
+                if crossed_default {
+                    self.s.pending_haptic = true;
+                }
+                false
+            }
             MoveOutcome::BrushPoints(points) => {
                 let mut changed = false;
                 for (px, py) in points {

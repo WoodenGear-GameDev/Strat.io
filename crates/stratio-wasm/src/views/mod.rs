@@ -140,6 +140,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         melee_hits,
         reward_bursts,
         long_press,
+        edge_zoom_side: s.gesture.edge_zoom_side(),
         haptic_pulse: std::mem::take(&mut s.pending_haptic),
     }
 }
