@@ -182,7 +182,7 @@ character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_
 [[archetypes]]
 id = "node_sniper"
 weight = 0.9
-role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.50, 0.35, 0.15], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
+role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.38, 0.42, 0.20], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
 character = { expand_drive = 0.68, upgrade_drive = 0.75, greed = 0.62, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.75, risk_tolerance = 0.45 }
 
 [[archetypes]]
