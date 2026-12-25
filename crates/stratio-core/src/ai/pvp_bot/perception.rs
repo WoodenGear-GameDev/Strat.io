@@ -11,6 +11,8 @@ use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::vision::{self, VisionArea};
 use crate::world::{DroneState, PlayerBase, WorldState};
 
+use super::power;
+
 /// Именованная точка на арене (вместо кортежей `(f32, f32)`).
 #[derive(Clone, Copy)]
 pub struct Point {
@@ -68,7 +70,6 @@ pub struct VisibleBase {
     pub visible_turret_count: usize,
     pub visible_engine_count: usize,
     pub visible_module_count: usize,
-    pub visible_turret_power: f32,
     pub visible_defense_power: f32,
     /// Средняя доля HP, посчитанная **строго по видимым модулям** (без скрытых).
     pub visible_hp_ratio: f32,
@@ -172,22 +173,6 @@ pub fn build_view<'a>(
     }
 }
 
-/// Вес боевой мощи одного дрона из `balance/ai.toml` (`[tactics].drone_power`).
-pub fn drone_power(kind: DroneKind, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.tactics.drone_power;
-    match kind {
-        DroneKind::Raider => p[0],
-        DroneKind::Shooter => p[1],
-        DroneKind::Titan => p[2],
-    }
-}
-
-/// Вес боевой мощи одной Турели уровня `level` из `balance/ai.toml` (`[tactics].turret_power`).
-pub fn turret_power_of_level(level: u8, balance: &BalanceConfig) -> f32 {
-    let idx = (level.clamp(1, 3) - 1) as usize;
-    balance.ai.tactics.turret_power[idx]
-}
-
 /// Делит уже отфильтрованные `visible.drone_indices` на своих и вражеских дронов.
 fn split_visible_drones(
     world: &WorldState,
@@ -237,8 +222,8 @@ fn collect_visible_bases(
         let mut visible_modules = Vec::new();
         let mut visible_turret_count = 0usize;
         let mut visible_engine_count = 0usize;
-        let mut visible_turret_power = 0.0_f32;
-        let mut defense_power = 0.0_f32;
+        let mut turret_sum = 0.0_f32;
+        let mut hq_level_visible = 0u8;
         let mut hp_sum = 0.0_f32;
         let mut max_hp_sum = 0.0_f32;
         let mut vis_x_sum = 0.0_f32;
@@ -261,13 +246,11 @@ fn collect_visible_bases(
             });
             if b.kind == BuildingKind::Turret {
                 visible_turret_count += 1;
-                let tp = turret_power_of_level(b.level, balance);
-                visible_turret_power += tp;
-                defense_power += tp;
+                turret_sum += power::turret_power(b.level, balance);
             } else if b.kind == BuildingKind::Engine {
                 visible_engine_count += 1;
             } else if b.kind == BuildingKind::Hq {
-                defense_power += (b.level as f32) * 2.0;
+                hq_level_visible = b.level;
             }
         }
 
@@ -294,13 +277,16 @@ fn collect_visible_bases(
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
         let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
-        for d in enemy_drones {
-            if d.owner_id == other_id
-                && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
-            {
-                defense_power += drone_power(d.kind, balance);
-            }
-        }
+        let nearby_drone_power: f32 = enemy_drones
+            .iter()
+            .filter(|d| {
+                d.owner_id == other_id
+                    && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
+            })
+            .map(|d| power::drone_power(d.kind, balance))
+            .sum();
+        let defense_power =
+            power::base_defense_power(turret_sum, nearby_drone_power, hq_level_visible);
 
         let visible_hp_ratio = if max_hp_sum > 0.0 {
             hp_sum / max_hp_sum
@@ -319,7 +305,6 @@ fn collect_visible_bases(
             visible_turret_count,
             visible_engine_count,
             visible_module_count,
-            visible_turret_power,
             visible_defense_power: defense_power,
             visible_hp_ratio,
         });

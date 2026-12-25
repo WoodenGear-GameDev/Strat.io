@@ -9,6 +9,7 @@ mod mobility;
 mod perception;
 mod placement;
 mod positioning;
+mod power;
 mod turrets;
 
 use std::collections::{BTreeMap, HashMap};
@@ -266,7 +267,7 @@ fn pick_archetype_index(balance: &BalanceConfig, seed: &mut u64) -> usize {
 }
 
 /// Проверяет реальную экстренную угрозу базе: серьёзная скорость потери HP (`hp_loss_per_sec`)
-/// ИЛИ перевес видимых вражеских дронов у базы над суммарной силой своих турелей.
+/// ИЛИ перевес видимых вражеских дронов у базы над локальной обороной дома (`my_base_defense`).
 fn is_urgent_home_threat(
     view: &BotView<'_>,
     mem: &BotMemory,
@@ -278,7 +279,7 @@ fn is_urgent_home_threat(
         return true;
     }
     let scan_r = arena::zone_radius(view.me.grid.hq_level(), balance) + 320.0;
-    let enemy_near = missions::enemy_power_near(
+    let enemy_near = power::drones_power_near(
         &view.enemy_drones,
         perception::Point { x: view.me.x, y: view.me.y },
         scan_r,
@@ -287,7 +288,7 @@ fn is_urgent_home_threat(
     if enemy_near <= 0.0 {
         return false;
     }
-    enemy_near > memory::my_turret_power(view.me, balance).max(2.0)
+    enemy_near > power::my_base_defense(view, balance).max(2.0)
 }
 
 /// Обновляет опорное довоенное здоровье, `combat_retained_ratio`, `hp_loss_per_sec` и флаг `combat_ready`.

@@ -10,7 +10,7 @@ use stratio_types::{BuildingKind, SlotId};
 use crate::world::PlayerBase;
 
 use super::missions::SquadMission;
-use super::perception::{self, Point, SeenBase};
+use super::perception::{Point, SeenBase};
 
 /// Текущий контур внимания бота (имитация положения камеры игрока).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,14 +153,4 @@ pub fn compute_energy_budget(
         turret_eps,
         escape_tp_cost,
     }
-}
-
-/// Суммарная боевая мощь всех своих живых Турелей базы `base`.
-pub fn my_turret_power(base: &PlayerBase, balance: &BalanceConfig) -> f32 {
-    base.grid
-        .buildings()
-        .values()
-        .filter(|b| b.turret_mode().is_some())
-        .map(|b| perception::turret_power_of_level(b.level, balance))
-        .sum()
 }

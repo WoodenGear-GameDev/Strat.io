@@ -8,13 +8,16 @@ use crate::movement;
 use crate::world::PlayerBase;
 use stratio_types::{AxialCoord, BuildingKind, DroneKind, SlotId};
 
-use super::memory::{self, BaseGoalKind, BaseMoveGoal, BotMemory};
-use super::perception::{self, BotView, Point, VisibleBase};
+use super::memory::{BaseGoalKind, BaseMoveGoal, BotMemory};
+use super::perception::{BotView, Point, VisibleBase};
+use super::power;
 
 /// Дистанция, на которую бот намечает «область отхода» при побеге.
 const ESCAPE_GOAL_DIST_PX: f32 = 900.0;
 /// Сколько секунд удерживать выбранную область отхода, чтобы не дёргаться между углами.
 const ESCAPE_HOLD_SEC: f32 = 3.0;
+/// Максимальный возраст записи в `seen_bases`, при котором враг у Аттрактора считается актуальным.
+const BEACON_RIVAL_MEMORY_SEC: f32 = 15.0;
 /// Веер углов (в радианах) для поиска безопасной области отхода прочь от угрозы.
 const ESCAPE_ANGLE_OFFSETS: [f32; 7] = [0.0, 0.45, -0.45, 0.90, -0.90, 1.35, -1.35];
 
@@ -35,7 +38,7 @@ pub fn update_goal(
     let base = view.me;
     let speed = movement::base_move_speed(&base.grid, balance);
     let my_turrets = base.grid.count_kind(BuildingKind::Turret);
-    let my_t_power = memory::my_turret_power(base, balance);
+    let my_defense = power::my_base_defense(view, balance);
     let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
     let min_r = arena::min_ring_border(base.grid.hq_level(), balance);
 
@@ -47,7 +50,7 @@ pub fn update_goal(
     }
 
     // 1. Приоритет №1: побег / кайт от угрозы.
-    if let Some(threat) = evaluate_threat(view, mem, my_t_power, my_zr, speed, arch, balance) {
+    if let Some(threat) = evaluate_threat(view, mem, my_defense, my_zr, speed, arch, balance) {
         if let Some(goal) = &mut mem.move_goal
             && goal.kind == BaseGoalKind::Escape
             && goal.hold_sec > 0.0
@@ -88,11 +91,13 @@ pub fn update_goal(
 
     // 2. Неэкстренное позиционирование: Аттрактор -> слабая база -> граница кольца (`border_bully`).
     if my_turrets >= 2 && mem.combat_ready {
-        if let Some(goal) = pick_beacon_goal(view, mem, my_t_power, my_zr, balance) {
+        if let Some(goal) = pick_beacon_goal(view, mem, my_defense, my_zr, balance) {
             mem.move_goal = Some(goal);
             return;
         }
-        if let Some(goal) = pick_attack_base_goal(view, my_turrets, my_t_power, my_zr, speed, arch, balance) {
+        if let Some(goal) =
+            pick_attack_base_goal(view, mem, my_defense, my_zr, speed, arch, balance)
+        {
             mem.move_goal = Some(goal);
             return;
         }
@@ -134,7 +139,7 @@ pub(super) fn safe_ring_margin(base: &PlayerBase, my_zr: f32, balance: &BalanceC
 fn evaluate_threat(
     view: &BotView<'_>,
     mem: &BotMemory,
-    my_t_power: f32,
+    my_defense: f32,
     my_zr: f32,
     speed: f32,
     arch: &BotArchetypeConfig,
@@ -151,31 +156,27 @@ fn evaluate_threat(
     let stronger_base = view.visible_bases.iter().find(|vb| {
         !vb.has_shield
             && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r
-            && vb.visible_turret_power > my_t_power * tac.attack_tp_power_mult_range[1]
+            && vb.visible_defense_power > my_defense * tac.attack_tp_power_mult_range[1]
     });
 
-    let mut enemy_drone_power = 0.0;
-    let mut nearest_drone_pos: Option<Point> = None;
-    let mut nearest_drone_dist = f32::INFINITY;
-    for d in &view.enemy_drones {
-        let dist = (d.pos.x - base.x).hypot(d.pos.y - base.y);
-        if dist <= scan_r {
-            enemy_drone_power += perception::drone_power(d.kind, balance);
-            if dist < nearest_drone_dist {
-                nearest_drone_dist = dist;
-                nearest_drone_pos = Some(d.pos);
-            }
-        }
-    }
-    let my_home_drone_power: f32 = view
-        .my_drones
+    let my_pos = Point {
+        x: base.x,
+        y: base.y,
+    };
+    let enemy_drone_power = power::drones_power_near(&view.enemy_drones, my_pos, scan_r, balance);
+    let nearest_drone_pos = view
+        .enemy_drones
         .iter()
         .filter(|d| (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r)
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum();
-    let my_home_defense = (my_t_power + my_home_drone_power).max(1.0);
+        .min_by(|a, b| {
+            let da = (a.pos.x - base.x).hypot(a.pos.y - base.y);
+            let db = (b.pos.x - base.x).hypot(b.pos.y - base.y);
+            da.total_cmp(&db)
+        })
+        .map(|d| d.pos);
+
     let overwhelmed_by_drones =
-        under_fire && enemy_drone_power > my_home_defense * tac.attack_tp_power_mult_range[1];
+        under_fire && enemy_drone_power > my_defense.max(1.0) * tac.attack_tp_power_mult_range[1];
 
     let effective_hp = hq_ratio.min(mem.combat_retained_ratio);
     let sharp_breakdown = under_fire
@@ -204,7 +205,7 @@ fn evaluate_threat(
 
     // Умеренная угроза: не паникуем (ТП не жжём), но кайтим на Движках, если они быстрые.
     if speed >= tac.kite_min_speed
-        && let Some(threat_pos) = find_kite_threat(view, my_t_power, my_zr, speed, arch, balance)
+        && let Some(threat_pos) = find_kite_threat(view, my_defense, my_zr, speed, arch, balance)
     {
         return Some(ThreatAssessment {
             threat_pos,
@@ -218,7 +219,7 @@ fn evaluate_threat(
 /// Поиск локальной угрозы для кайта на Движках (сильная база или опасные дроны рядом).
 fn find_kite_threat(
     view: &BotView<'_>,
-    my_t_power: f32,
+    my_defense: f32,
     my_zr: f32,
     speed: f32,
     arch: &BotArchetypeConfig,
@@ -230,7 +231,7 @@ fn find_kite_threat(
         if !vb.has_shield
             && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
                 <= my_zr + tac.kite_threat_base_extra_px
-            && vb.visible_turret_power > my_t_power
+            && vb.visible_defense_power > my_defense
         {
             return Some(vb.pos);
         }
@@ -287,7 +288,7 @@ fn pick_escape_area(
 fn pick_beacon_goal(
     view: &BotView<'_>,
     mem: &BotMemory,
-    my_t_power: f32,
+    my_defense: f32,
     my_zr: f32,
     balance: &BalanceConfig,
 ) -> Option<BaseMoveGoal> {
@@ -308,11 +309,18 @@ fn pick_beacon_goal(
         if dist > tac.attractor_move_max_dist {
             continue;
         }
-        let rival_near = view.visible_bases.iter().any(|vb| {
-            (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
-                && vb.visible_turret_power >= my_t_power
+        let rival_visible = view.visible_bases.iter().any(|vb| {
+            !vb.has_shield
+                && (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
+                && vb.visible_defense_power >= my_defense
         });
-        if rival_near {
+        let rival_remembered = mem.seen_bases.values().any(|seen| {
+            !seen.has_shield
+                && seen.age_sec <= BEACON_RIVAL_MEMORY_SEC
+                && (seen.pos.x - attr.pos.x).hypot(seen.pos.y - attr.pos.y) <= 440.0
+                && seen.defense_power >= my_defense
+        });
+        if rival_visible || rival_remembered {
             continue;
         }
         if cur_beacon_id == Some(attr.id) {
@@ -344,11 +352,12 @@ fn pick_beacon_goal(
     })
 }
 
-/// Подбирает ближайшую более слабую видимую базу без щита (единая логика для ТП и Движков).
+/// Подбирает ближайшую более слабую видимую базу без щита, сверяясь с памятью `mem.seen_bases`,
+/// чтобы бот не забывал реальную оборону врага (турели + дронов), когда часть базы ушла в туман.
 fn pick_attack_base_goal(
     view: &BotView<'_>,
-    my_turrets: usize,
-    my_t_power: f32,
+    mem: &BotMemory,
+    my_defense: f32,
     my_zr: f32,
     speed: f32,
     arch: &BotArchetypeConfig,
@@ -368,9 +377,13 @@ fn pick_attack_base_goal(
         if vb.has_shield {
             continue;
         }
-        if my_turrets <= vb.visible_turret_count
-            || my_t_power < vb.visible_turret_power * power_mult
-        {
+        let known_defense = mem
+            .seen_bases
+            .get(&vb.id)
+            .map_or(vb.visible_defense_power, |s| {
+                s.defense_power.max(vb.visible_defense_power)
+            });
+        if my_defense < known_defense * power_mult {
             continue;
         }
         let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);

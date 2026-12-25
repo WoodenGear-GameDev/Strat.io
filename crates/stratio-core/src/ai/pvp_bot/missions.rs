@@ -13,7 +13,8 @@ use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRe
 use crate::world::{PlayerBase, SquadOrder};
 
 use super::memory::BotMemory;
-use super::perception::{self, BotView, Point, SeenBase, VisibleBase, VisibleDrone};
+use super::perception::{BotView, Point, SeenBase, VisibleBase, VisibleDrone};
+use super::power;
 
 /// Шаг поворота угла патрульной разведки кольца (в радианах, ~54°).
 const SCOUT_ANGLE_STEP_RAD: f32 = 0.95;
@@ -76,8 +77,9 @@ pub fn pick_action(
         && finishing_hp.is_none_or(|hp| hp >= tac.finish_no_retreat_hp)
     {
         let center = squad_centroid(&squad_drones, base);
-        let my_power = drones_power(&squad_drones, balance);
-        let enemy_local = enemy_power_near(&view.enemy_drones, center, tac.retreat_scan_radius, balance);
+        let my_power = power::drones_power(&squad_drones, balance);
+        let enemy_local =
+            power::drones_power_near(&view.enemy_drones, center, tac.retreat_scan_radius, balance);
         let r_range = tac.retreat_power_ratio_range;
         let retreat_ratio = r_range[0] + (r_range[1] - r_range[0]) * ch.aggression;
         let squad_supply = drones_supply(&squad_drones, balance);
@@ -85,7 +87,17 @@ pub fn pick_action(
             mem.mission,
             SquadMission::SiegeBase { .. }
         ) && squad_supply < tac.siege_min_squad_drones;
-        if enemy_local > my_power * retreat_ratio || siege_depleted {
+        let outnumbered = enemy_local > my_power * retreat_ratio;
+        if outnumbered || siege_depleted {
+            // Запоминаем реальную силу обороны цели в `seen_bases`, чтобы через `2.0` с в `Rally`
+            // отряд не развернулся обратно на ту же базу, пока дома не докопится подкрепление.
+            if outnumbered
+                && let SquadMission::SiegeBase { target_id } = mem.mission
+                && let Some(seen) = mem.seen_bases.get_mut(&target_id)
+            {
+                seen.defense_power = seen.defense_power.max(enemy_local);
+                seen.age_sec = 0.0;
+            }
             return recall_to_rally(base, mem, balance);
         }
     }
@@ -159,7 +171,7 @@ fn evaluate_best_mission(
     };
     let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
     let wave_ready = used_supply >= min_wave_supply || (in_field && used_supply >= 2);
-    let my_power = drones_power(&view.my_drones, balance);
+    let my_power = power::drones_power(&view.my_drones, balance);
     let has_ranged = view.my_drones.iter().any(|d| d.kind != DroneKind::Raider);
 
     let mut best = MissionChoice {
@@ -594,26 +606,6 @@ fn current_target_hp_ratio(view: &BotView<'_>, mem: &BotMemory) -> Option<f32> {
         }
         _ => None,
     }
-}
-
-pub(super) fn enemy_power_near(
-    enemies: &[VisibleDrone],
-    center: Point,
-    radius: f32,
-    balance: &BalanceConfig,
-) -> f32 {
-    enemies
-        .iter()
-        .filter(|d| (d.pos.x - center.x).hypot(d.pos.y - center.y) <= radius)
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum()
-}
-
-fn drones_power(drones: &[VisibleDrone], balance: &BalanceConfig) -> f32 {
-    drones
-        .iter()
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum()
 }
 
 fn drones_supply(drones: &[VisibleDrone], balance: &BalanceConfig) -> usize {
