@@ -8,16 +8,25 @@ use crate::arena;
 use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
+use crate::grid::ALL_RHOMBUSES;
 use crate::world::BaseMotion;
 use stratio_types::{
-    AxialCoord, BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, TargetSlot,
+    AxialCoord, BuildingKind, DroneKind, OrderTarget, Rhombus, SlotId, StaticTargetRef, TargetSlot,
 };
 
 use super::memory::BotMemory;
-use super::perception::{BotView, Point, SeenBase, VisibleBase, VisibleModule};
+use super::perception::{BotView, Point, SeenBase, VisibleBase};
 
-/// 6 направлений к соседним гексам в аксиальных координатах (совпадают с `grid::axial`).
-const HEX_DIRS: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
+/// Противоположный ромб соседнего гекса для каждого из 6 рёбер `building::HEX_EDGE_OFFSETS`.
+/// Совпадает с `building/placement.rs`: `Sector0` (0, 1), `Sector1` (2, 3), `Sector2` (4, 5).
+const OPPOSITE_RHOMBUSES: [Rhombus; 6] = [
+    Rhombus::Sector1,
+    Rhombus::Sector2,
+    Rhombus::Sector2,
+    Rhombus::Sector0,
+    Rhombus::Sector0,
+    Rhombus::Sector1,
+];
 
 /// Кандидат на фокус с итоговым рангом, остатком HP и дистанцией.
 struct ModuleCandidate {
@@ -207,7 +216,8 @@ fn ensure_cascade_cache(
     seen.cascade_gains.clone()
 }
 
-/// Честный 1-шаговый BFS по видимым модулям врага (повторяет правило `building/destruction.rs`).
+/// Честный 1-шаговый BFS по видимым модулям врага (повторяет правило `building/destruction.rs`,
+/// включая точные общие рёбра ромбов и повторный проход при вторичной потере Узла).
 fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceConfig) {
     let hq_lv = vb.hq_level.unwrap_or(seen.hq_level);
     let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
@@ -218,12 +228,13 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
         return;
     }
 
-    let base_nodes: Vec<AxialCoord> = vb
+    let all_node_slots: BTreeSet<SlotId> = vb
         .visible_modules
         .iter()
         .filter(|m| m.kind == BuildingKind::Node)
-        .map(|m| m.slot.coord())
+        .map(|m| m.slot)
         .collect();
+    let base_nodes: Vec<AxialCoord> = all_node_slots.iter().map(|s| s.coord()).collect();
     let full_open = building::compute_open_hexes(hq_lv, &base_nodes, balance);
 
     let mut gains = Vec::new();
@@ -231,23 +242,46 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
         if m.kind == BuildingKind::Hq {
             continue;
         }
-        let open_after;
-        let open_hexes = if m.kind == BuildingKind::Node {
-            let rem_nodes: Vec<AxialCoord> = vb
-                .visible_modules
+
+        let mut alive = all_slots.clone();
+        alive.remove(&m.slot);
+
+        // Если сносим сам Узел — сразу сужаем `open_hexes`, иначе стартуем с `full_open`.
+        let mut narrowed_open: Option<BTreeSet<AxialCoord>> = if m.kind == BuildingKind::Node {
+            let rem_nodes: Vec<AxialCoord> = all_node_slots
                 .iter()
-                .filter(|other| other.kind == BuildingKind::Node && other.slot != m.slot)
-                .map(|other| other.slot.coord())
+                .filter(|&&s| s != m.slot)
+                .map(|s| s.coord())
                 .collect();
-            open_after = building::compute_open_hexes(hq_lv, &rem_nodes, balance);
-            &open_after
+            Some(building::compute_open_hexes(hq_lv, &rem_nodes, balance))
         } else {
-            &full_open
+            None
         };
 
-        let reachable = count_reachable_visible(&vb.visible_modules, &all_slots, open_hexes, m.slot);
+        // Повторяем BFS, если обрушение задело Узел и дополнительно сжало `open_hexes`.
+        loop {
+            let open_hexes = narrowed_open.as_ref().unwrap_or(&full_open);
+            let reachable = find_reachable_visible(&alive, open_hexes);
+            if reachable.len() == alive.len() {
+                break;
+            }
+            let lost_node = alive
+                .difference(&reachable)
+                .any(|slot| all_node_slots.contains(slot));
+            alive = reachable;
+            if !lost_node {
+                break;
+            }
+            let rem_nodes: Vec<AxialCoord> = all_node_slots
+                .iter()
+                .filter(|slot| alive.contains(slot))
+                .map(|s| s.coord())
+                .collect();
+            narrowed_open = Some(building::compute_open_hexes(hq_lv, &rem_nodes, balance));
+        }
+
         let remaining_other = vb.visible_modules.len().saturating_sub(1);
-        let collapsed = remaining_other.saturating_sub(reachable);
+        let collapsed = remaining_other.saturating_sub(alive.len());
         if collapsed >= 1 {
             gains.push((m.slot, collapsed.min(u8::MAX as usize) as u8));
         }
@@ -257,13 +291,11 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
     seen.cascade_gains = gains;
 }
 
-/// Считает число видимых модулей, достижимых от Ядра `(0, 0)` внутри `open_hexes` без `skip_slot`.
-fn count_reachable_visible(
-    modules: &[VisibleModule],
-    all_slots: &BTreeSet<SlotId>,
+/// Возвращает множество видимых слотов из `active_slots`, достижимых от Ядра `(0, 0)` внутри `open_hexes`.
+fn find_reachable_visible(
+    active_slots: &BTreeSet<SlotId>,
     open_hexes: &BTreeSet<AxialCoord>,
-    skip_slot: SlotId,
-) -> usize {
+) -> BTreeSet<SlotId> {
     let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
     let mut visited = BTreeSet::new();
     let mut queue = VecDeque::new();
@@ -271,30 +303,64 @@ fn count_reachable_visible(
     queue.push_back(hq_slot);
 
     while let Some(cur) = queue.pop_front() {
-        let cur_coord = cur.coord();
-        // Соседи в том же гексе (для ромбов) и в 6 соседних гексах по аксиальным координатам.
-        for other in modules {
-            let slot = other.slot;
-            if slot == skip_slot || visited.contains(&slot) {
+        for neighbor in adjacent_visible_slots(active_slots, cur) {
+            if !open_hexes.contains(&neighbor.coord()) {
                 continue;
             }
-            let oc = slot.coord();
-            if !open_hexes.contains(&oc) || !all_slots.contains(&slot) {
-                continue;
-            }
-            let adjacent = if oc == cur_coord {
-                true
-            } else {
-                HEX_DIRS
-                    .iter()
-                    .any(|&(dq, dr)| cur_coord.q + dq == oc.q && cur_coord.r + dr == oc.r)
-            };
-            if adjacent && visited.insert(slot) {
-                queue.push_back(slot);
+            if visited.insert(neighbor) {
+                queue.push_back(neighbor);
             }
         }
     }
-    visited.len()
+    visited
+}
+
+/// Возвращает все слоты из `active_slots`, касающиеся `slot` по общему ребру (как `building/placement.rs`).
+fn adjacent_visible_slots(active_slots: &BTreeSet<SlotId>, slot: SlotId) -> Vec<SlotId> {
+    let mut neighbors = Vec::new();
+    match slot {
+        SlotId::Full(coord) => {
+            for edge_idx in 0..6 {
+                push_edge_neighbors(active_slots, coord, edge_idx, &mut neighbors);
+            }
+        }
+        SlotId::Rhombus(coord, rhombus) => {
+            for &other in &ALL_RHOMBUSES {
+                if other != rhombus {
+                    let inner_slot = SlotId::Rhombus(coord, other);
+                    if active_slots.contains(&inner_slot) {
+                        neighbors.push(inner_slot);
+                    }
+                }
+            }
+            let first_edge = (rhombus as usize) * 2;
+            push_edge_neighbors(active_slots, coord, first_edge, &mut neighbors);
+            push_edge_neighbors(active_slots, coord, first_edge + 1, &mut neighbors);
+        }
+    }
+    neighbors
+}
+
+/// Добавляет в `out` видимого соседа за ребром `edge_idx` гекса `coord` (целый гекс или прилегающий ромб).
+fn push_edge_neighbors(
+    active_slots: &BTreeSet<SlotId>,
+    coord: AxialCoord,
+    edge_idx: usize,
+    out: &mut Vec<SlotId>,
+) {
+    let (dq, dr) = building::HEX_EDGE_OFFSETS[edge_idx];
+    let neighbor = AxialCoord {
+        q: coord.q + dq,
+        r: coord.r + dr,
+    };
+    let full_slot = SlotId::Full(neighbor);
+    if active_slots.contains(&full_slot) {
+        out.push(full_slot);
+    }
+    let rhombus_slot = SlotId::Rhombus(neighbor, OPPOSITE_RHOMBUSES[edge_idx]);
+    if active_slots.contains(&rhombus_slot) {
+        out.push(rhombus_slot);
+    }
 }
 
 fn cascade_bonus_for_slot(gains: &[(SlotId, u8)], slot: SlotId, max_bonus: u8) -> i16 {
