@@ -65,7 +65,7 @@ lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 [missions]
 # Память тумана войны, веса боевой мощи и пороги осады/отступления отряда.
 memory_ttl_sec = 40.0
-drone_power = [1.0, 2.2, 6.5]
+drone_power = [1.0, 2.2, 5.6]
 turret_power = [4.0, 7.5, 12.0]
 defense_scan_extra_px = 220.0
 siege_win_ratio_range = [0.80, 1.12]
