@@ -6,7 +6,8 @@ use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::movement;
-use stratio_types::{BuildingKind, SlotId};
+use crate::world::PlayerBase;
+use stratio_types::{AxialCoord, BuildingKind, SlotId};
 
 use super::budget::{self, EnergyBudget};
 use super::memory::{BotMemory, PendingReplace};
@@ -51,6 +52,11 @@ pub fn pick_action(
                 kind: pending.kind,
             });
         }
+    }
+
+    // 0.5. Апгрейд Ядра (`Lv1 -> Lv2 -> Lv3`) при прохождении ворот числа зданий и наличии ресурсов.
+    if let Some(cmd) = pick_hq_upgrade(base, budget, arch, balance) {
+        return Some(cmd);
     }
 
     let gen_count = base.grid.count_kind(BuildingKind::Generator);
@@ -324,4 +330,38 @@ pub fn pick_action(
     }
 
     None
+}
+
+/// Проверяет ворота числа зданий и апгрейдит Ядро (`Lv1 -> Lv2 -> Lv3`).
+fn pick_hq_upgrade(
+    base: &PlayerBase,
+    budget: &EnergyBudget,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
+    let hq_lv = base.grid.hq_level();
+    if hq_lv >= 3 {
+        return None;
+    }
+    let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
+    if !building::can_upgrade(&base.grid, hq_slot) {
+        return None;
+    }
+    let range = if hq_lv == 1 {
+        balance.ai.base_build.hq_lv2_buildings_range
+    } else {
+        balance.ai.base_build.hq_lv3_buildings_range
+    };
+    let min_b = range[0] as f32;
+    let max_b = range[1] as f32;
+    let required = (max_b - (max_b - min_b) * arch.character.tech_rush).round() as usize;
+    if base.grid.buildings().len() < required {
+        return None;
+    }
+    let cost = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
+    if budget.spendable >= cost.energy && base.economy.essence() >= cost.essence {
+        Some(GameCommand::Upgrade { slot: hq_slot })
+    } else {
+        None
+    }
 }

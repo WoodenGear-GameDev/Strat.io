@@ -1,0 +1,139 @@
+//! Периодическая адаптация типов дронов в Казармах PvP-бота (`SetBarracksMode`)
+//! под профиль архетипа `arch.role.army_mix` и память разведки `mem.seen_bases`.
+
+use crate::command::GameCommand;
+use crate::config::{BalanceConfig, BotArchetypeConfig};
+use stratio_types::{DroneKind, SlotId};
+
+use super::memory::BotMemory;
+use super::perception::BotView;
+
+/// Описание одной Казармы при распределении типов дронов.
+struct BarracksEntry {
+    slot: SlotId,
+    level: u8,
+    drone: DroneKind,
+}
+
+/// Раз в `barracks_adapt_interval_sec` (`6.0` с) проверяет Казармы (`Lv1 -> Lv3`)
+/// и возвращает до одной команды `SetBarracksMode`, выравнивая состав армии под `adapted_army_mix`.
+pub fn pick_action(
+    view: &BotView<'_>,
+    mem: &mut BotMemory,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
+    if mem.barracks_adapt_timer_sec > 0.0 {
+        return None;
+    }
+    mem.barracks_adapt_timer_sec = balance.ai.base_build.barracks_adapt_interval_sec;
+
+    let mut barracks: Vec<BarracksEntry> = view
+        .me
+        .grid
+        .buildings()
+        .iter()
+        .filter_map(|(&slot, b)| {
+            let drone = b.barracks_drone()?;
+            Some(BarracksEntry {
+                slot,
+                level: b.level,
+                drone,
+            })
+        })
+        .collect();
+    if barracks.is_empty() {
+        return None;
+    }
+    barracks.sort_by_key(|entry| entry.level);
+
+    let mut mix = adapted_army_mix(view, mem, arch, &barracks, balance);
+    let mix_sum = (mix[0] + mix[1] + mix[2]).max(0.01);
+    mix = [mix[0] / mix_sum, mix[1] / mix_sum, mix[2] / mix_sum];
+
+    let total = barracks.len() as f32;
+    let mut assigned = [0.0_f32; 3];
+    let options = [
+        (
+            DroneKind::Raider,
+            0usize,
+            balance.drones.spec(DroneKind::Raider).min_barracks_level,
+        ),
+        (
+            DroneKind::Shooter,
+            1usize,
+            balance.drones.spec(DroneKind::Shooter).min_barracks_level,
+        ),
+        (
+            DroneKind::Titan,
+            2usize,
+            balance.drones.spec(DroneKind::Titan).min_barracks_level,
+        ),
+    ];
+
+    for entry in &barracks {
+        let mut best_kind = DroneKind::Raider;
+        let mut best_deficit = f32::NEG_INFINITY;
+        for (kind, idx, min_lv) in options {
+            if entry.level < min_lv {
+                continue;
+            }
+            let deficit = mix[idx] - (assigned[idx] / total);
+            if deficit > best_deficit {
+                best_deficit = deficit;
+                best_kind = kind;
+            }
+        }
+        let chosen_idx = match best_kind {
+            DroneKind::Raider => 0,
+            DroneKind::Shooter => 1,
+            DroneKind::Titan => 2,
+        };
+        assigned[chosen_idx] += 1.0;
+        if best_kind != entry.drone {
+            return Some(GameCommand::SetBarracksMode {
+                slot: entry.slot,
+                drone_kind: best_kind,
+            });
+        }
+    }
+    None
+}
+
+/// Сдвигает базовые доли `[Рейдер, Стрелок, Титан]` по памяти разведки (`mem.seen_bases`) и `view.visible_bases`.
+fn adapted_army_mix(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    arch: &BotArchetypeConfig,
+    barracks: &[BarracksEntry],
+    balance: &BalanceConfig,
+) -> [f32; 3] {
+    let shooter_min_lv = balance.drones.spec(DroneKind::Shooter).min_barracks_level;
+    if view.me.grid.hq_level() == 1 && barracks.iter().any(|b| b.level >= shooter_min_lv) {
+        return balance.ai.base_build.lv1_shooter_army_mix;
+    }
+
+    let mut mix = arch.role.army_mix;
+    // Турели суммируем по памяти `seen_bases` (40 с), чтобы Казармы не мигали при уходе врага на край тумана.
+    let seen_turrets: usize = mem.seen_bases.values().map(|s| s.turret_count).sum();
+    let mut seen_engines = 0usize;
+    let mut seen_modules = 0usize;
+    for vb in &view.visible_bases {
+        seen_engines += vb.visible_engine_count;
+        seen_modules += vb.visible_module_count;
+    }
+
+    if seen_turrets >= 4 {
+        mix[0] *= 0.5;
+        mix[1] += 0.15;
+        mix[2] += 0.15;
+    } else if seen_modules >= 3 && seen_turrets <= 1 {
+        mix[0] += 0.25;
+    }
+    if seen_engines >= 1 {
+        mix[2] *= 0.5;
+        mix[0] += 0.10;
+        mix[1] += 0.15;
+    }
+    mix
+}

@@ -1,9 +1,9 @@
 //! Оркестратор PvP-ботов: хранит личную память `BotMemory` (вне `WorldState`),
 //! строит честный срез `BotView` через `perception::build_view` и обновляет гистерезис боеготовности.
 
+mod barracks;
 mod budget;
 mod builder;
-mod maintenance;
 mod memory;
 mod missions;
 mod mobility;
@@ -11,6 +11,7 @@ mod perception;
 mod placement;
 mod positioning;
 mod power;
+mod repair;
 mod turrets;
 
 use std::collections::{BTreeMap, HashMap};
@@ -159,7 +160,7 @@ pub fn step(
             continue;
         }
 
-        // Бюджет энергии вычисляется 1 раз и переиспользуется в `mobility`, `turrets`, `maintenance` и `builder`.
+        // Бюджет энергии вычисляется 1 раз и переиспользуется в `mobility`, `turrets`, `repair` и `builder`.
         let budget = budget::compute_energy_budget(base, arch, balance);
 
         // До `max_actions_per_focus` (`3`) действий подряд в одном контуре, затем перевод взгляда.
@@ -189,7 +190,8 @@ pub fn step(
             {
                 return Some((FocusArea::Base, cmd, false));
             }
-            maintenance::pick_action(&view, mem, &budget, arch, balance)
+            repair::pick_action(&view, &budget, arch, balance)
+                .or_else(|| barracks::pick_action(&view, mem, arch, balance))
                 .or_else(|| builder::pick_action(&view, mem, &budget, arch, balance))
                 .map(|cmd| (FocusArea::Base, cmd, false))
         };
