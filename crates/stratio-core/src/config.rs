@@ -433,6 +433,7 @@ pub struct BotMobilityConfig {
     pub move_antispam_dist: f32,
     pub tp_vs_move_max_sec: f32,
     pub intermediate_tp_min_gain_px: f32,
+    pub max_tp_aim_save_sec: f32,
     pub attack_tp_power_mult_range: [f32; 2],
     pub attack_move_power_mult: f32,
     pub escape_goal_dist_px: f32,

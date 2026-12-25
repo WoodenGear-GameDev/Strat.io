@@ -180,6 +180,11 @@ pub fn step(
             {
                 return Some((FocusArea::Base, cmd, false));
             }
+            // Во время прицеливания (`teleport_aiming`) или зарядки Гиперпрыжка база копит энергию
+            // и не тратит циклы на спящие турели, ремонт или стройку.
+            if base.is_energy_paused() {
+                return None;
+            }
             if mem.turret_mode_cooldown_sec <= 0.0
                 && let Some(cmd) = turrets::pick_action(&view, mem, &budget, arch, balance)
             {

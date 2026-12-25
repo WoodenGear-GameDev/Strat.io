@@ -6,6 +6,7 @@
 use std::f32::consts::TAU;
 
 use crate::arena;
+use crate::building;
 use crate::command::GameCommand;
 use crate::config::BalanceConfig;
 use crate::movement::{self, BaseDisk};
@@ -36,13 +37,26 @@ pub fn step_towards_goal(
     rng_seed: &mut u64,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
-    let goal = mem.move_goal?;
-    if goal.spend_all_energy != urgent_only {
+    let base = view.me;
+    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
         return None;
     }
 
-    let base = view.me;
-    if matches!(base.motion, BaseMotion::Teleporting { .. }) {
+    // Если срочный побег через ТП больше не актуален, немедленно снимаем паузу `teleport_aiming`.
+    if urgent_only {
+        let need_urgent_tp = mem.move_goal.is_some_and(|g| {
+            g.spend_all_energy
+                && !g.prefer_engines
+                && mem.teleport_cooldown_sec <= 0.0
+                && (g.target.x - base.x).hypot(g.target.y - base.y) > g.stop_dist
+        });
+        if !need_urgent_tp && base.teleport_aiming {
+            return Some(GameCommand::SetTeleportAim { active: false });
+        }
+    }
+
+    let goal = mem.move_goal?;
+    if goal.spend_all_energy != urgent_only {
         return None;
     }
 
@@ -72,12 +86,25 @@ pub fn step_towards_goal(
             && (speed <= 1.0 || dist / speed > tac.tp_vs_move_max_sec)
     };
 
-    if can_tp
-        && want_tp_first
-        && let Some(cmd) = pick_teleport_step(view, mem, goal, dist, reserve, rng_seed, balance)
-    {
-        mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
-        return Some(cmd);
+    if can_tp && want_tp_first {
+        if let Some(cmd) = pick_teleport_step(view, mem, goal, dist, reserve, rng_seed, balance) {
+            mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
+            return Some(cmd);
+        }
+        // Срочный побег хочет ТП, но энергии не хватает: как живой игрок в v1.3.0,
+        // ставим турели и казармы на паузу (`SetTeleportAim`), если валидная точка помещается в бак.
+        if goal.spend_all_energy {
+            let can_save_for_tp = has_affordable_escape_tp_point(view, mem, budget.cap, balance);
+            if can_save_for_tp && !base.teleport_aiming {
+                return Some(GameCommand::SetTeleportAim { active: true });
+            }
+            if !can_save_for_tp && base.teleport_aiming {
+                return Some(GameCommand::SetTeleportAim { active: false });
+            }
+            if can_save_for_tp {
+                return None;
+            }
+        }
     }
 
     // 2. Движение на Движках с веерным обходом известных баз и соблюдением границы кольца.
@@ -196,6 +223,47 @@ fn pick_teleport_step(
         x: c.pos.x,
         y: c.pos.y,
     })
+}
+
+/// Проверяет, существует ли валидная точка побега ТП, цена которой помещается в потолок бака `cap`.
+/// Не даёт боту зависнуть на паузе `SetTeleportAim`, если прыгнуть физически некуда.
+fn has_affordable_escape_tp_point(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    energy_cap: f32,
+    balance: &BalanceConfig,
+) -> bool {
+    let base = view.me;
+    let income = building::income_per_sec(&base.grid, balance).max(1.0);
+    let energy = base.economy.energy();
+    let known_disks = collect_known_enemy_disks(view, mem, balance);
+    let base_vis = view
+        .vision
+        .first()
+        .map_or(400.0, |v| (v.radius - 40.0).max(200.0));
+
+    for i in 0..8 {
+        let ang = (i as f32) * (TAU / 8.0);
+        let px = base.x + ang.cos() * base_vis;
+        let py = base.y + ang.sin() * base_vis;
+        let cost = movement::teleport_cost(&base.grid, base.x, base.y, px, py, balance);
+        let missing = (cost - energy).max(0.0);
+        if cost <= energy_cap
+            && missing / income <= balance.ai.mobility.max_tp_aim_save_sec
+            && movement::can_teleport_to(
+                base.id,
+                &base.grid,
+                px,
+                py,
+                &view.vision,
+                &known_disks,
+                balance,
+            )
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Веерный выбор следующей точки на Движках в сторону `goal.target` с обходом чужих баз и границ кольца.

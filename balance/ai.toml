@@ -114,6 +114,7 @@ enemy_stop_extra_px = 10.0
 move_antispam_dist = 80.0
 tp_vs_move_max_sec = 6.0
 intermediate_tp_min_gain_px = 250.0
+max_tp_aim_save_sec = 2.5
 attack_tp_power_mult_range = [1.05, 1.15]
 attack_move_power_mult = 1.10
 escape_goal_dist_px = 900.0
