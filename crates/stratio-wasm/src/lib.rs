@@ -14,6 +14,7 @@ mod tactics;
 mod tools;
 mod views;
 
+use stratio_types::BuildingKind;
 use wasm_bindgen::prelude::wasm_bindgen;
 
 use hud_view::UiState;
@@ -71,7 +72,19 @@ impl ClientApp {
         self.s.net.on_disconnect(&self.s.balance);
     }
 
+    fn sync_teleport_aim(&mut self) {
+        if !self.s.net.is_active() {
+            return;
+        }
+        let active = self.s.mode.is_teleport_mode();
+        if active != self.s.sent_teleport_aim {
+            self.s.sent_teleport_aim = active;
+            self.s.net.send_teleport_aim(active);
+        }
+    }
+
     pub fn take_outgoing(&mut self) -> Option<Vec<u8>> {
+        self.sync_teleport_aim();
         self.s.net.take_outgoing()
     }
 
@@ -155,6 +168,7 @@ impl ClientApp {
 
     /// Покадровый шаг (60–144 FPS): локальный тик базы, сглаживание, камера, и единый `FrameView`.
     pub fn step_frame(&mut self, dt_sec: f32) -> FrameView {
+        self.sync_teleport_aim();
         let dt = dt_sec.clamp(0.0, MAX_FRAME_DT_SEC);
         tactics::step_hud_timers(&mut self.s, dt);
         if let InteractionMode::TeleportConfirm {
@@ -243,6 +257,7 @@ impl ClientApp {
         self.s.mode = if self.s.mode.is_teleport_mode() {
             InteractionMode::neutral()
         } else {
+            tactics::maybe_show_teleport_hint(&mut self.s);
             InteractionMode::TeleportAim
         };
     }
@@ -309,7 +324,19 @@ impl ClientApp {
             }
             return false;
         }
-        brush_world.is_some_and(|(wx, wy)| self.apply_brush_point(wx, wy, true))
+        if let Some((wx, wy)) = brush_world {
+            if self.apply_brush_point(wx, wy, true) {
+                return true;
+            }
+            if matches!(self.s.mode.edit_tool(), Some(EditTool::Upgrade | EditTool::Repair))
+                && tactics::has_mode_carousel_at(&self.s, wx, wy)
+            {
+                self.s.mode = InteractionMode::neutral();
+                self.s.gesture.on_cancel(id);
+                return tactics::cycle_building_mode_at(&mut self.s, wx, wy);
+            }
+        }
+        false
     }
 
     pub fn pointer_move(&mut self, id: i32, sx: f32, sy: f32) -> bool {
@@ -447,6 +474,9 @@ impl ClientApp {
         if ok {
             if tool == EditTool::Upgrade && slot == tactics::hq_slot() {
                 tactics::on_hq_upgraded(&mut self.s);
+            }
+            if matches!(tool, EditTool::Build(BuildingKind::Barracks | BuildingKind::Turret)) {
+                tactics::show_building_mode_toast(&mut self.s, slot);
             }
             tactics::maybe_show_unlock_hint(&mut self.s, slot, tool);
         }

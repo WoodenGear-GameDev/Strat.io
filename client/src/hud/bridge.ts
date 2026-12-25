@@ -54,9 +54,9 @@ export function createWasmHudActions(
     onDrones: act(() => engine.btn_drones()),
     onToggleAutoReinforce: act(() => engine.btn_toggle_auto_reinforce(), true),
     onRecallHome: act(() => engine.btn_recall_home(), true),
-    onTeleportAim: act(() => engine.btn_teleport_aim()),
+    onTeleportAim: act(() => engine.btn_teleport_aim(), true),
     onConfirmTeleport: mut(() => engine.confirm_teleport()),
-    onCancelTeleport: act(() => engine.cancel_teleport()),
+    onCancelTeleport: act(() => engine.cancel_teleport(), true),
     onSelectTool: (code) => {
       engine.select_tool_code(code);
       syncNow();

@@ -19,7 +19,7 @@ use crate::tools::{EditTool, InteractionMode};
 pub use dto::{ArenaConfigView, FrameView, MinimapView};
 use dto::{
     AttractorView, CameraView, CrystalView, DroneView, EnemyTeleportView, HitscanShotView,
-    HoverSnapView, LongPressView, MeleeHitView, MinimapAttractorView, MinimapPoint,
+    HoverSnapView, LongPressView, MeleeHitView, MinimapAttractorView, MinimapPoint, ModeToastView,
     RewardBurstView, ShieldView, TeleportView,
 };
 
@@ -126,6 +126,7 @@ pub fn frame_view(s: &mut ClientState) -> FrameView {
         base_overlays: arena_view::build_base_overlays(s),
         buildings: buildings::build_buildings(s),
         tool_badges: buildings::build_tool_badges(s),
+        mode_toasts: build_mode_toasts(s),
         drones,
         attractors: build_attractors(s),
         crystals: build_crystals(s),
@@ -183,6 +184,29 @@ pub fn unit_hex_vertices() -> Vec<f32> {
 
 pub fn unit_rhombus_vertices(sector: u8) -> Vec<f32> {
     grid::unit_rhombus_vertices(Rhombus::from_index(sector).unwrap_or(Rhombus::Sector0)).to_vec()
+}
+
+fn build_mode_toasts(s: &ClientState) -> Vec<ModeToastView> {
+    const FADE_SEC: f32 = 0.45;
+    let origin = s.my_render_origin();
+    let hex_size = s.balance.world.hex_size;
+    let mut out = Vec::with_capacity(s.mode_toasts.len());
+    for toast in s.mode_toasts.iter().flatten() {
+        let Some(b) = s.pred.base.buildings().get(&toast.slot) else {
+            continue;
+        };
+        let (bx, by) = arena::slot_world_pos(origin.0, origin.1, toast.slot, hex_size);
+        let r = s.balance.buildings.spec(b.kind).radius;
+        out.push(ModeToastView {
+            x: bx,
+            y: by - r - 12.0,
+            title: toast.title.clone(),
+            energy_cost: toast.energy_cost,
+            unit: toast.unit.to_string(),
+            alpha: (toast.remaining_sec / FADE_SEC).clamp(0.0, 1.0),
+        });
+    }
+    out
 }
 
 fn build_arc(target: Option<(f32, f32)>, start: (f32, f32), forbidden_r: f32) -> Vec<f32> {
@@ -334,11 +358,15 @@ fn build_teleport(s: &ClientState) -> Option<TeleportView> {
             InteractionMode::TeleportConfirm { x, y, vis_x, vis_y } => {
                 (vis_x, vis_y, 0.0, tactics::can_teleport_preview(s, x, y))
             }
-            InteractionMode::TeleportAim => {
-                let (sx, sy) = s.last_cursor?;
-                let (wx, wy) = s.camera.screen_to_world(sx, sy);
-                (wx, wy, 0.0, tactics::can_teleport_preview(s, wx, wy))
-            }
+            InteractionMode::TeleportAim => match s.last_cursor {
+                Some((sx, sy)) => {
+                    let (wx, wy) = s.camera.screen_to_world(sx, sy);
+                    (wx, wy, 0.0, tactics::can_teleport_preview(s, wx, wy))
+                }
+                // На мобилке до первого тапа всё равно отдаём свою базу с `progress: 0.0`,
+                // чтобы анимация подготовки запускалась сразу при входе в режим.
+                None => (origin.0, origin.1, 0.0, true),
+            },
             _ => return None,
         },
     };
@@ -358,14 +386,22 @@ fn build_enemy_teleports(s: &ClientState) -> Vec<EnemyTeleportView> {
     let elapsed = s.net.data.since_snapshot_sec;
     let mut out = Vec::new();
     for other in &s.net.data.other_bases {
+        let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
         if let Some(tp) = other.teleport {
             let rem = (tp.remaining_sec - elapsed).max(0.0);
             let progress = (1.0 - rem / charge_sec).clamp(0.02, 1.0);
-            let origin = s.smoother.base_pos(other.player_id, (other.x, other.y));
             out.push(EnemyTeleportView {
                 x: origin.0,
                 y: origin.1,
                 progress,
+                zone_radius: other.zone_radius,
+                color_id: other.color_id,
+            });
+        } else if other.teleport_aiming {
+            out.push(EnemyTeleportView {
+                x: origin.0,
+                y: origin.1,
+                progress: 0.0,
                 zone_radius: other.zone_radius,
                 color_id: other.color_id,
             });

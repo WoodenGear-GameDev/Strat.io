@@ -36,6 +36,9 @@
   --md-on-error: #601410;
   --md-error-container: #6e2220;
   --md-on-error-container: #f9dedc;
+  --warp-accent: #baa5e0;
+  --warp-container: #382a54;
+  --warp-on-container: #f0eafb;
   --md-radius-pill: 9999px;
   --md-radius-squircle: 16px;
   --md-radius-card: 22px;
@@ -179,10 +182,13 @@
 }
 
 .strip-energy .strip-ico,
-.strip-energy strong,
+.strip-energy strong {
+  color: var(--md-tertiary);
+}
+
 .trophy-chip .strip-ico,
 .trophy-chip strong {
-  color: var(--md-tertiary);
+  color: var(--md-error);
 }
 
 .strip-army .strip-ico,
@@ -572,10 +578,40 @@
   opacity: 0.9;
 }
 
+.tool-btn[data-tool="0"].active,
+.tool-btn[data-tool="1"].active,
+.tool-btn[data-tool="2"].active {
+  background: var(--md-tertiary-container);
+  color: var(--md-on-tertiary-container);
+  border-color: var(--md-tertiary);
+}
+
+.tool-btn[data-tool="0"].active .hotkey,
+.tool-btn[data-tool="1"].active .hotkey,
+.tool-btn[data-tool="2"].active .hotkey {
+  color: var(--md-on-tertiary-container);
+}
+
+.tool-btn[data-tool="3"].active,
+.tool-btn[data-tool="4"].active {
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  border-color: var(--md-error);
+}
+
+.tool-btn[data-tool="3"].active .hotkey,
+.tool-btn[data-tool="4"].active .hotkey {
+  color: var(--md-on-error-container);
+}
+
 .warp-btn.active {
-  background: var(--md-secondary-container);
-  color: var(--md-on-secondary-container);
-  border-color: var(--md-secondary);
+  background: var(--warp-container);
+  color: var(--warp-on-container);
+  border-color: var(--warp-accent);
+}
+
+.warp-btn.active .hotkey {
+  color: var(--warp-on-container);
 }
 
 .action-upgrade-btn.active {
@@ -726,6 +762,7 @@
   .mobile-fan-layer {
     position: fixed;
     inset: 0;
+    z-index: 2;
     pointer-events: none;
   }
 
@@ -733,19 +770,20 @@
     pointer-events: auto;
   }
 
-  /* Постоянная обёртка веера: плавный GPU fade+scale вокруг центра орба без пересоздания DOM. */
+  /* Постоянная обёртка веера: мягкий GPU fade+scale без резкого старта и торможения. */
   .fan-group {
     position: fixed;
     inset: 0;
+    z-index: 3;
     pointer-events: none;
     opacity: 0;
-    transform: scale(0.88);
+    transform: scale(0.9);
     visibility: hidden;
     will-change: transform, opacity;
     transition:
-      opacity 170ms var(--md-ease),
-      transform 170ms var(--md-ease),
-      visibility 0s linear 170ms;
+      opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      visibility 0s linear 220ms;
   }
 
   .fan-group.is-open {
@@ -753,44 +791,233 @@
     transform: scale(1);
     visibility: visible;
     transition:
-      opacity 210ms var(--md-ease),
-      transform 210ms var(--md-ease),
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
       visibility 0s linear 0s;
   }
 
-  /* Центральная плашка названия и цены: с микрозадержкой появления, чтобы не мелькать при быстром свайпе. */
+  /* Контрастный плавающий тултип рядом с выбранным кружком (Вариант 3) и подсказка жеста рядом с дугой. */
   .mobile-fan-hint {
     position: fixed;
-    left: 50%;
-    bottom: calc(var(--safe-bottom) + 232px);
-    transform: translateX(-50%);
-    min-width: 120px;
+    z-index: 5;
     text-align: center;
-    padding: 5px 12px;
+    padding: 6px 13px;
     border-radius: 999px;
-    border: 1px solid var(--md-outline-variant);
-    background: rgba(26, 28, 32, 0.88);
-    color: var(--md-on-surface);
+    border: 1px solid var(--md-primary);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
     box-shadow: var(--md-shadow-sm);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     line-height: 1.2;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
     opacity: 0;
-    transition: opacity 160ms var(--md-ease) 0s;
+    transition:
+      opacity 150ms var(--md-ease) 0s,
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .mobile-fan-hint.is-tooltip-right {
+    transform: translate(0, -50%);
+  }
+
+  .mobile-fan-hint.is-tooltip-left {
+    transform: translate(-100%, -50%);
   }
 
   .mobile-fan-hint.is-visible {
     opacity: 1;
-    transition: opacity 200ms var(--md-ease) 70ms;
+    transition:
+      opacity 200ms var(--md-ease) 220ms,
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  /* При открытии тапом (sticky) подсказка появляется сразу без 220ms задержки. */
+  .mobile-fan-hint.is-visible.is-immediate {
+    transition:
+      opacity 180ms var(--md-ease) 0s,
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease;
+  }
+
+  .mobile-fan-hint.is-guide {
+    border-color: var(--md-outline);
+    background: rgba(44, 48, 56, 0.94);
+    color: var(--md-on-surface);
+    font-weight: 500;
+  }
+
+  .mobile-fan-hint.tone-energy {
+    border-color: var(--md-tertiary);
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+  }
+
+  .mobile-fan-hint.tone-essence {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .mobile-fan-hint.tone-upgrade {
+    border-color: var(--md-success);
+    background: var(--md-success-container);
+    color: var(--md-on-success-container);
+  }
+
+  .mobile-fan-hint.tone-sell {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .mobile-fan-hint.tone-warp {
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
+  }
+
+  /* Гнездо исходного положения кнопки при перетягивании. */
+  .orb-socket {
+    position: fixed;
+    z-index: 0;
+    width: 54px;
+    height: 54px;
+    margin: -27px 0 0 -27px;
+    border-radius: 27px;
+    border: 1px dashed var(--md-outline-variant);
+    background: rgba(26, 28, 32, 0.28);
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 160ms var(--md-ease);
+  }
+
+  .orb-socket.is-visible {
+    opacity: 1;
+  }
+
+  /* Тонкая соединительная линия (шлейф траектории) от гнезда к выбранному направлению. */
+  .orb-tether {
+    position: fixed;
+    z-index: 0;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--md-outline-variant);
+    transform-origin: 0 50%;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 140ms var(--md-ease), background-color 140ms var(--md-ease);
+  }
+
+  .orb-tether.is-visible {
+    opacity: 0.85;
+  }
+
+  .orb-tether.is-engaged {
+    background: var(--md-primary);
+  }
+
+  /* Втягивание линии обратно в гнездо синхронно с полётом пункта или возвратом кнопки. */
+  .orb-tether.is-retracting {
+    transition:
+      width 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* Летающий дубликат выбранного пункта (54×54): в полёте плавно раскрывает подпись и стыкуется 1-в-1 с `.corner-orb`. */
+  .orb-flyer {
+    position: fixed;
+    z-index: 4;
+    width: 54px;
+    height: 54px;
+    margin: -27px 0 0 -27px;
+    border-radius: 16px;
+    border: 1px solid var(--md-primary);
+    background: var(--md-primary-container);
+    color: var(--md-on-primary-container);
+    box-shadow: var(--md-shadow-sm);
+    display: block;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+    will-change: transform, opacity;
+  }
+
+  .orb-flyer .orb-label {
+    opacity: 0;
+    max-height: 0;
+    overflow: hidden;
+    transition:
+      opacity 180ms cubic-bezier(0.22, 1, 0.36, 1) 40ms,
+      max-height 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .orb-flyer.is-flying .orb-label {
+    opacity: 1;
+    max-height: 12px;
+  }
+
+  .orb-flyer.is-visible {
+    opacity: 1;
+    visibility: visible;
+  }
+
+  .orb-flyer.is-flying {
+    border-radius: 16px;
+    opacity: 0;
+    transition:
+      transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 100ms ease 180ms;
+  }
+
+  .orb-flyer.fan-energy {
+    border-color: var(--md-tertiary);
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+  }
+
+  .orb-flyer.fan-essence {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .orb-flyer.fan-upgrade {
+    border-color: var(--md-success);
+    background: var(--md-success-container);
+    color: var(--md-on-success-container);
+  }
+
+  .orb-flyer.fan-sell {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
+  .orb-flyer.fan-warp {
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
+  }
+
+  .hud .fan-item.is-captured {
+    opacity: 0;
+    transition: none;
   }
 
   /* Боковые кнопки (M3 Expressive): плавный переход формы, цвета и кроссфейд внутреннего слоя. */
   .hud .corner-orb {
     position: fixed;
     bottom: calc(var(--safe-bottom) + 90px);
+    z-index: 3;
     width: 54px;
     height: 54px;
     border-radius: 27px;
@@ -804,11 +1031,36 @@
     touch-action: none;
     cursor: pointer;
     transition:
-      border-radius 240ms var(--md-ease),
-      transform 180ms var(--md-ease),
+      border-radius 260ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
       border-color 240ms var(--md-ease),
       background-color 240ms var(--md-ease),
       color 240ms var(--md-ease);
+  }
+
+  /* Во время тяги отключаем transition на transform и опускаем орб под веер (`z-index: 1 < 2`). */
+  .hud .corner-orb.is-dragging {
+    z-index: 1;
+    transition:
+      border-radius 240ms var(--md-ease),
+      border-color 240ms var(--md-ease),
+      background-color 240ms var(--md-ease),
+      color 240ms var(--md-ease);
+  }
+
+  /* Пока выбранный пункт летит в гнездо, орб скрыт и проявляется ровно в момент стыковки (`170ms`). */
+  .hud .corner-orb.is-waiting-capture {
+    opacity: 0;
+    transform: scale(0.92);
+    transition: none;
+  }
+
+  .hud .corner-orb.is-receiving-capture {
+    opacity: 1;
+    transform: scale(1);
+    transition:
+      opacity 110ms ease 170ms,
+      transform 130ms cubic-bezier(0.22, 1, 0.36, 1) 170ms;
   }
 
   .corner-orb-left {
@@ -832,6 +1084,18 @@
     color: var(--md-on-primary-container);
   }
 
+  .hud .corner-orb.has-tool.tone-energy {
+    border-color: var(--md-tertiary);
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+  }
+
+  .hud .corner-orb.has-tool.tone-essence {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
+  }
+
   .hud .corner-orb.has-tool.tone-upgrade {
     border-color: var(--md-success);
     background: var(--md-success-container);
@@ -845,9 +1109,9 @@
   }
 
   .hud .corner-orb.has-tool.tone-warp {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   .orb-stage {
@@ -856,6 +1120,11 @@
     width: 100%;
     height: 100%;
     pointer-events: none;
+    transition: opacity 160ms var(--md-ease);
+  }
+
+  .hud .corner-orb.is-dragging .orb-stage {
+    transition: none;
   }
 
   .orb-face {
@@ -948,6 +1217,16 @@
     color: var(--md-primary);
   }
 
+  .hud .fan-item.fan-energy.is-active {
+    border-color: var(--md-tertiary);
+    color: var(--md-tertiary);
+  }
+
+  .hud .fan-item.fan-essence.is-active {
+    border-color: var(--md-error);
+    color: var(--md-error);
+  }
+
   .hud .fan-item.fan-upgrade.is-active {
     border-color: var(--md-success);
     color: var(--md-success);
@@ -959,18 +1238,30 @@
   }
 
   .hud .fan-item.fan-warp.is-active {
-    border-color: var(--md-secondary);
-    color: var(--md-secondary);
+    border-color: var(--warp-accent);
+    color: var(--warp-accent);
   }
 
-  /* M3 Expressive морфинг в квадрат + заливка .tool-btn.active — только у одного сектора под пальцем. */
+  /* M3 Expressive морфинг в квадрат + заливка .tool-btn.active + лёгкое притягивание к гнезду. */
   .hud .fan-item.is-hovered {
     border-radius: 14px;
-    transform: scale(1.12);
+    transform: translate3d(var(--pull-x, 0px), var(--pull-y, 0px), 0) scale(1.12);
     border-color: var(--md-primary);
     background: var(--md-primary-container);
     color: var(--md-on-primary-container);
     z-index: 2;
+  }
+
+  .hud .fan-item.fan-energy.is-hovered {
+    border-color: var(--md-tertiary);
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+  }
+
+  .hud .fan-item.fan-essence.is-hovered {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
   }
 
   .hud .fan-item.fan-upgrade.is-hovered {
@@ -986,9 +1277,9 @@
   }
 
   .hud .fan-item.fan-warp.is-hovered {
-    border-color: var(--md-secondary);
-    background: var(--md-secondary-container);
-    color: var(--md-on-secondary-container);
+    border-color: var(--warp-accent);
+    background: var(--warp-container);
+    color: var(--warp-on-container);
   }
 
   /* Недоступные плитки держат фон и контур .panel — приглушаются только иконка и подпись цены. */
@@ -1036,10 +1327,32 @@
     color: var(--md-primary);
   }
 
+  .hud .fan-item.fan-energy.is-active .fan-cost {
+    border-color: var(--md-tertiary);
+    color: var(--md-tertiary);
+  }
+
+  .hud .fan-item.fan-essence.is-active .fan-cost {
+    border-color: var(--md-error);
+    color: var(--md-error);
+  }
+
   .hud .fan-item.is-hovered .fan-cost {
     border-color: var(--md-primary);
     background: var(--md-primary-container);
     color: var(--md-on-primary-container);
+  }
+
+  .hud .fan-item.fan-energy.is-hovered .fan-cost {
+    border-color: var(--md-tertiary);
+    background: var(--md-tertiary-container);
+    color: var(--md-on-tertiary-container);
+  }
+
+  .hud .fan-item.fan-essence.is-hovered .fan-cost {
+    border-color: var(--md-error);
+    background: var(--md-error-container);
+    color: var(--md-on-error-container);
   }
 
   #toast,
@@ -1217,6 +1530,14 @@ canvas {
   box-shadow: 0 0 22px rgba(52, 211, 153, 0.30), 0 8px 24px rgba(0, 0, 0, 0.45);
   pointer-events: none;
   animation: unlock-hint-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.unlock-hint.tone-warp {
+  background: linear-gradient(135deg, rgba(48, 36, 74, 0.96), rgba(29, 22, 46, 0.96));
+  border-color: rgba(186, 165, 224, 0.85);
+  border-left-color: #baa5e0;
+  color: #f3effb;
+  box-shadow: 0 0 22px rgba(186, 165, 224, 0.28), 0 8px 24px rgba(0, 0, 0, 0.45);
 }
 
 @keyframes unlock-hint-in {

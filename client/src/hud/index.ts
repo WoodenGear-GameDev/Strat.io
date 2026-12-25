@@ -73,6 +73,7 @@ export function mountHudPanel(actions: HudActions): HudBridge {
           unlockHintHideTimer = null;
         }
         unlockHintEl.classList.remove("is-hiding");
+        unlockHintEl.classList.toggle("tone-warp", Boolean(s.unlock_hint_warp));
         unlockHintEl.hidden = false;
         setText(unlockHintEl, s.unlock_hint_text);
         lastUnlockHintText = s.unlock_hint_text;

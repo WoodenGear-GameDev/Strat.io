@@ -34,6 +34,8 @@ pub struct PlayerBase {
     pub grid: BaseGrid,
     pub economy: EconomyState,
     pub motion: BaseMotion,
+    /// Клиент находится в режиме прицеливания Гиперпрыжка (пауза турелей и казарм).
+    pub teleport_aiming: bool,
     pub squad: SquadState,
     pub combat: PlayerCombat,
     pub score: f32,
@@ -49,6 +51,11 @@ impl PlayerBase {
 
     pub fn is_bot(&self) -> bool {
         self.kind == ParticipantKind::Bot
+    }
+
+    /// Единый флаг паузы траты энергии турелями и казармами (прицеливание или зарядка Гиперпрыжка).
+    pub fn is_energy_paused(&self) -> bool {
+        self.teleport_aiming || self.motion.is_teleporting()
     }
 
     /// Единая точка начисления боевых и PvE-наград: Энергия идёт сверх потолка генераторов,
@@ -182,6 +189,7 @@ impl WorldState {
                 grid: BaseGrid::new(balance),
                 economy: EconomyState::new(balance),
                 motion: BaseMotion::Idle,
+                teleport_aiming: false,
                 squad: SquadState::default(),
                 combat: PlayerCombat::new(balance.world.spawn_protection_sec),
                 score: 0.0,

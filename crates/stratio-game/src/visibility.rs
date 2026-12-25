@@ -303,6 +303,7 @@ fn build_base_snapshot(base: &PlayerBase, is_own: bool, balance: &BalanceConfig)
         zone_radius: arena::zone_radius(base.grid.hq_level(), balance),
         shield,
         teleport,
+        teleport_aiming: base.teleport_aiming,
         buildings,
         ruins,
     }

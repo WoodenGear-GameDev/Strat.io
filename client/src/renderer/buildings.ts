@@ -214,7 +214,7 @@ function drawTurretBarrel(g: Graphics, mode: number, theme: PlayerTheme): void {
     drawOrientedRect(g, 0, 5, 1, 0, 2, 26, 1.5, theme.accent);
     drawOrientedRect(g, 0, -5, 1, 0, 2, 26, 1.5, theme.accent);
   } else {
-    // Автопушка: сдвоенный тонкий ствол `24×3.4`.
+    // Пулемёт: сдвоенный тонкий ствол `24×3.4`.
     drawOrientedRect(g, 0, 4, 1, 0, 0, 24, 1.8, 0xc2c7cf);
     drawOrientedRect(g, 0, -4, 1, 0, 0, 24, 1.8, 0xc2c7cf);
   }

@@ -318,6 +318,9 @@ fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Option<GameCommand>) {
         ClientMsg::BaseTeleport { seq, x, y } => {
             (Some(seq), Some(GameCommand::BaseTeleport { x, y }))
         }
+        ClientMsg::SetTeleportAim { seq, active } => {
+            (Some(seq), Some(GameCommand::SetTeleportAim { active }))
+        }
         ClientMsg::SquadOrder { seq, target } => (Some(seq), Some(GameCommand::SquadOrder(target))),
         ClientMsg::SquadSetAutoReinforce { seq, enabled } => (
             Some(seq),

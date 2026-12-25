@@ -42,15 +42,15 @@ levels = [
 [node]
 radius = 28.0
 levels = [
-  { cost = 180.0, essence_cost = 200.0, hp = 900.0, mass = 2.0 },
-  { cost = 320.0, essence_cost = 100.0, hp = 1600.0, mass = 2.0 },
-  { cost = 560.0, essence_cost = 160.0, hp = 2500.0, mass = 2.0 },
+  { cost = 0.0, essence_cost = 200.0, hp = 900.0, mass = 2.0 },
+  { cost = 0.0, essence_cost = 100.0, hp = 1600.0, mass = 2.0 },
+  { cost = 0.0, essence_cost = 160.0, hp = 2500.0, mass = 2.0 },
 ]
 
 [engine]
 radius = 28.0
 levels = [
-  { cost = 75.0, essence_cost = 55.0, hp = 260.0, mass = 0.2, thrust = 950.0 },
-  { cost = 150.0, essence_cost = 85.0, hp = 420.0, mass = 0.2, thrust = 2200.0 },
-  { cost = 280.0, essence_cost = 145.0, hp = 600.0, mass = 0.2, thrust = 3800.0 },
+  { cost = 0.0, essence_cost = 55.0, hp = 260.0, mass = 0.2, thrust = 950.0 },
+  { cost = 0.0, essence_cost = 85.0, hp = 420.0, mass = 0.2, thrust = 2200.0 },
+  { cost = 0.0, essence_cost = 145.0, hp = 600.0, mass = 0.2, thrust = 3800.0 },
 ]

@@ -14,11 +14,13 @@ use stratio_types::{
 
 use crate::input::TapEvent;
 use crate::net::{SquadCmd, TeleportState};
-use crate::state::ClientState;
+use crate::state::{ClientState, ModeToastState, UnlockHintState};
 use crate::tools::{self, EditTool, InteractionMode};
 
 /// Длительность показа тоста ошибки (`ActionError`) в секундах.
 const TOAST_DURATION_SEC: f32 = 2.6;
+/// Длительность показа пилюли смены режима здания в секундах.
+const MODE_TOAST_DURATION_SEC: f32 = 2.2;
 /// Длительность показа подсказки первого открытия в матче в секундах.
 const UNLOCK_HINT_DURATION_SEC: f32 = 4.0;
 /// Коэффициент EMA-сглаживания счётчика FPS для отладочной панели `DBG`.
@@ -29,6 +31,7 @@ const HINT_BARRACKS_LV2: u8 = 1 << 1;
 const HINT_BARRACKS_LV3: u8 = 1 << 2;
 const HINT_TURRET_LV2: u8 = 1 << 3;
 const HINT_TURRET_LV3: u8 = 1 << 4;
+const HINT_TELEPORT: u8 = 1 << 5;
 
 /// Пересчитывает кэш кругов обзора по единой формуле `vision::collect_base_vision` + сглаженные дроны.
 pub fn rebuild_vision_cache(s: &mut ClientState) {
@@ -519,9 +522,17 @@ pub fn step_hud_timers(s: &mut ClientState, dt: f32) {
             s.toast = None;
         }
     }
-    if let Some((_, ref mut rem)) = s.unlock_hint {
-        *rem -= dt;
-        if *rem <= 0.0 {
+    for slot in &mut s.mode_toasts {
+        if let Some(toast) = slot {
+            toast.remaining_sec -= dt;
+            if toast.remaining_sec <= 0.0 {
+                *slot = None;
+            }
+        }
+    }
+    if let Some(ref mut hint) = s.unlock_hint {
+        hint.remaining_sec -= dt;
+        if hint.remaining_sec <= 0.0 {
             s.unlock_hint = None;
         }
     }
@@ -581,7 +592,23 @@ pub fn maybe_show_unlock_hint(s: &mut ClientState, slot: SlotId, tool: EditTool)
         && (s.seen_unlock_hints & bit) == 0
     {
         s.seen_unlock_hints |= bit;
-        s.unlock_hint = Some((text.to_string(), UNLOCK_HINT_DURATION_SEC));
+        s.unlock_hint = Some(UnlockHintState {
+            text: text.to_string(),
+            is_warp: false,
+            remaining_sec: UNLOCK_HINT_DURATION_SEC,
+        });
+    }
+}
+
+/// Одноразовая за матч плашка в цвете телепорта при первом входе в режим Гиперпрыжка.
+pub fn maybe_show_teleport_hint(s: &mut ClientState) {
+    if (s.seen_unlock_hints & HINT_TELEPORT) == 0 {
+        s.seen_unlock_hints |= HINT_TELEPORT;
+        s.unlock_hint = Some(UnlockHintState {
+            text: "Гиперпрыжок · турели и казармы на паузе".to_string(),
+            is_warp: true,
+            remaining_sec: UNLOCK_HINT_DURATION_SEC,
+        });
     }
 }
 
@@ -684,6 +711,53 @@ pub fn apply_to_slot(s: &mut ClientState, slot: SlotId, tool: EditTool) -> bool 
     ok
 }
 
+/// Показывает пилюлю режима и стоимости над Турелью или Казармой,
+/// перезаписывая предыдущую табличку того же типа здания.
+pub fn show_building_mode_toast(s: &mut ClientState, slot: SlotId) {
+    let Some(b) = s.pred.base.buildings().get(&slot) else {
+        return;
+    };
+    match b.kind {
+        BuildingKind::Turret => {
+            let Some(t_mode) = b.turret_mode() else {
+                return;
+            };
+            let name = match t_mode {
+                TurretMode::Autocannon => "Пулемёт",
+                TurretMode::Plasma => "Плазма",
+                TurretMode::Siege => "Осадная",
+            };
+            let energy_cost = s.balance.combat.turret_level_stats(t_mode, b.level).shot_cost;
+            s.mode_toasts[0] = Some(ModeToastState {
+                slot,
+                title: name.to_string(),
+                energy_cost,
+                unit: "/выстр",
+                remaining_sec: MODE_TOAST_DURATION_SEC,
+            });
+        }
+        BuildingKind::Barracks => {
+            let Some(kind) = b.barracks_drone() else {
+                return;
+            };
+            let name = match kind {
+                DroneKind::Raider => "Рейдер",
+                DroneKind::Shooter => "Стрелок",
+                DroneKind::Titan => "Титан",
+            };
+            let energy_cost = s.balance.drones.spec(kind).cost;
+            s.mode_toasts[1] = Some(ModeToastState {
+                slot,
+                title: name.to_string(),
+                energy_cost,
+                unit: "/дрон",
+                remaining_sec: MODE_TOAST_DURATION_SEC,
+            });
+        }
+        _ => {}
+    }
+}
+
 fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> bool {
     let Some(kind) = DroneKind::from_u8(kind_code) else {
         return false;
@@ -700,6 +774,7 @@ fn set_barracks_drone_slot(s: &mut ClientState, slot: SlotId, kind_code: u8) -> 
     .is_ok()
     {
         s.net.queue_base_action(action);
+        show_building_mode_toast(s, slot);
         true
     } else {
         false
@@ -722,6 +797,7 @@ fn set_turret_mode_slot(s: &mut ClientState, slot: SlotId, mode: u8) -> bool {
     .is_ok()
     {
         s.net.queue_base_action(action);
+        show_building_mode_toast(s, slot);
         true
     } else {
         false

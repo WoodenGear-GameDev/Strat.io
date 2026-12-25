@@ -71,6 +71,16 @@ pub struct ToolBadgeView {
 }
 
 #[derive(Tsify, Serialize)]
+pub struct ModeToastView {
+    pub x: f32,
+    pub y: f32,
+    pub title: String,
+    pub energy_cost: f32,
+    pub unit: String,
+    pub alpha: f32,
+}
+
+#[derive(Tsify, Serialize)]
 pub struct DroneView {
     pub id: u32,
     pub x: f32,
@@ -179,6 +189,7 @@ pub struct FrameView {
     pub base_overlays: Vec<BaseOverlayView>,
     pub buildings: Vec<BuildingView>,
     pub tool_badges: Vec<ToolBadgeView>,
+    pub mode_toasts: Vec<ModeToastView>,
     pub drones: Vec<DroneView>,
     pub attractors: Vec<AttractorView>,
     pub crystals: Vec<CrystalView>,
