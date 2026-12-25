@@ -12,9 +12,6 @@ use super::memory::BotMemory;
 use super::perception::BotView;
 use super::target_select;
 
-/// Максимальный возраст записи в `seen_bases`, при котором вражеская база рядом ещё держит боевой режим Турелей.
-const RECENT_ENEMY_BASE_MEMORY_SEC: f32 = 10.0;
-
 /// Описание одной Турели с открытыми режимами для сортировки от внешних к внутренним.
 struct TurretEntry {
     slot: SlotId,
@@ -33,7 +30,7 @@ pub fn pick_action(
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.turrets;
     let plasma_min_lv = balance.combat.turret_mode(TurretMode::Plasma).min_level;
     let siege_min_lv = balance.combat.turret_mode(TurretMode::Siege).min_level;
     let in_combat = base.combat.last_attacked_sec < tac.turret_combat_window_sec;
@@ -93,7 +90,7 @@ pub fn pick_action(
     });
     let enemy_base_remembered = mem.seen_bases.values().any(|seen| {
         !seen.has_shield
-            && seen.age_sec <= RECENT_ENEMY_BASE_MEMORY_SEC
+            && seen.age_sec <= tac.recent_enemy_base_memory_sec
             && (seen.pos.x - base.x).hypot(seen.pos.y - base.y) <= base_scan_r
     });
     let enemy_base_near = enemy_base_visible || enemy_base_remembered;

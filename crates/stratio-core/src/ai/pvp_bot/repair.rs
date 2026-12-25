@@ -9,6 +9,13 @@ use stratio_types::{BuildingKind, SlotId};
 use super::budget::EnergyBudget;
 use super::perception::BotView;
 
+/// Веса приоритета ремонта модулей (умножаются на долю потерянного HP `1.0 - hp_ratio`).
+const REPAIR_WEIGHT_HQ: f32 = 5.0;
+const REPAIR_WEIGHT_NODE: f32 = 3.5;
+const REPAIR_WEIGHT_TURRET_BASE: f32 = 2.0;
+const REPAIR_WEIGHT_BARRACKS: f32 = 1.5;
+const REPAIR_WEIGHT_OTHER: f32 = 1.0;
+
 /// Кандидат на ремонт с вычисленным приоритетом.
 struct RepairCandidate {
     slot: SlotId,
@@ -57,11 +64,11 @@ pub fn pick_action(
             continue;
         }
         let kind_weight = match b.kind {
-            BuildingKind::Hq => 5.0,
-            BuildingKind::Node => 3.5,
-            BuildingKind::Turret => 2.0 + pres,
-            BuildingKind::Barracks => 1.5,
-            _ => 1.0,
+            BuildingKind::Hq => REPAIR_WEIGHT_HQ,
+            BuildingKind::Node => REPAIR_WEIGHT_NODE,
+            BuildingKind::Turret => REPAIR_WEIGHT_TURRET_BASE + pres,
+            BuildingKind::Barracks => REPAIR_WEIGHT_BARRACKS,
+            _ => REPAIR_WEIGHT_OTHER,
         };
         let score = kind_weight * (1.0 - ratio);
         if best.as_ref().is_none_or(|prev| score > prev.score) {

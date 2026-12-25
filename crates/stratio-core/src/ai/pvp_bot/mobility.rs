@@ -19,8 +19,6 @@ use super::positioning;
 
 /// Углы веерного поиска шага на Движках (в радианах от прямого вектора к цели).
 const NAV_ANGLE_OFFSETS: [f32; 5] = [0.0, 0.45, -0.45, 0.90, -0.90];
-/// Минимальный выигрыш в дистанции (px), ради которого имеет смысл делать промежуточный ТП.
-const INTERMEDIATE_TP_MIN_GAIN_PX: f32 = 250.0;
 
 /// Кандидат точки телепортации с интегральной оценкой качества.
 struct TeleportCandidate {
@@ -54,7 +52,7 @@ pub fn step_towards_goal(
         return None;
     }
 
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.mobility;
     let speed = movement::base_move_speed(&base.grid, balance);
     let can_tp = mem.teleport_cooldown_sec <= 0.0;
     let reserve = if goal.spend_all_energy {
@@ -135,7 +133,8 @@ fn pick_teleport_step(
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let jitter = balance.ai.tactics.teleport_jitter_px;
+    let mob = &balance.ai.mobility;
+    let jitter = mob.teleport_jitter_px;
     let known_disks = collect_known_enemy_disks(view, mem, balance);
 
     // Попытка 1: прямой прыжок в конечную точку (для неэкстренных целей и открытого побега).
@@ -184,7 +183,7 @@ fn pick_teleport_step(
             min_dist_to_known_threats(view, mem, pt) - dist_to_goal * 0.25
         } else {
             // При обычном переезде прыжок обязан существенно приблизить нас к цели.
-            if dist_to_goal + INTERMEDIATE_TP_MIN_GAIN_PX >= cur_dist {
+            if dist_to_goal + mob.intermediate_tp_min_gain_px >= cur_dist {
                 continue;
             }
             -dist_to_goal

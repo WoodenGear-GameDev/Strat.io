@@ -27,7 +27,7 @@ pub fn compute_energy_budget(
     balance: &BalanceConfig,
 ) -> EnergyBudget {
     let cfg = &balance.ai.base_build;
-    let in_combat = base.combat.last_attacked_sec < balance.ai.tactics.defend_home_window_sec * 2.0;
+    let in_combat = base.combat.last_attacked_sec < balance.ai.missions.defend_home_window_sec * 2.0;
     let cap = building::energy_cap(&base.grid, balance).max(1.0);
     let energy = base.economy.energy();
     let energy_ratio = energy / cap;
@@ -103,5 +103,5 @@ pub fn estimate_energy_drain(
 /// Динамический остаток энергии после неэкстренного ТП: `attack_tp_post_turret_sec`
 /// огня турелей плюс `50%` оценочной цены защитного побега на `Lv2+`.
 pub fn attack_tp_reserve(budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
-    budget.turret_eps * balance.ai.tactics.attack_tp_post_turret_sec + budget.escape_tp_cost * 0.5
+    budget.turret_eps * balance.ai.mobility.attack_tp_post_turret_sec + budget.escape_tp_cost * 0.5
 }

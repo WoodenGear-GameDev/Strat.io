@@ -18,8 +18,6 @@ use super::perception::{BotView, Point, SeenBase, VisibleBase, VisibleModule};
 
 /// 6 направлений к соседним гексам в аксиальных координатах (совпадают с `grid::axial`).
 const HEX_DIRS: [(i32, i32); 6] = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)];
-/// Максимальный сдвиг ранга за BFS-каскад (чтобы не ломать добивание Ядра `< 60%`).
-const MAX_CASCADE_RANK_BONUS: u8 = 3;
 
 /// Кандидат на фокус с итоговым рангом, остатком HP и дистанцией.
 struct ModuleCandidate {
@@ -40,7 +38,8 @@ pub fn pick_drone_target(
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<SlotId> {
-    let finish_hp = balance.ai.tactics.hq_finish_focus_hp;
+    let ts_cfg = &balance.ai.target_select;
+    let finish_hp = ts_cfg.hq_finish_focus_hp;
     if let Some(hq) = vb
         .visible_modules
         .iter()
@@ -56,13 +55,24 @@ pub fn pick_drone_target(
         .filter(|d| d.kind == DroneKind::Raider)
         .count();
     let raiders_majority = !view.my_drones.is_empty() && raiders * 2 > view.my_drones.len();
+    let ranks = if arch.role.prefer_node_snipe {
+        if raiders_majority {
+            &ts_cfg.sniper_raider_ranks
+        } else {
+            &ts_cfg.sniper_ranks
+        }
+    } else if raiders_majority {
+        &ts_cfg.drone_raider_ranks
+    } else {
+        &ts_cfg.drone_ranks
+    };
     let hex_size = balance.world.hex_size;
 
     vb.visible_modules
         .iter()
         .map(|m| {
-            let base_rank = drone_base_rank(m.kind, arch.role.prefer_node_snipe, raiders_majority);
-            let bonus = cascade_bonus_for_slot(&gains, m.slot);
+            let base_rank = ranks.for_kind(m.kind);
+            let bonus = cascade_bonus_for_slot(&gains, m.slot, ts_cfg.max_cascade_rank_bonus);
             let (mx, my) = module_approx_pos(vb, m.slot, hex_size);
             ModuleCandidate {
                 slot: m.slot,
@@ -91,7 +101,7 @@ pub fn pick_turret_focus(
     }
 
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let ts_cfg = &balance.ai.target_select;
     let cur_building_focus = match base.motion {
         BaseMotion::Order {
             target: OrderTarget::Focus(StaticTargetRef::Building(ts)),
@@ -101,7 +111,7 @@ pub fn pick_turret_focus(
     };
 
     // В рое дронов отпускаем фокус на здание, чтобы Plasma могла бить по рою.
-    if enemy_swarm >= tac.turret_plasma_swarm_min {
+    if enemy_swarm >= balance.ai.turrets.turret_plasma_swarm_min {
         return cur_building_focus.map(|_| GameCommand::BaseOrder(None));
     }
 
@@ -120,7 +130,7 @@ pub fn pick_turret_focus(
 
     let reach = base.grid.welzl().radius + max_turret_range;
     let hex_size = balance.world.hex_size;
-    let finish_hp = tac.hq_finish_focus_hp;
+    let finish_hp = ts_cfg.hq_finish_focus_hp;
 
     let mut best_target: Option<(u32, ModuleCandidate)> = None;
     for vb in &view.visible_bases {
@@ -143,7 +153,8 @@ pub fn pick_turret_focus(
             let rank = if m.kind == BuildingKind::Hq && m.hp_ratio < finish_hp {
                 -10
             } else {
-                turret_base_rank(m.kind) - cascade_bonus_for_slot(&gains, m.slot)
+                ts_cfg.turret_ranks.for_kind(m.kind)
+                    - cascade_bonus_for_slot(&gains, m.slot, ts_cfg.max_cascade_rank_bonus)
             };
             let cand = ModuleCandidate {
                 slot: m.slot,
@@ -173,59 +184,6 @@ pub fn pick_turret_focus(
     Some(GameCommand::BaseOrder(Some(OrderTarget::Focus(
         StaticTargetRef::Building(desired),
     ))))
-}
-
-/// Базовый ранг модуля для отряда дронов (Движок поднят выше Казармы; `0` = самый важный).
-fn drone_base_rank(kind: BuildingKind, prefer_node_snipe: bool, raiders_majority: bool) -> i16 {
-    if prefer_node_snipe {
-        if raiders_majority {
-            match kind {
-                BuildingKind::Generator => 0,
-                BuildingKind::Node => 1,
-                BuildingKind::Engine => 2,
-                BuildingKind::Barracks => 3,
-                _ => 4,
-            }
-        } else {
-            match kind {
-                BuildingKind::Node => 0,
-                BuildingKind::Engine => 1,
-                BuildingKind::Generator => 2,
-                BuildingKind::Barracks => 3,
-                _ => 4,
-            }
-        }
-    } else if raiders_majority {
-        match kind {
-            BuildingKind::Generator => 0,
-            BuildingKind::Engine => 1,
-            BuildingKind::Barracks => 2,
-            BuildingKind::Turret => 3,
-            BuildingKind::Node => 4,
-            BuildingKind::Hq => 5,
-        }
-    } else {
-        match kind {
-            BuildingKind::Engine => 0,
-            BuildingKind::Barracks => 1,
-            BuildingKind::Turret => 2,
-            BuildingKind::Node => 3,
-            BuildingKind::Hq => 4,
-            BuildingKind::Generator => 5,
-        }
-    }
-}
-
-/// Базовый ранг модуля для турелей в дуэли база-на-базу (сначала снимаем входящий огонь и скорость).
-fn turret_base_rank(kind: BuildingKind) -> i16 {
-    match kind {
-        BuildingKind::Turret => 0,
-        BuildingKind::Engine => 1,
-        BuildingKind::Node => 2,
-        BuildingKind::Barracks => 3,
-        BuildingKind::Hq => 4,
-        BuildingKind::Generator => 5,
-    }
 }
 
 /// Обновляет и возвращает кэшированный список `(SlotId, cascade_gain)` для базы `vb`.
@@ -339,11 +297,11 @@ fn count_reachable_visible(
     visited.len()
 }
 
-fn cascade_bonus_for_slot(gains: &[(SlotId, u8)], slot: SlotId) -> i16 {
+fn cascade_bonus_for_slot(gains: &[(SlotId, u8)], slot: SlotId, max_bonus: u8) -> i16 {
     gains
         .iter()
         .find(|&&(s, _)| s == slot)
-        .map_or(0, |&(_, gain)| gain.min(MAX_CASCADE_RANK_BONUS) as i16)
+        .map_or(0, |&(_, gain)| gain.min(max_bonus) as i16)
 }
 
 fn module_approx_pos(vb: &VisibleBase, slot: SlotId, hex_size: f32) -> (f32, f32) {

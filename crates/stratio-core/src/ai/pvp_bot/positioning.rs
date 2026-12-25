@@ -12,12 +12,6 @@ use super::memory::{BaseGoalKind, BaseMoveGoal, BotMemory};
 use super::perception::{BotView, Point, VisibleBase};
 use super::power;
 
-/// Дистанция, на которую бот намечает «область отхода» при побеге.
-const ESCAPE_GOAL_DIST_PX: f32 = 900.0;
-/// Сколько секунд удерживать выбранную область отхода, чтобы не дёргаться между углами.
-const ESCAPE_HOLD_SEC: f32 = 3.0;
-/// Максимальный возраст записи в `seen_bases`, при котором враг у Аттрактора считается актуальным.
-const BEACON_RIVAL_MEMORY_SEC: f32 = 15.0;
 /// Веер углов (в радианах) для поиска безопасной области отхода прочь от угрозы.
 const ESCAPE_ANGLE_OFFSETS: [f32; 7] = [0.0, 0.45, -0.45, 0.90, -0.90, 1.35, -1.35];
 
@@ -67,14 +61,15 @@ pub fn update_goal(
         };
         let max_r = balance.world.map_radius - my_zr - 40.0;
         let away_angle = (base.y - threat.threat_pos.y).atan2(base.x - threat.threat_pos.x);
-        let target = pick_escape_area(base, mem, away_angle, safe_min_r, max_r);
+        let mob = &balance.ai.mobility;
+        let target = pick_escape_area(base, mem, away_angle, safe_min_r, max_r, mob.escape_goal_dist_px);
         mem.move_goal = Some(BaseMoveGoal {
             kind: BaseGoalKind::Escape,
             target,
             stop_dist: 140.0,
             spend_all_energy: threat.urgent_escape,
             prefer_engines: threat.prefer_engines,
-            hold_sec: ESCAPE_HOLD_SEC,
+            hold_sec: mob.escape_hold_sec,
         });
         return;
     }
@@ -146,7 +141,7 @@ fn evaluate_threat(
     balance: &BalanceConfig,
 ) -> Option<ThreatAssessment> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.mobility;
     let hq_ratio = hq_hp_ratio(base);
     let hp_range = tac.escape_hq_hp_range;
     let panic_threshold = hp_range[0] + (hp_range[1] - hp_range[0]) * arch.character.preservation;
@@ -226,7 +221,7 @@ fn find_kite_threat(
     balance: &BalanceConfig,
 ) -> Option<Point> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.mobility;
     for vb in &view.visible_bases {
         if !vb.has_shield
             && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
@@ -250,21 +245,22 @@ fn find_kite_threat(
     None
 }
 
-/// Выбирает «область отхода» в `~900 px` прочь от угрозы внутри безопасной зоны кольца.
+/// Выбирает «область отхода» в `goal_dist_px` прочь от угрозы внутри безопасной зоны кольца.
 fn pick_escape_area(
     base: &PlayerBase,
     mem: &BotMemory,
     away_angle: f32,
     safe_min_r: f32,
     max_r: f32,
+    goal_dist_px: f32,
 ) -> Point {
     let mut best = Point { x: base.x, y: base.y };
     let mut best_score = f32::NEG_INFINITY;
     for off in ESCAPE_ANGLE_OFFSETS {
         let ang = away_angle + off;
         let pt = Point {
-            x: base.x + ang.cos() * ESCAPE_GOAL_DIST_PX,
-            y: base.y + ang.sin() * ESCAPE_GOAL_DIST_PX,
+            x: base.x + ang.cos() * goal_dist_px,
+            y: base.y + ang.sin() * goal_dist_px,
         };
         let r = pt.x.hypot(pt.y);
         if r < safe_min_r || r > max_r {
@@ -293,7 +289,7 @@ fn pick_beacon_goal(
     balance: &BalanceConfig,
 ) -> Option<BaseMoveGoal> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.mobility;
     let cur_beacon_id = match mem.move_goal.map(|g| g.kind) {
         Some(BaseGoalKind::Beacon(id)) => Some(id),
         _ => None,
@@ -302,7 +298,7 @@ fn pick_beacon_goal(
     let mut best_attr = None;
     let mut best_dist = f32::INFINITY;
     for attr in &view.attractors {
-        if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
+        if attr.telegraph_remaining_sec > balance.ai.missions.beacon_telegraph_lead_sec {
             continue;
         }
         let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
@@ -316,7 +312,7 @@ fn pick_beacon_goal(
         });
         let rival_remembered = mem.seen_bases.values().any(|seen| {
             !seen.has_shield
-                && seen.age_sec <= BEACON_RIVAL_MEMORY_SEC
+                && seen.age_sec <= tac.beacon_rival_memory_sec
                 && (seen.pos.x - attr.pos.x).hypot(seen.pos.y - attr.pos.y) <= 440.0
                 && seen.defense_power >= my_defense
         });
@@ -364,7 +360,7 @@ fn pick_attack_base_goal(
     balance: &BalanceConfig,
 ) -> Option<BaseMoveGoal> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.mobility;
     let power_mult = if arch.role.turret_share >= 0.80 {
         tac.attack_tp_power_mult_range[0]
     } else {

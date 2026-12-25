@@ -279,7 +279,7 @@ fn collect_visible_bases(
         let perceived_zr = arena::zone_radius(perceived_hq_level.unwrap_or(1), balance);
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
-        let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
+        let def_r = perceived_zr + balance.ai.missions.defense_scan_extra_px;
         let nearby_drone_power: f32 = enemy_drones
             .iter()
             .filter(|d| {
@@ -326,7 +326,7 @@ fn update_seen_bases(
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
-    let ttl = balance.ai.tactics.memory_ttl_sec;
+    let ttl = balance.ai.missions.memory_ttl_sec;
     seen_bases.retain(|&other_id, entry| {
         entry.age_sec += dt_sec;
         if entry.age_sec > ttl {
@@ -381,7 +381,7 @@ fn update_seen_bases(
         } else {
             let floor_def = vb
                 .visible_defense_power
-                .max(balance.ai.tactics.turret_power[0]);
+                .max(balance.ai.missions.turret_power[0]);
             seen_bases.insert(
                 vb.id,
                 SeenBase {

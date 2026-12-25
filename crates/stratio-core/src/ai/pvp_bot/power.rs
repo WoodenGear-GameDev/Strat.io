@@ -7,9 +7,9 @@ use stratio_types::DroneKind;
 
 use super::perception::{BotView, Point, VisibleDrone};
 
-/// Вес боевой мощи одного дрона из `balance/ai.toml` (`[tactics].drone_power`).
+/// Вес боевой мощи одного дрона из `balance/ai.toml` (`[missions].drone_power`).
 pub fn drone_power(kind: DroneKind, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.tactics.drone_power;
+    let p = balance.ai.missions.drone_power;
     match kind {
         DroneKind::Raider => p[0],
         DroneKind::Shooter => p[1],
@@ -36,9 +36,9 @@ pub fn drones_power_near(
         .sum()
 }
 
-/// Вес боевой мощи одной Турели уровня `level` из `balance/ai.toml` (`[tactics].turret_power`).
+/// Вес боевой мощи одной Турели уровня `level` из `balance/ai.toml` (`[missions].turret_power`).
 pub fn turret_power(level: u8, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.tactics.turret_power;
+    let p = balance.ai.missions.turret_power;
     let idx = (level.saturating_sub(1) as usize).min(p.len() - 1);
     p[idx]
 }
@@ -60,7 +60,7 @@ pub fn my_base_defense(view: &BotView<'_>, balance: &BalanceConfig) -> f32 {
         .filter(|b| b.turret_mode().is_some())
         .map(|b| turret_power(b.level, balance))
         .sum();
-    let def_r = arena::zone_radius(hq_lv, balance) + balance.ai.tactics.defense_scan_extra_px;
+    let def_r = arena::zone_radius(hq_lv, balance) + balance.ai.missions.defense_scan_extra_px;
     let my_pos = Point {
         x: base.x,
         y: base.y,

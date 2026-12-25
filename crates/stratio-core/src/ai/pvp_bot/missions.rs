@@ -51,7 +51,7 @@ pub fn pick_action(
     balance: &BalanceConfig,
 ) -> Option<(GameCommand, bool)> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.missions;
     let ch = &arch.character;
     let squad_drones: Vec<VisibleDrone> = view
         .my_drones
@@ -157,7 +157,7 @@ fn evaluate_best_mission(
 ) -> MissionChoice {
     let base = view.me;
     let ch = &arch.character;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.missions;
     let hq_lv = base.grid.hq_level();
     // Сравниваем занятый `used_supply` с `supply_cap` в одних единицах supply
     // (а не количество голов — иначе Титаны с `supply_cost = 3` не могли набрать `min_wave`).
@@ -296,7 +296,7 @@ fn execute_mission(
     force_resend: bool,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.missions;
     match mem.mission {
         SquadMission::DefendHome | SquadMission::Rally => {
             if !matches!(base.squad.order, SquadOrder::None) {
@@ -386,14 +386,14 @@ fn set_mission(
     mem.mission = mission;
     mem.mission_score = score;
     mem.mission_hold_sec = mission_hold_duration(mission, balance);
-    mem.last_order_age_sec = balance.ai.tactics.order_antispam_sec;
+    mem.last_order_age_sec = balance.ai.missions.order_antispam_sec;
 }
 
 fn issue_point_order(
     base: &PlayerBase,
     mem: &mut BotMemory,
     pos: Point,
-    tac: &crate::config::BotTacticsConfig,
+    tac: &crate::config::BotMissionsConfig,
     force_resend: bool,
 ) -> Option<GameCommand> {
     if !force_resend
@@ -504,7 +504,7 @@ fn is_mission_valid(
 ) -> bool {
     match mission {
         SquadMission::DefendHome => {
-            view.me.combat.last_attacked_sec < balance.ai.tactics.defend_home_window_sec
+            view.me.combat.last_attacked_sec < balance.ai.missions.defend_home_window_sec
         }
         SquadMission::ContestBeacon { attractor_id } => {
             view.attractors.iter().any(|a| a.id == attractor_id)
@@ -520,7 +520,7 @@ fn is_mission_valid(
 }
 
 fn mission_hold_duration(mission: SquadMission, balance: &BalanceConfig) -> f32 {
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.missions;
     match mission {
         SquadMission::DefendHome => tac.mission_hold_defend_sec,
         SquadMission::ContestBeacon { .. } => tac.mission_hold_beacon_sec,
@@ -570,6 +570,6 @@ fn squad_centroid(drones: &[VisibleDrone], fallback: &PlayerBase) -> Point {
 
 /// Максимальная глубина залёта отряда в запретное нижнее кольцо для текущего архетипа.
 fn max_inner_ring_depth(arch: &BotArchetypeConfig, balance: &BalanceConfig) -> f32 {
-    let range = balance.ai.tactics.inner_ring_max_depth_range;
+    let range = balance.ai.missions.inner_ring_max_depth_range;
     range[0] + (range[1] - range[0]) * arch.character.risk_tolerance
 }

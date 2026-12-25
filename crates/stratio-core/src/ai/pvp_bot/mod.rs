@@ -122,7 +122,7 @@ pub fn step(
             mission: SquadMission::Rally,
             mission_score: 0.0,
             mission_hold_sec: 0.0,
-            last_order_age_sec: balance.ai.tactics.order_antispam_sec,
+            last_order_age_sec: balance.ai.missions.order_antispam_sec,
             scout_angle: arena::next_unit_f32(&mut state.rng_seed) * TAU,
         });
 
@@ -317,7 +317,7 @@ fn update_combat_readiness(
     // В мирное время или при росте суммарного HP (стройка/ремонт) обновляем довоенное опорное здоровье.
     // Во время боя оно заморожено, поэтому снос модулей фокусом честно роняет `combat_retained_ratio`.
     let in_damage_window =
-        view.me.combat.last_attacked_sec < balance.ai.tactics.escape_combat_window_sec;
+        view.me.combat.last_attacked_sec < balance.ai.mobility.escape_combat_window_sec;
     if mem.prev_total_hp <= 0.0 {
         mem.prev_total_hp = hp_sum;
         mem.combat_peak_hp = hp_sum;
