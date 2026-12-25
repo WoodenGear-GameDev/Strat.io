@@ -7,8 +7,10 @@ use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
 use stratio_types::{DroneKind, SlotId, TurretMode};
 
-use super::memory::EnergyBudget;
+use super::budget::EnergyBudget;
+use super::memory::BotMemory;
 use super::perception::BotView;
+use super::target_select;
 
 /// Описание одной Турели с открытыми режимами для сортировки от внешних к внутренним.
 struct TurretEntry {
@@ -22,16 +24,29 @@ struct TurretEntry {
 /// возврат в `Autocannon` при энергоголоде, без перекидывания `Siege <-> Plasma`, пока есть `Autocannon`).
 pub fn pick_action(
     view: &BotView<'_>,
+    mem: &mut BotMemory,
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
     let base = view.me;
-    let tac = &balance.ai.tactics;
+    let tac = &balance.ai.turrets;
     let plasma_min_lv = balance.combat.turret_mode(TurretMode::Plasma).min_level;
     let siege_min_lv = balance.combat.turret_mode(TurretMode::Siege).min_level;
     let in_combat = base.combat.last_attacked_sec < tac.turret_combat_window_sec;
     let low_energy = in_combat && base.economy.energy() < budget.cap * tac.turret_low_energy_ratio;
+
+    let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
+    let mut enemy_swarm = 0usize;
+    let mut enemy_titans = 0usize;
+    for d in &view.enemy_drones {
+        if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r {
+            enemy_swarm += 1;
+            if d.kind == DroneKind::Titan {
+                enemy_titans += 1;
+            }
+        }
+    }
 
     let mut turrets: Vec<TurretEntry> = base
         .grid
@@ -53,7 +68,8 @@ pub fn pick_action(
         })
         .collect();
     if turrets.is_empty() {
-        return None;
+        // Даже если турелей Lv2+ ещё нет, турели Lv1 всё равно умеют фокусить приоритетный модуль врага.
+        return target_select::pick_turret_focus(view, mem, enemy_swarm, balance);
     }
     // Внешние Турели (дальше от Ядра) настраиваются первыми, чтобы `Siege` стоял на переднем крае.
     turrets.sort_by(|a, b| b.dist_from_hq.total_cmp(&a.dist_from_hq));
@@ -65,23 +81,19 @@ pub fn pick_action(
                 mode: TurretMode::Autocannon,
             });
         }
-        return None;
+        return target_select::pick_turret_focus(view, mem, enemy_swarm, balance);
     }
 
-    let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
-    let mut enemy_swarm = 0usize;
-    let mut enemy_titans = 0usize;
-    for d in &view.enemy_drones {
-        if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r {
-            enemy_swarm += 1;
-            if d.kind == DroneKind::Titan {
-                enemy_titans += 1;
-            }
-        }
-    }
-    let enemy_base_near = view.visible_bases.iter().any(|vb| {
-        !vb.has_shield && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r + 120.0
+    let base_scan_r = scan_r + 120.0;
+    let enemy_base_visible = view.visible_bases.iter().any(|vb| {
+        !vb.has_shield && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= base_scan_r
     });
+    let enemy_base_remembered = mem.seen_bases.values().any(|seen| {
+        !seen.has_shield
+            && seen.age_sec <= tac.recent_enemy_base_memory_sec
+            && (seen.pos.x - base.x).hypot(seen.pos.y - base.y) <= base_scan_r
+    });
+    let enemy_base_near = enemy_base_visible || enemy_base_remembered;
 
     let total = turrets.len();
     let siege_capable = turrets.iter().filter(|t| t.level >= siege_min_lv).count();
@@ -145,5 +157,7 @@ pub fn pick_action(
             mode: TurretMode::Autocannon,
         });
     }
-    None
+
+    // Если режимы турелей уже настроены — подбираем или сбрасываем фокус на приоритетный модуль врага.
+    target_select::pick_turret_focus(view, mem, enemy_swarm, balance)
 }

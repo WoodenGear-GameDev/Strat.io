@@ -6,10 +6,11 @@ use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::movement;
-use stratio_types::{BuildingKind, SlotId};
 use crate::world::PlayerBase;
+use stratio_types::{AxialCoord, BuildingKind, SlotId};
 
-use super::memory::{BotMemory, BuildTool, EnergyBudget, PendingReplace};
+use super::budget::{self, EnergyBudget};
+use super::memory::{BotMemory, PendingReplace};
 use super::perception::BotView;
 use super::placement;
 
@@ -18,7 +19,6 @@ struct BuildCandidate {
     score: f32,
     energy_cost: f32,
     cmd: GameCommand,
-    tool: BuildTool,
 }
 
 /// Выбирает лучшую постройку, апгрейд или осознанную продажу (`Sell`) за один цикл.
@@ -28,7 +28,7 @@ pub fn pick_action(
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
-) -> Option<(GameCommand, Option<BuildTool>)> {
+) -> Option<GameCommand> {
     let base = view.me;
     let cfg = &balance.ai.base_build;
     let ch = &arch.character;
@@ -47,18 +47,16 @@ pub fn pick_action(
             && spendable >= cost.energy
             && base.economy.essence() >= cost.essence
         {
-            let tool = match pending.kind {
-                BuildingKind::Node => BuildTool::Node,
-                _ => BuildTool::Engine,
-            };
-            return Some((
-                GameCommand::Build {
-                    slot: pending.slot,
-                    kind: pending.kind,
-                },
-                Some(tool),
-            ));
+            return Some(GameCommand::Build {
+                slot: pending.slot,
+                kind: pending.kind,
+            });
         }
+    }
+
+    // 0.5. Апгрейд Ядра (`Lv1 -> Lv2 -> Lv3`) при прохождении ворот числа зданий и наличии ресурсов.
+    if let Some(cmd) = pick_hq_upgrade(base, budget, arch, balance) {
+        return Some(cmd);
     }
 
     let gen_count = base.grid.count_kind(BuildingKind::Generator);
@@ -69,7 +67,7 @@ pub fn pick_action(
     let free_full_hexes = placement::count_free_full_hexes(&base.grid);
 
     let income = building::income_per_sec(&base.grid, balance);
-    let expected_drain = estimate_energy_drain(base, budget, balance);
+    let expected_drain = budget::estimate_energy_drain(base, budget, balance);
     let target_income = expected_drain * (1.05 + 0.35 * ch.greed);
 
     // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
@@ -99,14 +97,24 @@ pub fn pick_action(
         false
     };
 
-    let mut best: Option<BuildCandidate> = None;
-    let mut consider = |score: f32, energy_cost: f32, cmd: GameCommand, tool: BuildTool| {
-        if score > 0.0 && best.as_ref().is_none_or(|prev| score > prev.score) {
-            best = Some(BuildCandidate {
+    let mut best_paid: Option<BuildCandidate> = None;
+    let mut best_free: Option<BuildCandidate> = None;
+    let mut consider = |score: f32, energy_cost: f32, cmd: GameCommand| {
+        if score <= 0.0 {
+            return;
+        }
+        // Бесплатные по Энергии модули (Узлы и Движки в v1.3.0) оцениваем отдельно,
+        // чтобы они не простаивали в ожидании Энергии на более приоритетную Турель/Казарму.
+        let target = if energy_cost <= 0.0 {
+            &mut best_free
+        } else {
+            &mut best_paid
+        };
+        if target.as_ref().is_none_or(|prev| score > prev.score) {
+            *target = Some(BuildCandidate {
                 score,
                 energy_cost,
                 cmd,
-                tool,
             });
         }
     };
@@ -133,7 +141,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Generator,
                 },
-                BuildTool::Generator,
             );
         }
     }
@@ -163,7 +170,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Turret,
                 },
-                BuildTool::Turret,
             );
         }
 
@@ -181,7 +187,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Barracks,
                 },
-                BuildTool::Barracks,
             );
         }
     }
@@ -206,7 +211,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Node,
                 },
-                BuildTool::Node,
             );
         }
     }
@@ -241,7 +245,6 @@ pub fn pick_action(
                     slot,
                     kind: BuildingKind::Engine,
                 },
-                BuildTool::Engine,
             );
         }
     }
@@ -283,15 +286,26 @@ pub fn pick_action(
         } else if b.kind == BuildingKind::Generator && income < target_income {
             score += 1.0 + ch.greed * 0.6;
         }
-        consider(score, cost.energy, GameCommand::Upgrade { slot }, BuildTool::Upgrade);
+        consider(score, cost.energy, GameCommand::Upgrade { slot });
     }
 
-    if let Some(cand) = best {
-        if spendable >= cand.energy_cost {
-            return Some((cand.cmd, Some(cand.tool)));
+    match (best_paid, best_free) {
+        (Some(paid), Some(free)) => {
+            if spendable >= paid.energy_cost && paid.score >= free.score {
+                return Some(paid.cmd);
+            }
+            // Либо `free` и так приоритетнее, либо `paid` ещё копит Энергию — строим `free` за Эссенцию сразу.
+            return Some(free.cmd);
         }
-        // Лучшее действие уже выбрано, но Энергия ещё копится — ждём и не тратим её на дешёвые модули.
-        return None;
+        (Some(paid), None) => {
+            if spendable >= paid.energy_cost {
+                return Some(paid.cmd);
+            }
+            // Лучшее действие уже выбрано, но Энергия ещё копится — ждём и не тратим её на дешёвые модули.
+            return None;
+        }
+        (None, Some(free)) => return Some(free.cmd),
+        (None, None) => {}
     }
 
     // 6. Осознанная безопасная продажа (`Sell`) при `free_full_hexes == 0`:
@@ -333,24 +347,43 @@ pub fn pick_action(
                 slot: SlotId::Full(slot.coord()),
                 kind: desired_kind,
             });
-            return Some((GameCommand::Sell { slot }, None));
+            return Some(GameCommand::Sell { slot });
         }
     }
 
     None
 }
 
-/// Оценивает ожидаемое потребление энергии по реалистичному `duty cycle`.
-fn estimate_energy_drain(base: &PlayerBase, budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
-    let cfg = &balance.ai.base_build;
-    let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
-    for b in base.grid.buildings().values() {
-        if let Some(drone_kind) = b.barracks_drone() {
-            let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
-            let d_spec = balance.drones.spec(drone_kind);
-            let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);
-            drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
-        }
+/// Проверяет ворота числа зданий и апгрейдит Ядро (`Lv1 -> Lv2 -> Lv3`).
+fn pick_hq_upgrade(
+    base: &PlayerBase,
+    budget: &EnergyBudget,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
+    let hq_lv = base.grid.hq_level();
+    if hq_lv >= 3 {
+        return None;
     }
-    drain
+    let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
+    if !building::can_upgrade(&base.grid, hq_slot) {
+        return None;
+    }
+    let range = if hq_lv == 1 {
+        balance.ai.base_build.hq_lv2_buildings_range
+    } else {
+        balance.ai.base_build.hq_lv3_buildings_range
+    };
+    let min_b = range[0] as f32;
+    let max_b = range[1] as f32;
+    let required = (max_b - (max_b - min_b) * arch.character.tech_rush).round() as usize;
+    if base.grid.buildings().len() < required {
+        return None;
+    }
+    let cost = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
+    if budget.spendable >= cost.energy && base.economy.essence() >= cost.essence {
+        Some(GameCommand::Upgrade { slot: hq_slot })
+    } else {
+        None
+    }
 }

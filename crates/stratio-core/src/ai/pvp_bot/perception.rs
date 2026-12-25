@@ -11,6 +11,8 @@ use stratio_types::{BuildingKind, DroneKind, SlotId};
 use crate::vision::{self, VisionArea};
 use crate::world::{DroneState, PlayerBase, WorldState};
 
+use super::power;
+
 /// Именованная точка на арене (вместо кортежей `(f32, f32)`).
 #[derive(Clone, Copy)]
 pub struct Point {
@@ -68,14 +70,13 @@ pub struct VisibleBase {
     pub visible_turret_count: usize,
     pub visible_engine_count: usize,
     pub visible_module_count: usize,
-    pub visible_turret_power: f32,
     pub visible_defense_power: f32,
     /// Средняя доля HP, посчитанная **строго по видимым модулям** (без скрытых).
     pub visible_hp_ratio: f32,
 }
 
 /// Запись о замеченной базе в личной памяти тумана войны бота.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct SeenBase {
     pub pos: Point,
     pub hq_level: u8,
@@ -84,6 +85,9 @@ pub struct SeenBase {
     pub defense_power: f32,
     pub has_shield: bool,
     pub age_sec: f32,
+    /// Кэш 1-шагового BFS-каскада (пересчитывается в `target_select.rs` только при смене числа видимых модулей).
+    pub cascade_visible_count: usize,
+    pub cascade_gains: Vec<(SlotId, u8)>,
 }
 
 /// Отфильтрованный срез мира для одного PvP-бота.
@@ -172,22 +176,6 @@ pub fn build_view<'a>(
     }
 }
 
-/// Вес боевой мощи одного дрона из `balance/ai.toml` (`[tactics].drone_power`).
-pub fn drone_power(kind: DroneKind, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.tactics.drone_power;
-    match kind {
-        DroneKind::Raider => p[0],
-        DroneKind::Shooter => p[1],
-        DroneKind::Titan => p[2],
-    }
-}
-
-/// Вес боевой мощи одной Турели уровня `level` из `balance/ai.toml` (`[tactics].turret_power`).
-pub fn turret_power_of_level(level: u8, balance: &BalanceConfig) -> f32 {
-    let idx = (level.clamp(1, 3) - 1) as usize;
-    balance.ai.tactics.turret_power[idx]
-}
-
 /// Делит уже отфильтрованные `visible.drone_indices` на своих и вражеских дронов.
 fn split_visible_drones(
     world: &WorldState,
@@ -237,8 +225,8 @@ fn collect_visible_bases(
         let mut visible_modules = Vec::new();
         let mut visible_turret_count = 0usize;
         let mut visible_engine_count = 0usize;
-        let mut visible_turret_power = 0.0_f32;
-        let mut defense_power = 0.0_f32;
+        let mut turret_sum = 0.0_f32;
+        let mut hq_level_visible = 0u8;
         let mut hp_sum = 0.0_f32;
         let mut max_hp_sum = 0.0_f32;
         let mut vis_x_sum = 0.0_f32;
@@ -261,13 +249,11 @@ fn collect_visible_bases(
             });
             if b.kind == BuildingKind::Turret {
                 visible_turret_count += 1;
-                let tp = turret_power_of_level(b.level, balance);
-                visible_turret_power += tp;
-                defense_power += tp;
+                turret_sum += power::turret_power(b.level, balance);
             } else if b.kind == BuildingKind::Engine {
                 visible_engine_count += 1;
             } else if b.kind == BuildingKind::Hq {
-                defense_power += (b.level as f32) * 2.0;
+                hq_level_visible = b.level;
             }
         }
 
@@ -293,14 +279,17 @@ fn collect_visible_bases(
         let perceived_zr = arena::zone_radius(perceived_hq_level.unwrap_or(1), balance);
 
         // Добавляем вклад видимых защитных дронов этой базы рядом с её видимым положением.
-        let def_r = perceived_zr + balance.ai.tactics.defense_scan_extra_px;
-        for d in enemy_drones {
-            if d.owner_id == other_id
-                && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
-            {
-                defense_power += drone_power(d.kind, balance);
-            }
-        }
+        let def_r = perceived_zr + balance.ai.missions.defense_scan_extra_px;
+        let nearby_drone_power: f32 = enemy_drones
+            .iter()
+            .filter(|d| {
+                d.owner_id == other_id
+                    && (d.pos.x - perceived_pos.x).hypot(d.pos.y - perceived_pos.y) <= def_r
+            })
+            .map(|d| power::drone_power(d.kind, balance))
+            .sum();
+        let defense_power =
+            power::base_defense_power(turret_sum, nearby_drone_power, hq_level_visible);
 
         let visible_hp_ratio = if max_hp_sum > 0.0 {
             hp_sum / max_hp_sum
@@ -319,7 +308,6 @@ fn collect_visible_bases(
             visible_turret_count,
             visible_engine_count,
             visible_module_count,
-            visible_turret_power,
             visible_defense_power: defense_power,
             visible_hp_ratio,
         });
@@ -338,7 +326,7 @@ fn update_seen_bases(
     dt_sec: f32,
     balance: &BalanceConfig,
 ) {
-    let ttl = balance.ai.tactics.memory_ttl_sec;
+    let ttl = balance.ai.missions.memory_ttl_sec;
     seen_bases.retain(|&other_id, entry| {
         entry.age_sec += dt_sec;
         if entry.age_sec > ttl {
@@ -359,18 +347,31 @@ fn update_seen_bases(
     for vb in visible_bases {
         if vb.center_visible {
             let hq_level = vb.hq_level.unwrap_or(1);
-            seen_bases.insert(
-                vb.id,
-                SeenBase {
-                    pos: vb.pos,
-                    hq_level,
-                    hp_ratio: vb.visible_hp_ratio,
-                    turret_count: vb.visible_turret_count,
-                    defense_power: vb.visible_defense_power,
-                    has_shield: vb.has_shield,
-                    age_sec: 0.0,
-                },
-            );
+            if let Some(existing) = seen_bases.get_mut(&vb.id) {
+                // Обновляем на месте, сохраняя кэш `cascade_visible_count` / `cascade_gains`.
+                existing.pos = vb.pos;
+                existing.hq_level = hq_level;
+                existing.hp_ratio = vb.visible_hp_ratio;
+                existing.turret_count = vb.visible_turret_count;
+                existing.defense_power = vb.visible_defense_power;
+                existing.has_shield = vb.has_shield;
+                existing.age_sec = 0.0;
+            } else {
+                seen_bases.insert(
+                    vb.id,
+                    SeenBase {
+                        pos: vb.pos,
+                        hq_level,
+                        hp_ratio: vb.visible_hp_ratio,
+                        turret_count: vb.visible_turret_count,
+                        defense_power: vb.visible_defense_power,
+                        has_shield: vb.has_shield,
+                        age_sec: 0.0,
+                        cascade_visible_count: 0,
+                        cascade_gains: Vec::new(),
+                    },
+                );
+            }
         } else if let Some(existing) = seen_bases.get_mut(&vb.id) {
             // Частичный обзор края: освежаем время, не затирая известные `hq_level`, `hp_ratio` и оборону.
             existing.age_sec = 0.0;
@@ -380,7 +381,7 @@ fn update_seen_bases(
         } else {
             let floor_def = vb
                 .visible_defense_power
-                .max(balance.ai.tactics.turret_power[0]);
+                .max(balance.ai.missions.turret_power[0]);
             seen_bases.insert(
                 vb.id,
                 SeenBase {
@@ -391,6 +392,8 @@ fn update_seen_bases(
                     defense_power: floor_def,
                     has_shield: vb.has_shield,
                     age_sec: 0.0,
+                    cascade_visible_count: 0,
+                    cascade_gains: Vec::new(),
                 },
             );
         }

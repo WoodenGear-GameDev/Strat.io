@@ -1,36 +1,39 @@
-//! Мобильность базы PvP-бота: `BaseMove` (кайт/отход, подлёт к Аттрактору, сближение),
-//! `ClearFocus` при отходе/остановке и `BaseTeleport` (побег с приоритетом Движков, атакующий
-//! прыжок с динамическим запасом энергии и позиционный прыжок `border_bully`).
-//! Все кандидаты телепорта валидируются единой `movement::can_teleport_to` по известным дискам.
+//! Чистый навигатор базы PvP-бота: не решает, КУДА лететь (этим занимается `positioning.rs`),
+//! а только прокладывает оптимальный шаг к `mem.move_goal` — выбирает между `BaseTeleport`
+//! (прямым или промежуточным в сторону цели) и `BaseOrder` на Движках с веерным обходом врагов
+//! и соблюдением `safe_ring_margin`.
 
 use std::f32::consts::TAU;
 
 use crate::arena;
+use crate::building;
 use crate::command::GameCommand;
-use crate::config::{BalanceConfig, BotArchetypeConfig};
-use stratio_types::AxialCoord;
+use crate::config::BalanceConfig;
 use crate::movement::{self, BaseDisk};
-use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId};
 use crate::world::{BaseMotion, PlayerBase};
+use stratio_types::OrderTarget;
 
-use super::memory::{self, BotMemory, EnergyBudget};
-use super::perception::{self, BotView, Point, VisibleBase};
+use super::budget::{self, EnergyBudget};
+use super::memory::{BaseGoalKind, BaseMoveGoal, BotMemory};
+use super::perception::{BotView, Point};
+use super::positioning;
 
-/// Углы веерного поиска точки кайта (в радианах от направления прочь от угрозы).
-const KITE_ANGLE_OFFSETS: [f32; 5] = [0.0, 0.45, -0.45, 0.90, -0.90];
+/// Углы веерного поиска шага на Движках (в радианах от прямого вектора к цели).
+const NAV_ANGLE_OFFSETS: [f32; 5] = [0.0, 0.45, -0.45, 0.90, -0.90];
 
-/// Кандидат точки побега для Гиперпрыжка с минимальной дистанцией до известных врагов.
-struct EscapeCandidate {
+/// Кандидат точки телепортации с интегральной оценкой качества.
+struct TeleportCandidate {
     pos: Point,
-    min_enemy_dist: f32,
+    score: f32,
 }
 
-/// Защитный побег, атакующий турель-дроп или позиционный прыжок `border_bully` (`BaseTeleport`).
-pub fn pick_teleport(
+/// Делает один навигационный шаг (`BaseTeleport` или `BaseOrder`) к `mem.move_goal`.
+/// Параметр `urgent_only` разделяет срочный побег (до турелей) и обычное позиционирование (после турелей).
+pub fn step_towards_goal(
     view: &BotView<'_>,
-    mem: &BotMemory,
+    mem: &mut BotMemory,
     budget: &EnergyBudget,
-    arch: &BotArchetypeConfig,
+    urgent_only: bool,
     rng_seed: &mut u64,
     balance: &BalanceConfig,
 ) -> Option<GameCommand> {
@@ -39,204 +42,273 @@ pub fn pick_teleport(
         return None;
     }
 
-    let tac = &balance.ai.tactics;
-    let speed = movement::base_move_speed(&base.grid, balance);
-    let hq_ratio = hq_hp_ratio(base);
-    let my_turrets = base.grid.count_kind(BuildingKind::Turret);
-    let my_t_power = memory::my_turret_power(base, balance);
-    let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
-    let known_disks = collect_known_enemy_disks(view, mem, balance);
-
-    // 1. Защитный побег: критическое Ядро, резкий разбор довоенной прочности базы или превосходящий враг
-    // (база с турелями или армия дронов под огнём), с приоритетом Движков при умеренных потерях.
-    let hp_range = tac.escape_hq_hp_range;
-    let panic_threshold = hp_range[0] + (hp_range[1] - hp_range[0]) * arch.character.preservation;
-    let scan_r = my_zr + tac.escape_stronger_scan_extra_px;
-    let stronger_close = view.visible_bases.iter().any(|vb| {
-        !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r
-            && vb.visible_turret_power > my_t_power * tac.attack_tp_power_mult_range[1]
-    });
-    let under_fire = base.combat.last_attacked_sec < tac.attack_tp_calm_sec;
-    let enemy_drone_power: f32 = view
-        .enemy_drones
-        .iter()
-        .filter(|d| (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r)
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum();
-    let my_home_drone_power: f32 = view
-        .my_drones
-        .iter()
-        .filter(|d| (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r)
-        .map(|d| perception::drone_power(d.kind, balance))
-        .sum();
-    let my_home_defense = (my_t_power + my_home_drone_power).max(1.0);
-    let overwhelmed_by_drones = under_fire
-        && enemy_drone_power > my_home_defense * tac.attack_tp_power_mult_range[1];
-    let effective_hp = hq_ratio.min(mem.combat_retained_ratio);
-    let sharp_breakdown = under_fire
-        && (mem.combat_retained_ratio <= 1.0 - tac.escape_damage_taken_ratio
-            || mem.hp_loss_per_sec >= tac.escape_burst_loss_per_sec);
-    let stronger_threat = stronger_close || overwhelmed_by_drones;
-    let need_escape = (hq_ratio < panic_threshold
-        || sharp_breakdown
-        || (stronger_threat && effective_hp < tac.escape_stronger_hp))
-        && !(speed >= tac.escape_engine_min_speed
-            && effective_hp > tac.escape_engine_safe_hp
-            && mem.hp_loss_per_sec < tac.escape_burst_loss_per_sec);
-
-    if need_escape {
-        return pick_escape_point(view, mem, &known_disks, rng_seed, balance)
-            .map(|pt| GameCommand::BaseTeleport { x: pt.x, y: pt.y });
-    }
-
-    // 2. Атакующий прыжок (`>= 2` турелей, `combat_ready`, динамический остаток энергии после прыжка).
-    if my_turrets >= 2
-        && mem.combat_ready
-        && base.combat.last_attacked_sec >= balance.ai.tactics.attack_tp_calm_sec
-    {
-        let power_mult = if arch.role.turret_share >= 0.80 {
-            tac.attack_tp_power_mult_range[0]
-        } else {
-            tac.attack_tp_power_mult_range[1]
-        };
-        let post_reserve = dynamic_attack_tp_reserve(budget, balance);
-        for vb in &view.visible_bases {
-            if vb.has_shield {
-                continue;
-            }
-            if my_turrets <= vb.visible_turret_count
-                || my_t_power < vb.visible_turret_power * power_mult
-            {
-                continue;
-            }
-            let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
-            if speed > 1.0 && dist / speed <= tac.tp_vs_move_max_sec {
-                continue;
-            }
-            let stand_off = my_zr + vb.zone_radius + 14.0;
-            let angle = (base.y - vb.pos.y).atan2(base.x - vb.pos.x);
-            let jitter = tac.teleport_jitter_px;
-            let pt = Point {
-                x: vb.pos.x
-                    + angle.cos() * stand_off
-                    + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
-                y: vb.pos.y
-                    + angle.sin() * stand_off
-                    + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
-            };
-            if let Some(cmd) = try_teleport_cmd(view, pt, post_reserve, &known_disks, balance) {
-                return Some(cmd);
-            }
+    // Если срочный побег через ТП больше не актуален, немедленно снимаем паузу `teleport_aiming`.
+    if urgent_only {
+        let need_urgent_tp = mem.move_goal.is_some_and(|g| {
+            g.spend_all_energy
+                && !g.prefer_engines
+                && mem.teleport_cooldown_sec <= 0.0
+                && (g.target.x - base.x).hypot(g.target.y - base.y) > g.stop_dist
+        });
+        if !need_urgent_tp && base.teleport_aiming {
+            return Some(GameCommand::SetTeleportAim { active: false });
         }
     }
 
-    // 3. `border_bully`: прыжок к внутренней границе своего кольца на `Lv2+`.
-    let min_r = arena::min_ring_border(base.grid.hq_level(), balance);
-    if arch.role.prefer_border_camp
-        && min_r > 0.0
-        && mem.combat_ready
-        && base.x.hypot(base.y) > min_r + 650.0
-    {
-        let angle = base.y.atan2(base.x);
-        let target_r = min_r + my_zr + 60.0;
-        let pt = Point {
-            x: target_r * angle.cos(),
-            y: target_r * angle.sin(),
-        };
-        let post_reserve = dynamic_attack_tp_reserve(budget, balance);
-        return try_teleport_cmd(view, pt, post_reserve, &known_disks, balance);
-    }
-    None
-}
-
-/// Движение базы на Движках (`BaseMove`): (1) отход/кайт (+ `ClearFocus`), (2) Аттрактор, (3) сближение.
-pub fn pick_move(
-    view: &BotView<'_>,
-    mem: &BotMemory,
-    arch: &BotArchetypeConfig,
-    balance: &BalanceConfig,
-) -> Option<GameCommand> {
-    let base = view.me;
-    let speed = movement::base_move_speed(&base.grid, balance);
-    let tac = &balance.ai.tactics;
-    let my_turrets = base.grid.count_kind(BuildingKind::Turret);
-    let my_t_power = memory::my_turret_power(base, balance);
-    let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
-    let min_r = arena::min_ring_border(base.grid.hq_level(), balance);
-    let max_r = balance.world.map_radius - my_zr - 40.0;
-
-    // 1. Отход и кайт (`speed >= kite_min_speed = 55`).
-    if speed >= tac.kite_min_speed
-        && let Some(threat) = find_visible_threat(view, my_t_power, speed, arch, balance)
-    {
-        let away_angle = (base.y - threat.y).atan2(base.x - threat.x);
-        let pt = pick_best_kite_point(view, mem, away_angle, min_r, max_r, tac.kite_step_px);
-        return issue_move_if_far(base, pt, tac.move_antispam_dist);
-    }
-
-    if speed < tac.attack_move_min_speed || my_turrets < 2 || !mem.combat_ready {
+    let goal = mem.move_goal?;
+    if goal.spend_all_energy != urgent_only {
         return None;
     }
 
-    // 2. Подлёт к Аттрактору (включая телеграф `<= 15` с), если рядом нет более сильной видимой базы.
-    for attr in &view.attractors {
-        if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
-            continue;
+    let dist = (goal.target.x - base.x).hypot(goal.target.y - base.y);
+    if dist <= goal.stop_dist {
+        mem.move_goal = None;
+        return None;
+    }
+
+    let tac = &balance.ai.mobility;
+    let speed = movement::base_move_speed(&base.grid, balance);
+    let can_tp = mem.teleport_cooldown_sec <= 0.0;
+    let reserve = if goal.spend_all_energy {
+        0.0
+    } else {
+        budget::attack_tp_reserve(budget, balance)
+    };
+
+    // 1. Телепорт в приоритете: при срочном побеге без приоритета Движков,
+    // либо при обычном переезде вне боя, если Движков нет или ехать дольше `tp_vs_move_max_sec`.
+    let want_tp_first = if goal.spend_all_energy {
+        !goal.prefer_engines
+    } else if goal.prefer_engines {
+        false
+    } else {
+        base.combat.last_attacked_sec >= tac.attack_tp_calm_sec
+            && (speed <= 1.0 || dist / speed > tac.tp_vs_move_max_sec)
+    };
+
+    if can_tp && want_tp_first {
+        if let Some(cmd) = pick_teleport_step(view, mem, goal, dist, reserve, rng_seed, balance) {
+            mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
+            return Some(cmd);
         }
-        let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
-        if dist > tac.attractor_move_max_dist {
-            continue;
-        }
-        let rival_near = view.visible_bases.iter().any(|vb| {
-            (vb.pos.x - attr.pos.x).hypot(vb.pos.y - attr.pos.y) <= 440.0
-                && vb.visible_turret_power >= my_t_power
-        });
-        if rival_near {
-            continue;
-        }
-        // Подлетаем так, чтобы передние и фланговые турели (`range = 280–340`) уверенно доставали до маяка.
-        let desired_dist = my_zr + tac.attractor_stop_extra_px;
-        if dist > desired_dist + 35.0 {
-            let angle = (base.y - attr.pos.y).atan2(base.x - attr.pos.x);
-            let pt = Point {
-                x: attr.pos.x + angle.cos() * desired_dist,
-                y: attr.pos.y + angle.sin() * desired_dist,
-            };
-            return issue_move_if_far(base, pt, tac.move_antispam_dist);
+        // Срочный побег хочет ТП, но энергии не хватает: как живой игрок в v1.3.0,
+        // ставим турели и казармы на паузу (`SetTeleportAim`), если валидная точка помещается в бак.
+        if goal.spend_all_energy {
+            let can_save_for_tp = has_affordable_escape_tp_point(view, mem, budget.cap, balance);
+            if can_save_for_tp && !base.teleport_aiming {
+                return Some(GameCommand::SetTeleportAim { active: true });
+            }
+            if !can_save_for_tp && base.teleport_aiming {
+                return Some(GameCommand::SetTeleportAim { active: false });
+            }
+            if can_save_for_tp {
+                return None;
+            }
         }
     }
 
-    // 3. Сближение с более слабой видимой базой без щита.
-    let mut best_enemy: Option<&VisibleBase> = None;
-    let mut best_dist = f32::INFINITY;
-    for vb in &view.visible_bases {
-        if vb.has_shield {
-            continue;
-        }
-        if my_turrets <= vb.visible_turret_count
-            || my_t_power <= vb.visible_turret_power * tac.attack_move_power_mult
-        {
-            continue;
-        }
-        let dist = (vb.pos.x - base.x).hypot(vb.pos.y - base.y);
-        if dist <= tac.enemy_move_max_dist && dist < best_dist {
-            best_dist = dist;
-            best_enemy = Some(vb);
+    // 2. Движение на Движках с веерным обходом известных баз и соблюдением границы кольца.
+    let min_speed = if goal.kind == BaseGoalKind::Escape {
+        tac.kite_min_speed
+    } else {
+        tac.attack_move_min_speed
+    };
+    if speed >= min_speed {
+        let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
+        let min_r = arena::min_ring_border(base.grid.hq_level(), balance);
+        let safe_min_r = if min_r > 0.0 {
+            min_r + positioning::safe_ring_margin(base, my_zr, balance)
+        } else {
+            0.0
+        };
+        let max_r = balance.world.map_radius - my_zr - 40.0;
+        let step_pt = pick_nav_move_point(
+            base,
+            mem,
+            goal,
+            dist,
+            safe_min_r,
+            max_r,
+            tac.kite_step_px,
+        );
+        if let Some(cmd) = issue_move_if_far(base, step_pt, tac.move_antispam_dist) {
+            return Some(cmd);
         }
     }
-    if let Some(enemy) = best_enemy {
-        let stop_dist = my_zr + enemy.zone_radius + tac.enemy_stop_extra_px;
-        if best_dist > stop_dist + 25.0 {
-            let angle = (base.y - enemy.pos.y).atan2(base.x - enemy.pos.x);
-            let pt = Point {
-                x: enemy.pos.x + angle.cos() * stop_dist,
-                y: enemy.pos.y + angle.sin() * stop_dist,
-            };
-            return issue_move_if_far(base, pt, tac.move_antispam_dist);
-        }
+
+    // 3. Фоллбэк: если срочный побег планировал уехать на Движках, но шаг не удался — прыгаем ТП.
+    if can_tp
+        && goal.spend_all_energy
+        && goal.prefer_engines
+        && let Some(cmd) = pick_teleport_step(view, mem, goal, dist, 0.0, rng_seed, balance)
+    {
+        mem.teleport_cooldown_sec = balance.ai.pacing.teleport_cooldown_sec;
+        return Some(cmd);
     }
+
     None
+}
+
+/// Подбирает прямой или промежуточный Гиперпрыжок в сторону `goal.target` через `movement::can_teleport_to`.
+fn pick_teleport_step(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    goal: BaseMoveGoal,
+    cur_dist: f32,
+    reserve: f32,
+    rng_seed: &mut u64,
+    balance: &BalanceConfig,
+) -> Option<GameCommand> {
+    let base = view.me;
+    let mob = &balance.ai.mobility;
+    let jitter = mob.teleport_jitter_px;
+    let known_disks = collect_known_enemy_disks(view, mem, balance);
+
+    // Попытка 1: прямой прыжок в конечную точку (для неэкстренных целей и открытого побега).
+    if !goal.spend_all_energy {
+        let direct = Point {
+            x: goal.target.x + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
+            y: goal.target.y + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
+        };
+        if let Some(cmd) = try_teleport_cmd(view, direct, reserve, &known_disks, balance) {
+            return Some(cmd);
+        }
+    }
+
+    // Попытка 2: промежуточный прыжок по открытым точкам (свои дроны + 8 лучей на краю обзора).
+    let mut candidates: Vec<Point> = Vec::new();
+    for d in &view.my_drones {
+        let dist = (d.pos.x - base.x).hypot(d.pos.y - base.y);
+        if (400.0..=900.0).contains(&dist) {
+            candidates.push(d.pos);
+        }
+    }
+    let base_vis = view
+        .vision
+        .first()
+        .map_or(400.0, |v| (v.radius - 40.0).max(200.0));
+    for i in 0..8 {
+        let ang = (i as f32) * (TAU / 8.0);
+        candidates.push(Point {
+            x: base.x + ang.cos() * base_vis,
+            y: base.y + ang.sin() * base_vis,
+        });
+    }
+
+    let mut best: Option<TeleportCandidate> = None;
+    for cand in candidates {
+        let pt = Point {
+            x: cand.x + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
+            y: cand.y + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
+        };
+        if try_teleport_cmd(view, pt, reserve, &known_disks, balance).is_none() {
+            continue;
+        }
+        let dist_to_goal = (goal.target.x - pt.x).hypot(goal.target.y - pt.y);
+        let score = if goal.spend_all_energy {
+            // При побеге главное — дистанция до всех угроз, плюс небольшой бонус за вектор к области отхода.
+            min_dist_to_known_threats(view, mem, pt) - dist_to_goal * 0.25
+        } else {
+            // При обычном переезде прыжок обязан существенно приблизить нас к цели.
+            if dist_to_goal + mob.intermediate_tp_min_gain_px >= cur_dist {
+                continue;
+            }
+            -dist_to_goal
+        };
+        if best.as_ref().is_none_or(|prev| score > prev.score) {
+            best = Some(TeleportCandidate { pos: pt, score });
+        }
+    }
+    best.map(|c| GameCommand::BaseTeleport {
+        x: c.pos.x,
+        y: c.pos.y,
+    })
+}
+
+/// Проверяет, существует ли валидная точка побега ТП, цена которой помещается в потолок бака `cap`.
+/// Не даёт боту зависнуть на паузе `SetTeleportAim`, если прыгнуть физически некуда.
+fn has_affordable_escape_tp_point(
+    view: &BotView<'_>,
+    mem: &BotMemory,
+    energy_cap: f32,
+    balance: &BalanceConfig,
+) -> bool {
+    let base = view.me;
+    let income = building::income_per_sec(&base.grid, balance).max(1.0);
+    let energy = base.economy.energy();
+    let known_disks = collect_known_enemy_disks(view, mem, balance);
+    let base_vis = view
+        .vision
+        .first()
+        .map_or(400.0, |v| (v.radius - 40.0).max(200.0));
+
+    for i in 0..8 {
+        let ang = (i as f32) * (TAU / 8.0);
+        let px = base.x + ang.cos() * base_vis;
+        let py = base.y + ang.sin() * base_vis;
+        let cost = movement::teleport_cost(&base.grid, base.x, base.y, px, py, balance);
+        let missing = (cost - energy).max(0.0);
+        if cost <= energy_cap
+            && missing / income <= balance.ai.mobility.max_tp_aim_save_sec
+            && movement::can_teleport_to(
+                base.id,
+                &base.grid,
+                px,
+                py,
+                &view.vision,
+                &known_disks,
+                balance,
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Веерный выбор следующей точки на Движках в сторону `goal.target` с обходом чужих баз и границ кольца.
+fn pick_nav_move_point(
+    base: &PlayerBase,
+    mem: &BotMemory,
+    goal: BaseMoveGoal,
+    dist_to_goal: f32,
+    safe_min_r: f32,
+    max_r: f32,
+    kite_step_px: f32,
+) -> Point {
+    let dir_angle = (goal.target.y - base.y).atan2(goal.target.x - base.x);
+    let step = dist_to_goal.min(kite_step_px);
+    let ignore_base_id = match goal.kind {
+        BaseGoalKind::AttackBase(id) => Some(id),
+        _ => None,
+    };
+
+    let mut best = goal.target;
+    let mut best_score = f32::NEG_INFINITY;
+    for off in NAV_ANGLE_OFFSETS {
+        let ang = dir_angle + off;
+        let pt = Point {
+            x: base.x + ang.cos() * step,
+            y: base.y + ang.sin() * step,
+        };
+        let r = pt.x.hypot(pt.y);
+        if r < safe_min_r || r > max_r {
+            continue;
+        }
+        let min_enemy_dist = min_dist_to_known_bases(mem, pt, ignore_base_id).min(700.0);
+        // При побеге приоритет — уйти подальше от баз; при переезде — идти по прямой, но объезжать вплотную.
+        let obstacle_weight = if goal.kind == BaseGoalKind::Escape {
+            1.0
+        } else {
+            0.45
+        };
+        let score = min_enemy_dist * obstacle_weight - off.abs() * 140.0;
+        if score > best_score {
+            best_score = score;
+            best = pt;
+        }
+    }
+    best
 }
 
 /// Проверяет бюджет и валидность точки `pt` для `BaseTeleport`.
@@ -260,66 +332,6 @@ fn try_teleport_cmd(
             balance,
         ))
     .then_some(GameCommand::BaseTeleport { x: pt.x, y: pt.y })
-}
-
-/// Динамический остаток энергии после атакующего ТП: `attack_tp_post_turret_sec` огня турелей
-/// плюс `50%` оценочной цены защитного побега на `Lv2+`.
-fn dynamic_attack_tp_reserve(budget: &EnergyBudget, balance: &BalanceConfig) -> f32 {
-    budget.turret_eps * balance.ai.tactics.attack_tp_post_turret_sec + budget.escape_tp_cost * 0.5
-}
-
-/// Выбирает безопасную точку побега через единую `movement::can_teleport_to`
-/// (корректно проверяет `min_ring_border + my_zr` и диски всех собственных Узлов на Lv2/Lv3!).
-fn pick_escape_point(
-    view: &BotView<'_>,
-    mem: &BotMemory,
-    known_disks: &[BaseDisk],
-    rng_seed: &mut u64,
-    balance: &BalanceConfig,
-) -> Option<Point> {
-    let base = view.me;
-    let jitter = balance.ai.tactics.teleport_jitter_px;
-
-    let mut candidates: Vec<Point> = Vec::new();
-    for d in &view.my_drones {
-        let dist = (d.pos.x - base.x).hypot(d.pos.y - base.y);
-        if (400.0..=900.0).contains(&dist) {
-            candidates.push(d.pos);
-        }
-    }
-    let base_vis = view
-        .vision
-        .first()
-        .map_or(400.0, |v| (v.radius - 40.0).max(200.0));
-    for i in 0..8 {
-        let ang = (i as f32) * (TAU / 8.0);
-        candidates.push(Point {
-            x: base.x + ang.cos() * base_vis,
-            y: base.y + ang.sin() * base_vis,
-        });
-    }
-
-    let mut best: Option<EscapeCandidate> = None;
-    for cand in candidates {
-        let pt = Point {
-            x: cand.x + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
-            y: cand.y + (arena::next_unit_f32(rng_seed) - 0.5) * jitter,
-        };
-        if try_teleport_cmd(view, pt, 0.0, known_disks, balance).is_none() {
-            continue;
-        }
-        let min_enemy_dist = min_dist_to_known_threats(view, mem, pt);
-        if best
-            .as_ref()
-            .is_none_or(|prev| min_enemy_dist > prev.min_enemy_dist)
-        {
-            best = Some(EscapeCandidate {
-                pos: pt,
-                min_enemy_dist,
-            });
-        }
-    }
-    best.map(|c| c.pos)
 }
 
 /// Собирает известные боту диски чужих баз (из `view.visible_bases` и памяти `mem.seen_bases`)
@@ -352,82 +364,20 @@ fn collect_known_enemy_disks(
     disks
 }
 
-fn find_visible_threat(
-    view: &BotView<'_>,
-    my_t_power: f32,
-    speed: f32,
-    arch: &BotArchetypeConfig,
-    balance: &BalanceConfig,
-) -> Option<Point> {
-    let base = view.me;
-    let tac = &balance.ai.tactics;
-    let my_zr = arena::zone_radius(base.grid.hq_level(), balance);
-    for vb in &view.visible_bases {
-        if !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
-                <= my_zr + tac.kite_threat_base_extra_px
-            && vb.visible_turret_power > my_t_power
-        {
-            return Some(vb.pos);
-        }
-    }
-    if speed >= 120.0 || arch.character.preservation >= 0.40 {
-        for d in &view.enemy_drones {
-            if (d.pos.x - base.x).hypot(d.pos.y - base.y)
-                <= my_zr + tac.kite_threat_drone_extra_px
-                && (d.kind == DroneKind::Titan
-                    || base.combat.last_attacked_sec < tac.attack_tp_calm_sec)
-            {
-                return Some(d.pos);
-            }
-        }
-    }
-    None
-}
-
-fn pick_best_kite_point(
-    view: &BotView<'_>,
-    mem: &BotMemory,
-    away_angle: f32,
-    min_r: f32,
-    max_r: f32,
-    kite_step_px: f32,
-) -> Point {
-    let base = view.me;
-    let mut best = Point { x: base.x, y: base.y };
-    let mut best_score = f32::NEG_INFINITY;
-    for off in KITE_ANGLE_OFFSETS {
-        let ang = away_angle + off;
-        let pt = Point {
-            x: base.x + ang.cos() * kite_step_px,
-            y: base.y + ang.sin() * kite_step_px,
-        };
-        let r = pt.x.hypot(pt.y);
-        if r < min_r + 40.0 || r > max_r {
-            continue;
-        }
-        let score = min_dist_to_known_bases(mem, pt) - off.abs() * 120.0;
-        if score > best_score {
-            best_score = score;
-            best = pt;
-        }
-    }
-    best
-}
-
 /// Минимальная дистанция от точки `pt` до ближайшей известной базы или видимого вражеского дрона.
 fn min_dist_to_known_threats(view: &BotView<'_>, mem: &BotMemory, pt: Point) -> f32 {
-    let mut min_dist = min_dist_to_known_bases(mem, pt);
+    let mut min_dist = min_dist_to_known_bases(mem, pt, None);
     for d in &view.enemy_drones {
         min_dist = min_dist.min((pt.x - d.pos.x).hypot(pt.y - d.pos.y));
     }
     min_dist
 }
 
-fn min_dist_to_known_bases(mem: &BotMemory, pt: Point) -> f32 {
+fn min_dist_to_known_bases(mem: &BotMemory, pt: Point, ignore_id: Option<u32>) -> f32 {
     mem.seen_bases
-        .values()
-        .map(|seen| (pt.x - seen.pos.x).hypot(pt.y - seen.pos.y))
+        .iter()
+        .filter(|&(&id, _)| ignore_id != Some(id))
+        .map(|(_, seen)| (pt.x - seen.pos.x).hypot(pt.y - seen.pos.y))
         .fold(f32::INFINITY, f32::min)
 }
 
@@ -444,12 +394,4 @@ fn issue_move_if_far(base: &PlayerBase, pt: Point, antispam_dist: f32) -> Option
         x: pt.x,
         y: pt.y,
     })))
-}
-
-fn hq_hp_ratio(base: &PlayerBase) -> f32 {
-    base.grid
-        .buildings()
-        .get(&SlotId::Full(AxialCoord { q: 0, r: 0 }))
-        .filter(|b| b.max_hp > 0.0)
-        .map_or(1.0, |b| b.hp / b.max_hp)
 }

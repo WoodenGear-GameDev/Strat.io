@@ -12,13 +12,12 @@ despawn_grace_sec = 15.0
 [pacing]
 # Базовый интервал цикла принятия решений (1 игровая команда за цикл).
 decision_interval_sec = 0.35
-# Человеческие паузы перевода фокуса камеры (отряд <-> база) и работы с панелью стройки.
+# Человеческие паузы перевода фокуса камеры (отряд <-> база) и амортизированный КД стройки/апгрейда.
 focus_pan_to_base_sec = 1.2
 focus_pan_to_squad_sec = 0.65
-build_same_tool_sec = 0.35
-build_switch_tool_sec = 1.0
-# Человеческий кулдаун переключения режима Турели ботом (на сервере turret_reconfig_sec = 0.0).
-turret_mode_cooldown_sec = 1.6
+build_action_sec = 0.55
+# Человеческий кулдаун переключения режима/фокуса Турели ботом (на сервере turret_reconfig_sec = 0.0).
+turret_mode_cooldown_sec = 0.8
 # Минимальная пауза между Гиперпрыжками одного бота.
 teleport_cooldown_sec = 5.0
 # Гистерезис боеготовности базы (is_base_combat_ready): порог входа в атаку и порог отхода.
@@ -63,16 +62,16 @@ repair_turret_combat_min_pres = 0.40
 repair_partial_min_ratio = 0.45
 lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 
-[tactics]
-# Память тумана войны, веса боевой мощи и пороги осады/отступления.
+[missions]
+# Память тумана войны, веса боевой мощи и пороги осады/отступления отряда.
 memory_ttl_sec = 40.0
 drone_power = [1.0, 2.2, 6.5]
 turret_power = [4.0, 7.5, 12.0]
+defense_scan_extra_px = 220.0
 siege_win_ratio_range = [0.80, 1.12]
 retreat_scan_radius = 320.0
 retreat_power_ratio_range = [1.45, 2.00]
 inner_ring_max_depth_range = [80.0, 300.0]
-hq_finish_focus_hp = 0.60
 finish_no_retreat_hp = 0.25
 finish_no_defend_hp = 0.15
 # Гистерезис миссий (окна удержания и порог переключения) и анти-спам приказов.
@@ -81,11 +80,20 @@ mission_hold_defend_sec = 4.5
 mission_hold_beacon_sec = 5.0
 mission_hold_siege_sec = 6.0
 mission_hold_scout_sec = 10.0
+mission_hold_rally_sec = 2.0
 order_antispam_dist = 110.0
 order_antispam_sec = 3.0
+# Пороги волн, Аттракторов и обороны дома.
 beacon_telegraph_lead_sec = 15.0
-# Режимы Турелей, кайт на Движках и пороги Гиперпрыжка.
-defense_scan_extra_px = 220.0
+siege_min_squad_drones = 3
+garrison_merge_min_drones = 4
+wave_ready_ratio_range = [0.30, 0.55]
+beacon_lv1_min_damaged_hp = 0.95
+beacon_cross_ring_max_dist = 2200.0
+defend_home_window_sec = 4.0
+
+[turrets]
+# Режимы Турелей (Autocannon / Plasma / Siege) и память о недавних вражеских базах рядом.
 turret_low_energy_ratio = 0.15
 turret_combat_window_sec = 4.0
 turret_scan_extra_px = 420.0
@@ -93,16 +101,25 @@ turret_plasma_swarm_min = 4
 turret_siege_share = 0.65
 turret_plasma_idle_range = [0.25, 0.55]
 turret_plasma_swarm_range = [0.55, 0.80]
+recent_enemy_base_memory_sec = 10.0
+
+[mobility]
+# Позиционирование базы, кайт на Движках и пороги Гиперпрыжка.
 kite_min_speed = 55.0
 attack_move_min_speed = 45.0
-attractor_move_max_dist = 1500.0
+attractor_move_max_dist = 2400.0
 enemy_move_max_dist = 1300.0
 attractor_stop_extra_px = 115.0
 enemy_stop_extra_px = 10.0
 move_antispam_dist = 80.0
 tp_vs_move_max_sec = 6.0
+intermediate_tp_min_gain_px = 250.0
+max_tp_aim_save_sec = 2.5
 attack_tp_power_mult_range = [1.05, 1.15]
 attack_move_power_mult = 1.10
+escape_goal_dist_px = 900.0
+escape_hold_sec = 3.0
+beacon_rival_memory_sec = 15.0
 escape_engine_min_speed = 85.0
 escape_hq_hp_range = [0.42, 0.56]
 escape_stronger_scan_extra_px = 320.0
@@ -117,14 +134,16 @@ kite_step_px = 380.0
 attack_tp_calm_sec = 2.0
 attack_tp_post_turret_sec = 3.0
 teleport_jitter_px = 40.0
-# Пороги миссий отряда, волн, Аттракторов и обороны дома.
-siege_min_squad_drones = 3
-garrison_merge_min_drones = 4
-wave_ready_ratio_range = [0.30, 0.55]
-beacon_lv1_min_damaged_hp = 0.95
-beacon_cross_ring_max_dist = 1400.0
-defend_home_window_sec = 4.0
-mission_hold_rally_sec = 2.0
+
+[target_select]
+# Приоритет выбора модулей под снос (`0` = самый важный, `5` = наименее важный), добивание Ядра и бонус BFS.
+hq_finish_focus_hp = 0.60
+max_cascade_rank_bonus = 3
+turret_ranks        = { turret = 0, engine = 1, node = 2, barracks = 3, hq = 4, generator = 5 }
+drone_ranks         = { engine = 0, barracks = 1, turret = 2, node = 3, hq = 4, generator = 5 }
+drone_raider_ranks  = { generator = 0, engine = 1, barracks = 2, turret = 3, node = 4, hq = 5 }
+sniper_ranks        = { node = 0, engine = 1, generator = 2, barracks = 3, turret = 4, hq = 4 }
+sniper_raider_ranks = { generator = 0, node = 1, engine = 2, barracks = 3, turret = 4, hq = 4 }
 
 # 7 архетипов PvP-ботов: вес выбора при спавне + 9 осей характера в диапазоне 0.0..=1.0.
 # Макро: expand_drive, upgrade_drive, greed, mobility_drive, tech_rush.
@@ -133,14 +152,14 @@ mission_hold_rally_sec = 2.0
 [[archetypes]]
 id = "turret_dropper"
 weight = 1.0
-role = { turret_share = 0.80, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 5.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.72, greed = 0.60, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.55, opportunism = 0.65, risk_tolerance = 0.75 }
+role = { turret_share = 0.74, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 6.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.78, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.75, opportunism = 0.65, risk_tolerance = 0.75 }
 
 [[archetypes]]
 id = "swarm_siege"
 weight = 1.1
 role = { turret_share = 0.10, target_speed = 0.0, army_mix = [0.15, 0.45, 0.40], turret_reserve_sec = 1.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.85, upgrade_drive = 0.50, greed = 0.50, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, preservation = 0.45, opportunism = 0.50, risk_tolerance = 0.65 }
+character = { expand_drive = 0.85, upgrade_drive = 0.65, greed = 0.55, mobility_drive = 0.35, tech_rush = 0.55, aggression = 0.80, preservation = 0.60, opportunism = 0.50, risk_tolerance = 0.65 }
 
 [[archetypes]]
 id = "tempo_hybrid"
@@ -152,7 +171,7 @@ character = { expand_drive = 0.65, upgrade_drive = 0.65, greed = 0.55, mobility_
 id = "border_bully"
 weight = 1.0
 role = { turret_share = 0.55, target_speed = 115.0, army_mix = [0.25, 0.45, 0.30], turret_reserve_sec = 5.0, uses_reinforce = true, prefer_border_camp = true, prefer_node_snipe = false }
-character = { expand_drive = 0.65, upgrade_drive = 0.60, greed = 0.45, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, preservation = 0.45, opportunism = 0.75, risk_tolerance = 0.70 }
+character = { expand_drive = 0.65, upgrade_drive = 0.72, greed = 0.65, mobility_drive = 0.65, tech_rush = 0.70, aggression = 0.80, preservation = 0.60, opportunism = 0.75, risk_tolerance = 0.70 }
 
 [[archetypes]]
 id = "opportunist"
@@ -164,7 +183,7 @@ character = { expand_drive = 0.55, upgrade_drive = 0.60, greed = 0.65, mobility_
 id = "node_sniper"
 weight = 0.9
 role = { turret_share = 0.25, target_speed = 85.0, army_mix = [0.50, 0.35, 0.15], turret_reserve_sec = 3.5, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = true }
-character = { expand_drive = 0.50, upgrade_drive = 0.75, greed = 0.50, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.60, risk_tolerance = 0.45 }
+character = { expand_drive = 0.68, upgrade_drive = 0.75, greed = 0.62, mobility_drive = 0.55, tech_rush = 0.80, aggression = 0.60, preservation = 0.65, opportunism = 0.75, risk_tolerance = 0.45 }
 
 [[archetypes]]
 id = "greedy_turtle"

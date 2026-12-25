@@ -303,8 +303,14 @@ pub struct AiConfig {
     pub pacing: BotPacingConfig,
     /// Параметры развития базы, энергобаланса и резервов из секции `[base_build]`.
     pub base_build: BotMacroConfig,
-    /// Параметры тактики отряда, памяти тумана войны и телепорта из секции `[tactics]`.
-    pub tactics: BotTacticsConfig,
+    /// Память тумана, веса силы и тактика миссий отряда из секции `[missions]`.
+    pub missions: BotMissionsConfig,
+    /// Параметры режимов Турелей из секции `[turrets]`.
+    pub turrets: BotTurretsConfig,
+    /// Параметры позиционирования, кайта, побега и ТП базы из секции `[mobility]`.
+    pub mobility: BotMobilityConfig,
+    /// Приоритеты выбора модулей под снос и бонус BFS из секции `[target_select]`.
+    pub target_select: BotTargetSelectConfig,
     /// Список архетипов PvP-ботов из повторяющихся секций `[[archetypes]]`.
     pub archetypes: Vec<BotArchetypeConfig>,
 }
@@ -326,8 +332,7 @@ pub struct BotPacingConfig {
     pub decision_interval_sec: f32,
     pub focus_pan_to_base_sec: f32,
     pub focus_pan_to_squad_sec: f32,
-    pub build_same_tool_sec: f32,
-    pub build_switch_tool_sec: f32,
+    pub build_action_sec: f32,
     pub turret_mode_cooldown_sec: f32,
     pub teleport_cooldown_sec: f32,
     pub combat_ready_enter_hp: f32,
@@ -370,18 +375,18 @@ pub struct BotMacroConfig {
     pub lv1_shooter_army_mix: [f32; 3],
 }
 
-/// Параметры тактики отряда, памяти тумана войны и телепорта (`balance/ai.toml`, секция `[tactics]`).
+/// Память тумана войны, веса силы и тактика миссий отряда (`balance/ai.toml`, секция `[missions]`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BotTacticsConfig {
+pub struct BotMissionsConfig {
     pub memory_ttl_sec: f32,
     pub drone_power: [f32; 3],
     pub turret_power: [f32; 3],
+    pub defense_scan_extra_px: f32,
     pub siege_win_ratio_range: [f32; 2],
     pub retreat_scan_radius: f32,
     pub retreat_power_ratio_range: [f32; 2],
     pub inner_ring_max_depth_range: [f32; 2],
-    pub hq_finish_focus_hp: f32,
     pub finish_no_retreat_hp: f32,
     pub finish_no_defend_hp: f32,
     pub mission_switch_mult: f32,
@@ -389,10 +394,22 @@ pub struct BotTacticsConfig {
     pub mission_hold_beacon_sec: f32,
     pub mission_hold_siege_sec: f32,
     pub mission_hold_scout_sec: f32,
+    pub mission_hold_rally_sec: f32,
     pub order_antispam_dist: f32,
     pub order_antispam_sec: f32,
     pub beacon_telegraph_lead_sec: f32,
-    pub defense_scan_extra_px: f32,
+    pub siege_min_squad_drones: usize,
+    pub garrison_merge_min_drones: usize,
+    pub wave_ready_ratio_range: [f32; 2],
+    pub beacon_lv1_min_damaged_hp: f32,
+    pub beacon_cross_ring_max_dist: f32,
+    pub defend_home_window_sec: f32,
+}
+
+/// Параметры переключения режимов Турелей (`balance/ai.toml`, секция `[turrets]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotTurretsConfig {
     pub turret_low_energy_ratio: f32,
     pub turret_combat_window_sec: f32,
     pub turret_scan_extra_px: f32,
@@ -400,6 +417,13 @@ pub struct BotTacticsConfig {
     pub turret_siege_share: f32,
     pub turret_plasma_idle_range: [f32; 2],
     pub turret_plasma_swarm_range: [f32; 2],
+    pub recent_enemy_base_memory_sec: f32,
+}
+
+/// Параметры позиционирования, кайта, побега и ТП базы (`balance/ai.toml`, секция `[mobility]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotMobilityConfig {
     pub kite_min_speed: f32,
     pub attack_move_min_speed: f32,
     pub attractor_move_max_dist: f32,
@@ -408,8 +432,13 @@ pub struct BotTacticsConfig {
     pub enemy_stop_extra_px: f32,
     pub move_antispam_dist: f32,
     pub tp_vs_move_max_sec: f32,
+    pub intermediate_tp_min_gain_px: f32,
+    pub max_tp_aim_save_sec: f32,
     pub attack_tp_power_mult_range: [f32; 2],
     pub attack_move_power_mult: f32,
+    pub escape_goal_dist_px: f32,
+    pub escape_hold_sec: f32,
+    pub beacon_rival_memory_sec: f32,
     pub escape_engine_min_speed: f32,
     pub escape_hq_hp_range: [f32; 2],
     pub escape_stronger_scan_extra_px: f32,
@@ -424,13 +453,45 @@ pub struct BotTacticsConfig {
     pub attack_tp_calm_sec: f32,
     pub attack_tp_post_turret_sec: f32,
     pub teleport_jitter_px: f32,
-    pub siege_min_squad_drones: usize,
-    pub garrison_merge_min_drones: usize,
-    pub wave_ready_ratio_range: [f32; 2],
-    pub beacon_lv1_min_damaged_hp: f32,
-    pub beacon_cross_ring_max_dist: f32,
-    pub defend_home_window_sec: f32,
-    pub mission_hold_rally_sec: f32,
+}
+
+/// Таблица базовых рангов приоритета сноса модулей (`0` = самый важный).
+#[derive(Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingRanksConfig {
+    pub hq: i16,
+    pub generator: i16,
+    pub turret: i16,
+    pub barracks: i16,
+    pub node: i16,
+    pub engine: i16,
+}
+
+impl BuildingRanksConfig {
+    /// Возвращает базовый ранг приоритета для указанного типа здания.
+    pub fn for_kind(&self, kind: BuildingKind) -> i16 {
+        match kind {
+            BuildingKind::Hq => self.hq,
+            BuildingKind::Generator => self.generator,
+            BuildingKind::Turret => self.turret,
+            BuildingKind::Barracks => self.barracks,
+            BuildingKind::Node => self.node,
+            BuildingKind::Engine => self.engine,
+        }
+    }
+}
+
+/// Приоритеты выбора модулей под снос и бонус BFS (`balance/ai.toml`, секция `[target_select]`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BotTargetSelectConfig {
+    pub hq_finish_focus_hp: f32,
+    pub max_cascade_rank_bonus: u8,
+    pub turret_ranks: BuildingRanksConfig,
+    pub drone_ranks: BuildingRanksConfig,
+    pub drone_raider_ranks: BuildingRanksConfig,
+    pub sniper_ranks: BuildingRanksConfig,
+    pub sniper_raider_ranks: BuildingRanksConfig,
 }
 
 /// Профиль одного архетипа PvP-бота (`balance/ai.toml`, элемент `[[archetypes]]`).

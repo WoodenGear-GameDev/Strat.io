@@ -35,7 +35,7 @@
 | `crates/stratio-core/src/combat/{mod,hitscan,melee,destroy}.rs` | Чистый `hitscan`, `melee` + отскок, разрушения и награды, `GameOver`. |
 | `crates/stratio-core/src/pve/{mod,attractor,crystal,rewards}.rs` | Аттракторы с HP/телеграфом, золотые кристаллы, общие награды `75% / 25%`. |
 | `crates/stratio-core/src/ai/{mod,director}.rs` | `AiState`, `collect_ai_commands` и директор заполнения комнаты (`35` участников). |
-| `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,economy_ai,placement,builder,missions,turrets,mobility}.rs` | PvP-боты: память, `BotView`, резерв, стройка/`Sell`, 6 миссий, Турели, кайт/ТП. |
+| `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,power,budget,repair,barracks,placement,builder,missions,target_select,turrets,positioning,mobility}.rs` | PvP-боты: память, `BotView`, сила, бюджет, ремонт, Казармы, стройка, миссии, выбор цели + BFS, Турели, позиция, навигатор. |
 | `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
 | `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp`, двухслойный предикт (`ServerTruth` + `PredictedState` + `pending`), `tsify-next`, `Camera`. |
