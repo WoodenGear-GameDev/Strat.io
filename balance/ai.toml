@@ -16,8 +16,8 @@ decision_interval_sec = 0.35
 focus_pan_to_base_sec = 1.2
 focus_pan_to_squad_sec = 0.65
 build_action_sec = 0.55
-# Человеческий кулдаун переключения режима Турели ботом (на сервере turret_reconfig_sec = 0.0).
-turret_mode_cooldown_sec = 1.6
+# Человеческий кулдаун переключения режима/фокуса Турели ботом (на сервере turret_reconfig_sec = 0.0).
+turret_mode_cooldown_sec = 0.8
 # Минимальная пауза между Гиперпрыжками одного бота.
 teleport_cooldown_sec = 5.0
 # Гистерезис боеготовности базы (is_base_combat_ready): порог входа в атаку и порог отхода.
