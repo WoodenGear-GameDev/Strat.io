@@ -39,6 +39,18 @@ pub fn pick_action(
     let in_combat = base.combat.last_attacked_sec < tac.turret_combat_window_sec;
     let low_energy = in_combat && base.economy.energy() < budget.cap * tac.turret_low_energy_ratio;
 
+    let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
+    let mut enemy_swarm = 0usize;
+    let mut enemy_titans = 0usize;
+    for d in &view.enemy_drones {
+        if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r {
+            enemy_swarm += 1;
+            if d.kind == DroneKind::Titan {
+                enemy_titans += 1;
+            }
+        }
+    }
+
     let mut turrets: Vec<TurretEntry> = base
         .grid
         .buildings()
@@ -59,7 +71,8 @@ pub fn pick_action(
         })
         .collect();
     if turrets.is_empty() {
-        return None;
+        // Даже если турелей Lv2+ ещё нет, турели Lv1 всё равно умеют фокусить приоритетный модуль врага.
+        return target_select::pick_turret_focus(view, mem, enemy_swarm, balance);
     }
     // Внешние Турели (дальше от Ядра) настраиваются первыми, чтобы `Siege` стоял на переднем крае.
     turrets.sort_by(|a, b| b.dist_from_hq.total_cmp(&a.dist_from_hq));
@@ -71,20 +84,9 @@ pub fn pick_action(
                 mode: TurretMode::Autocannon,
             });
         }
-        return None;
+        return target_select::pick_turret_focus(view, mem, enemy_swarm, balance);
     }
 
-    let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
-    let mut enemy_swarm = 0usize;
-    let mut enemy_titans = 0usize;
-    for d in &view.enemy_drones {
-        if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r {
-            enemy_swarm += 1;
-            if d.kind == DroneKind::Titan {
-                enemy_titans += 1;
-            }
-        }
-    }
     let base_scan_r = scan_r + 120.0;
     let enemy_base_visible = view.visible_bases.iter().any(|vb| {
         !vb.has_shield && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= base_scan_r
