@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::arena;
-use crate::building::BaseGrid;
+use crate::building::{self, BaseGrid};
 use crate::collisions;
 use crate::config::BalanceConfig;
 use crate::grid::Circle;
@@ -96,7 +96,6 @@ pub(crate) fn step_base_movements(
                     r_dock,
                     drones,
                     dt_sec,
-                    balance,
                 );
                 let next_sec = remaining_sec - dt_sec;
                 if next_sec <= 0.0 {
@@ -211,21 +210,18 @@ fn resolve_focus_stop_goal(
 }
 
 /// Считает максимальную скорость перемещения базы на её живых Движках (`px/с`).
+/// Использует единую с Гиперпрыжком массу базы `building::total_mass`.
 pub fn base_move_speed(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
     let mut total_thrust = 0.0_f32;
-    let mut total_mass = 0.0_f32;
-
     for b in grid.buildings().values() {
-        let spec = balance.buildings.level(b.kind, b.level);
-        total_mass += spec.mass;
         if b.kind == BuildingKind::Engine {
-            total_thrust += spec.thrust;
+            total_thrust += balance.buildings.level(b.kind, b.level).thrust;
         }
     }
-
     if total_thrust <= 0.0 {
         return 0.0;
     }
+    let total_mass = building::total_mass(grid, balance);
     (total_thrust / total_mass.max(1.0)).min(balance.world.max_base_speed)
 }
 

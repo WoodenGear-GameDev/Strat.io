@@ -125,7 +125,7 @@ pub fn build_view<'a>(
     dt_sec: f32,
     balance: &BalanceConfig,
 ) -> BotView<'a> {
-    let pad = balance.world.server_fog_pad;
+    let pad = vision::SERVER_FOG_PAD;
     let visible =
         vision::collect_visible_world(me.id, world, drone_grid, crystal_grid, stamp, balance)
             .expect("база живого PvP-бота должна присутствовать в world.bases");
@@ -391,7 +391,7 @@ fn update_seen_bases(
         } else {
             let floor_def = vb
                 .visible_defense_power
-                .max(balance.ai.missions.turret_power[0]);
+                .max(power::turret_power(1, balance));
             seen_bases.insert(
                 vb.id,
                 SeenBase {

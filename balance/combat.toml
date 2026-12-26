@@ -1,7 +1,7 @@
 # Боевые параметры Stratio: 3 режима Турели, множители Рейдера, возврат Энергии и награды (docs/architecture.md §6, §8).
-# Числа перенесены 1-в-1 из stratio-vibe-prototype/config/balance.json + docs/architecture.md §6.
+# Необязательные поля режимов Турели имеют дефолты: `splash_radius = 0.0`, `splash_dmg_ratio = 0.0`, `building_dmg_mult = 1.0`.
 
-# Множители контактного урона Рейдера (по Ядру/Турели/Узлу и по Генераторам).
+# Множители контактного урона Рейдера (по Ядру/Турели/Узлу/Аттрактору и по Генераторам).
 raider_fortified_dmg_mult = 0.45
 raider_generator_dmg_mult = 1.70
 
@@ -10,42 +10,34 @@ unit_kill_energy_refund_ratio = 0.60
 building_kill_energy_refund_ratio = 0.60
 hq_kill_energy_min = 140.0
 
-# Награды в Эссенции и очках (включая каскад `0.5x` и бонус 3-го кольца `1.2x`).
+# Награды в Эссенции и очках (единая формула за модуль: Энергия + Эссенция, каскад `0.5x`, 3-е кольцо `1.2x`).
 drone_kill_score_mult = 0.04
 module_kill_score_mult = 0.20
+module_kill_essence_score_mult = 1.0
 special_module_kill_essence_ratio = 0.20
-node_kill_score = 220.0
 cascade_kill_reward_mult = 0.5
 ring3_kill_bonus = 1.2
 hq_kill_score_by_level = [400.0, 650.0, 1000.0]
 hq_kill_essence_base_by_level = [100.0, 200.0, 350.0]
 hq_kill_essence_vault_share = 0.25
 
-# Пятна «красного тумана» (зоны активного боя на миникарте).
-combat_heat_cluster_radius = 320.0
-combat_heat_max_spots = 16
-combat_heat_ttl_sec = 7.5
-
 # Режим 0: Пулемёт (Турель Lv1+) — быстрый hitscan.
 [turret_autocannon]
-min_level = 1
 levels = [
-  { damage = 8.0, fire_rate = 2.50, range = 280.0, shot_cost = 0.5, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
-  { damage = 14.0, fire_rate = 2.70, range = 300.0, shot_cost = 1.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
-  { damage = 22.0, fire_rate = 2.90, range = 320.0, shot_cost = 2.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 1.0 },
+  { damage = 8.0, fire_rate = 2.50, range = 280.0, shot_cost = 0.5 },
+  { damage = 14.0, fire_rate = 2.70, range = 300.0, shot_cost = 1.0 },
+  { damage = 22.0, fire_rate = 2.90, range = 320.0, shot_cost = 2.0 },
 ]
 
 # Режим 1: Плазма (Турель Lv2+) — hitscan со сплешом (`60%` урона по юнитам в радиусе 60/72).
 [turret_plasma]
-min_level = 2
 levels = [
-  { damage = 28.0, fire_rate = 1.00, range = 295.0, shot_cost = 2.5, splash_radius = 60.0, splash_dmg_ratio = 0.60, building_dmg_mult = 1.0 },
-  { damage = 45.0, fire_rate = 1.10, range = 315.0, shot_cost = 5.5, splash_radius = 72.0, splash_dmg_ratio = 0.60, building_dmg_mult = 1.0 },
+  { damage = 28.0, fire_rate = 1.00, range = 295.0, shot_cost = 2.5, splash_radius = 60.0, splash_dmg_ratio = 0.60 },
+  { damage = 45.0, fire_rate = 1.10, range = 315.0, shot_cost = 5.5, splash_radius = 72.0, splash_dmg_ratio = 0.60 },
 ]
 
 # Режим 2: Осадная (Турель Lv3) — дальнобойный hitscan с `2.10x` по зданиям (docs/architecture.md §6).
 [turret_siege]
-min_level = 3
 levels = [
-  { damage = 100.0, fire_rate = 0.55, range = 340.0, shot_cost = 10.0, splash_radius = 0.0, splash_dmg_ratio = 0.0, building_dmg_mult = 2.10 },
+  { damage = 100.0, fire_rate = 0.55, range = 340.0, shot_cost = 10.0, building_dmg_mult = 2.10 },
 ]

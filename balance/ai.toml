@@ -56,19 +56,16 @@ engine_min_combat_modules = 2
 engine_per_combat_modules = 4
 engine_build_speed_ratio = 0.85
 engine_upgrade_speed_ratio = 0.92
-# Ворота Узлов/Движков при дефиците гексов, ремонт и стартовый микс Стрелков на Lv1.
+# Ворота Узлов/Движков при дефиците гексов и ремонт.
 node_build_max_free_hexes = 4
 engine_low_hex_threshold = 3
 engine_low_hex_penalty = 0.5
 repair_turret_combat_min_pres = 0.40
 repair_partial_min_ratio = 0.45
-lv1_shooter_army_mix = [0.25, 0.75, 0.0]
 
 [missions]
-# Память тумана войны, веса боевой мощи и пороги осады/отступления отряда.
+# Память тумана войны и пороги осады/отступления отряда (силы дронов и турелей считаются из статов).
 memory_ttl_sec = 40.0
-drone_power = [1.0, 2.2, 5.6]
-turret_power = [4.0, 7.5, 12.0]
 defense_scan_extra_px = 220.0
 siege_win_ratio_range = [0.80, 1.12]
 retreat_scan_radius = 320.0

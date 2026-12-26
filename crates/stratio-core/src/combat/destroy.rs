@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::arena;
 use crate::building;
-use crate::config::BalanceConfig;
+use crate::config::{AttractorConfig, BalanceConfig};
 use crate::orders;
 use crate::targeting;
 use stratio_types::{BuildingKind, SlotId, StaticTargetRef, TargetSlot};
@@ -253,7 +253,6 @@ fn award_lost_modules(
             killer,
             x,
             y,
-            info.kind,
             info.energy_invested,
             info.essence_invested,
             mult,
@@ -342,7 +341,6 @@ fn award_module_kill(
     killer: &mut PlayerBase,
     x: f32,
     y: f32,
-    kind: BuildingKind,
     energy_invested: f32,
     essence_invested: f32,
     cascade_mult: f32,
@@ -353,11 +351,8 @@ fn award_module_kill(
     let c = &balance.combat;
     let energy_back = energy_invested * c.building_kill_energy_refund_ratio * cascade_mult;
     let essence_from_special = essence_invested * c.special_module_kill_essence_ratio;
-    let base_score = if kind == BuildingKind::Node {
-        c.node_kill_score
-    } else {
-        energy_invested * c.module_kill_score_mult
-    };
+    let base_score = energy_invested * c.module_kill_score_mult
+        + essence_invested * c.module_kill_essence_score_mult;
     killer.grant_reward(
         x,
         y,
@@ -389,7 +384,7 @@ fn resolve_destroyed_attractors(
         if attr.hp > 0.0 {
             continue;
         }
-        let ring_idx = (attr.ring.min(2)) as usize;
+        let slot = AttractorConfig::slot_index(attr.ring);
         distribute_pve_reward(
             bases,
             bursts,
@@ -398,9 +393,9 @@ fn resolve_destroyed_attractors(
             &attr.damage_by_player,
             killers.get(&attr.id).copied(),
             attr.max_hp,
-            cfg.energy_by_ring[ring_idx],
-            cfg.essence_by_ring[ring_idx],
-            cfg.score_by_ring[ring_idx],
+            cfg.energy_by_ring[slot],
+            cfg.essence_by_ring[slot],
+            cfg.score_by_ring[slot],
             balance,
         );
         orders::on_static_destroyed(bases, StaticTargetRef::Attractor(attr.id), attr.x, attr.y);
@@ -482,7 +477,7 @@ fn distribute_pve_reward(
         if let Some(last_id) = last_hitter_id
             && let Some(base) = bases.get_mut(&last_id)
         {
-            let last_ratio = pve.last_hit_share_ratio;
+            let last_ratio = (1.0 - pve.damage_share_ratio).max(0.0);
             base.grant_reward(
                 x,
                 y,

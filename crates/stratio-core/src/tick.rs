@@ -222,7 +222,7 @@ pub fn phase_destructions(
     balance: &BalanceConfig,
     events: Option<&mut Vec<CoreEvent>>,
 ) {
-    combat::step_red_fog(&mut world.combat.red_fog, hits, dt_sec, balance);
+    combat::step_red_fog(&mut world.combat.red_fog, hits, dt_sec);
     world.combat.last_game_overs = combat::resolve_destructions(
         &mut world.bases,
         &mut world.drones,

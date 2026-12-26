@@ -1,7 +1,6 @@
-# Игровые параметры мира и геометрии арены (docs/architecture.md §3).
-# Значения переносятся 1-в-1 из stratio-vibe-prototype/config/balance.json по мере нужды (Just-In-Time).
+# Игровые параметры мира и геометрии арены (docs/architecture.md §3, §4, §7, §8).
 
-# Радиус описанной окружности одного гекса в мировых пикселях (balance.json: world.hex_size).
+# Радиус описанной окружности одного гекса в мировых пикселях.
 hex_size = 34.0
 
 # Радиусы 3 концентрических зон арены от центра (0, 0).
@@ -9,38 +8,24 @@ ring1_radius = 2600.0
 ring2_radius = 3800.0
 map_radius = 5800.0
 
-# Размер ячейки пространственной сетки `SpatialGrid` в мировых пикселях.
-spatial_cell_size = 200.0
-
-# Дополнительный обзор базы поверх диска зоны Ядра (`arena::zone_radius`).
-base_vision_extra = 360.0
-
-# Скорость ручного пана камеры с клавиатуры (WASD / Стрелки) в экранных пикселях/сек (balance.json: camera_wasd_speed).
-camera_wasd_speed = 650.0
-
-# Системные параметры комнаты и спирали подсолнуха для спавна в Кольце 1 (docs/architecture.md §3, §7).
+# Системные параметры комнаты и границ спирали подсолнуха для спавна в Кольце 1.
 max_players = 40
-spawn_points_count = 96
 spawn_min_radius = 450.0
 spawn_max_radius = 2200.0
 
-# Щиты базы (18 с спавн / 15 с ап Ядра), физическое выталкивание и гравитация колец (docs/architecture.md §4, §7, §8).
+# Щиты базы (18 с спавн / 15 с ап Ядра), скольжение и потолок скорости базы.
 spawn_protection_sec = 18.0
 hq_upgrade_shield_sec = 15.0
-shield_push_extra_radius = 18.0
 max_base_speed = 155.0
 zone_repulsion_strength = 120.0
 
-# Гиперпрыжок (docs/architecture.md §8).
-teleport_base_cost = 27.0
-teleport_module_cost = 8.0
+# Гиперпрыжок на общей с Движками массе базы: `round(total_mass * teleport_mass_cost + dist * teleport_dist_factor)`.
+teleport_mass_cost = 7.5
 teleport_dist_factor = 0.05
-teleport_ring_penalty = 0.08
 teleport_charge_sec = 1.05
-teleport_patrol_pull_speed = 320.0
 
-# Обзор, серверный туман войны и лидерборд (docs/network_and_meta.md §3).
+# Обзор базы, Узлов и бонус Турелей (docs/network_and_meta.md §3).
+base_vision_extra = 360.0
 node_vision_extra = 220.0
 turret_vision_per_turret = 20.0
 turret_vision_cap = 240.0
-server_fog_pad = 36.0

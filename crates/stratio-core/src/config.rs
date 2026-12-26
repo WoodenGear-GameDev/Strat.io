@@ -42,55 +42,40 @@ pub struct BalanceSources<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorldConfig {
-    /// Радиус описанной окружности одного гекса в мировых пикселях (`balance.json: hex_size`).
+    /// Радиус описанной окружности одного гекса в мировых пикселях.
     pub hex_size: f32,
-    /// Внешняя граница Кольца 1 (зона спавна и баз Lv1; `balance.json: ring1_radius`).
+    /// Внешняя граница Кольца 1 (зона спавна и баз Lv1).
     pub ring1_radius: f32,
-    /// Внешняя граница Кольца 2 (зона баз Lv2; `balance.json: ring2_radius`).
+    /// Внешняя граница Кольца 2 (зона баз Lv2).
     pub ring2_radius: f32,
-    /// Внешняя граница Кольца 3 и всей круглой арены (`balance.json: map_radius`).
+    /// Внешняя граница Кольца 3 и всей круглой арены.
     pub map_radius: f32,
-    /// Размер ячейки пространственной сетки `SpatialGrid` в мировых пикселях.
-    pub spatial_cell_size: f32,
-    /// Дополнительный радиус обзора базы сверх диска зоны (`balance.json: base_vision_extra`).
+    /// Дополнительный радиус обзора базы сверх диска зоны.
     pub base_vision_extra: f32,
-    /// Скорость пана камеры с клавиатуры (`WASD` / Стрелки) в пикселях/сек (`balance.json: camera_wasd_speed`).
-    pub camera_wasd_speed: f32,
     /// Жёсткий лимит игроков в одной комнате.
     pub max_players: usize,
-    /// Количество предвычисленных якорных точек спирали подсолнуха в Кольце 1 (`64–128`).
-    pub spawn_points_count: usize,
     /// Минимальный радиус спавна баз от центра арены `(0, 0)`.
     pub spawn_min_radius: f32,
     /// Максимальный радиус спавна баз внутри Кольца 1.
     pub spawn_max_radius: f32,
     pub spawn_protection_sec: f32,
     pub hq_upgrade_shield_sec: f32,
-    pub shield_push_extra_radius: f32,
     pub max_base_speed: f32,
     pub zone_repulsion_strength: f32,
-    pub teleport_base_cost: f32,
-    pub teleport_module_cost: f32,
+    pub teleport_mass_cost: f32,
     pub teleport_dist_factor: f32,
-    pub teleport_ring_penalty: f32,
     pub teleport_charge_sec: f32,
-    pub teleport_patrol_pull_speed: f32,
     pub node_vision_extra: f32,
     pub turret_vision_per_turret: f32,
     pub turret_vision_cap: f32,
-    pub server_fog_pad: f32,
 }
 
 /// Все параметры зданий из `balance/buildings.toml`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingsConfig {
-    /// Радиус открываемых гексов вокруг живого Узла (`balance.json: node_hex_radius`).
-    pub node_hex_radius: i32,
-    /// Множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Узла.
-    pub node_cost_mult: f32,
-    /// Множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Движка.
-    pub engine_cost_mult: f32,
+    /// Общий множитель цены в Эссенции (`1.45^N`) при постройке Lv1 Узла или Движка.
+    pub special_cost_mult: f32,
     /// Сколько секунд руина уничтоженного врагом модуля блокирует слот и разрывает связность базы.
     pub ruin_sec: f32,
     pub hq: BuildingSpec,
@@ -108,6 +93,12 @@ pub struct BuildingsConfig {
 #[serde(deny_unknown_fields)]
 pub struct BuildingSpec {
     pub radius: f32,
+    /// Постоянная по уровням масса модуля (для `generator`, `node`, `engine`); если `0`, берётся из `levels[i].mass`.
+    #[serde(default)]
+    pub mass: f32,
+    /// Единый интервал выпуска дрона в секундах (задаётся в `[barracks]`).
+    #[serde(default)]
+    pub spawn_sec: f32,
     pub levels: [BuildingLevelConfig; 3],
 }
 
@@ -117,13 +108,14 @@ pub struct BuildingSpec {
 #[serde(deny_unknown_fields)]
 pub struct BuildingLevelConfig {
     /// Стоимость постройки Lv1 или апгрейда на этот уровень в Энергии.
+    #[serde(default)]
     pub cost: f32,
     /// Стоимость постройки Lv1 или апгрейда на этот уровень в Эссенции.
     #[serde(default)]
     pub essence_cost: f32,
     /// Максимальный запас здоровья (HP) на этом уровне.
     pub hp: f32,
-    /// Масса модуля (участвует в скорости базы на Движках).
+    /// Поуровневая масса модуля (для `hq`, `turret`, `barracks`; участвует в скорости Движков и цене ТП).
     #[serde(default)]
     pub mass: f32,
     /// Тяга Движка (суммируется по всем Движкам базы).
@@ -135,9 +127,6 @@ pub struct BuildingLevelConfig {
     /// Пассивная генерация Энергии в секунду.
     #[serde(default)]
     pub income_per_sec: f32,
-    /// Базовый интервал спавна дрона в секундах (используется у Казармы).
-    #[serde(default)]
-    pub spawn_interval_sec: f32,
     /// Локальный лимит снабжения одной Казармы (`3 / 4 / 6` по уровням).
     #[serde(default)]
     pub supply_cap: u8,
@@ -152,7 +141,6 @@ pub struct EconomyConfig {
     pub essence_sell_refund_ratio: f32,
     pub repair_energy_per_hp: f32,
     pub repair_full_duration_sec: f32,
-    pub repair_min_duration_sec: f32,
 }
 
 /// Параметры дронов и полярного руления из `balance/drones.toml`.
@@ -182,11 +170,10 @@ pub struct DroneSpec {
     pub damage: f32,
     pub attack_cooldown_sec: f32,
     pub speed: f32,
+    #[serde(default)]
     pub range: f32,
     pub aggro_range: f32,
     pub supply_cost: u8,
-    pub spawn_interval_mult: f32,
-    pub min_barracks_level: u8,
 }
 
 /// Боевые параметры из `balance/combat.toml`.
@@ -200,16 +187,13 @@ pub struct CombatConfig {
     pub hq_kill_energy_min: f32,
     pub drone_kill_score_mult: f32,
     pub module_kill_score_mult: f32,
+    pub module_kill_essence_score_mult: f32,
     pub special_module_kill_essence_ratio: f32,
-    pub node_kill_score: f32,
     pub cascade_kill_reward_mult: f32,
     pub ring3_kill_bonus: f32,
     pub hq_kill_score_by_level: [f32; 3],
     pub hq_kill_essence_base_by_level: [f32; 3],
     pub hq_kill_essence_vault_share: f32,
-    pub combat_heat_cluster_radius: f32,
-    pub combat_heat_max_spots: usize,
-    pub combat_heat_ttl_sec: f32,
     pub turret_autocannon: TurretModeSpec,
     pub turret_plasma: TurretModeSpec,
     pub turret_siege: TurretModeSpec,
@@ -219,7 +203,6 @@ pub struct CombatConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurretModeSpec {
-    pub min_level: u8,
     pub levels: Vec<TurretModeLevelConfig>,
 }
 
@@ -231,8 +214,11 @@ pub struct TurretModeLevelConfig {
     pub fire_rate: f32,
     pub range: f32,
     pub shot_cost: f32,
+    #[serde(default)]
     pub splash_radius: f32,
+    #[serde(default)]
     pub splash_dmg_ratio: f32,
+    #[serde(default = "default_one")]
     pub building_dmg_mult: f32,
 }
 
@@ -240,10 +226,8 @@ pub struct TurretModeLevelConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PveConfig {
-    /// Доля PvE-награды (`0.75`), распределяемая пропорционально нанесённому урону.
+    /// Доля PvE-награды (`0.75`), распределяемая пропорционально нанесённому урону (добившему идёт `1.0 - damage_share_ratio`).
     pub damage_share_ratio: f32,
-    /// Доля PvE-награды (`0.25`), выдаваемая участнику, нанёсшему последний удар.
-    pub last_hit_share_ratio: f32,
     /// Минимальный вклад урона от `max_hp` (`0.15`), необходимый для участия в дележе `damage_share_ratio`.
     pub min_damage_share_threshold: f32,
     /// Параметры разрушаемых Аттракторов из секции `[attractor]`.
@@ -272,10 +256,11 @@ pub struct CrystalConfig {
 }
 
 /// Параметры разрушаемых Аттракторов с HP (`balance/pve.toml`, секция `[attractor]`).
+/// Массивы хранят 2 слота `[Кольцо 2, Кольцо 3]` (в Кольце 1 Аттракторов нет).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttractorConfig {
-    pub max_by_ring: [usize; 3],
+    pub max_by_ring: [usize; 2],
     pub border_margin: f32,
     pub initial_delay_sec: f32,
     pub spawn_interval_sec: f32,
@@ -283,14 +268,21 @@ pub struct AttractorConfig {
     pub radius: f32,
     /// Радиус собственной подсветки активного маяка сквозь туман войны.
     pub vision_radius: f32,
-    /// Запас HP Аттрактора по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
-    pub hp_by_ring: [f32; 3],
-    /// Награда в Эссенции по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
-    pub essence_by_ring: [f32; 3],
-    /// Награда в Энергии по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
-    pub energy_by_ring: [f32; 3],
-    /// Награда в очках матча по кольцам `[Кольцо 1, Кольцо 2, Кольцо 3]`.
-    pub score_by_ring: [f32; 3],
+    /// Запас HP Аттрактора по кольцам `[Кольцо 2, Кольцо 3]`.
+    pub hp_by_ring: [f32; 2],
+    /// Награда в Эссенции по кольцам `[Кольцо 2, Кольцо 3]`.
+    pub essence_by_ring: [f32; 2],
+    /// Награда в Энергии по кольцам `[Кольцо 2, Кольцо 3]`.
+    pub energy_by_ring: [f32; 2],
+    /// Награда в очках матча по кольцам `[Кольцо 2, Кольцо 3]`.
+    pub score_by_ring: [f32; 2],
+}
+
+impl AttractorConfig {
+    /// Переводит индекс кольца `Attractor.ring` (`1` = Кольцо 2, `2` = Кольцо 3) в индекс массива `[0..2]`.
+    pub fn slot_index(ring: u8) -> usize {
+        (ring.clamp(1, 2) - 1) as usize
+    }
 }
 
 /// Параметры ИИ из `balance/ai.toml`: директор комнаты, человеческие тайминги, макро, тактика и архетипы PvP-ботов.
@@ -374,16 +366,13 @@ pub struct BotMacroConfig {
     pub engine_low_hex_penalty: f32,
     pub repair_turret_combat_min_pres: f32,
     pub repair_partial_min_ratio: f32,
-    pub lv1_shooter_army_mix: [f32; 3],
 }
 
-/// Память тумана войны, веса силы и тактика миссий отряда (`balance/ai.toml`, секция `[missions]`).
+/// Память тумана войны и тактика миссий отряда (`balance/ai.toml`, секция `[missions]`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BotMissionsConfig {
     pub memory_ttl_sec: f32,
-    pub drone_power: [f32; 3],
-    pub turret_power: [f32; 3],
     pub defense_scan_extra_px: f32,
     pub siege_win_ratio_range: [f32; 2],
     pub retreat_scan_radius: f32,
@@ -548,8 +537,13 @@ impl CombatConfig {
     /// Возвращает параметры выстрела Турели в режиме `mode` на уровне `level` (`1..=3`).
     pub fn turret_level_stats(&self, mode: TurretMode, level: u8) -> &TurretModeLevelConfig {
         let spec = self.turret_mode(mode);
+        let min_level = match mode {
+            TurretMode::Autocannon => 1,
+            TurretMode::Plasma => 2,
+            TurretMode::Siege => 3,
+        };
         let idx = level
-            .saturating_sub(spec.min_level)
+            .saturating_sub(min_level)
             .min((spec.levels.len().saturating_sub(1)) as u8) as usize;
         &spec.levels[idx]
     }
@@ -584,6 +578,14 @@ impl BuildingsConfig {
         let spec = self.spec(kind);
         let index = (level.clamp(1, 3) - 1) as usize;
         &spec.levels[index]
+    }
+
+    /// Возвращает физическую массу модуля `kind` на уровне `level` (`1..=3`).
+    /// Если у уровня задана собственная `mass > 0`, берётся она; иначе — постоянная `spec.mass`.
+    pub fn mass(&self, kind: BuildingKind, level: u8) -> f32 {
+        let spec = self.spec(kind);
+        let lv = &spec.levels[(level.clamp(1, 3) - 1) as usize];
+        if lv.mass > 0.0 { lv.mass } else { spec.mass }
     }
 }
 
@@ -622,6 +624,11 @@ impl BalanceConfig {
             ai: parse_toml("ai.toml", sources.ai)?,
         })
     }
+}
+
+/// Значение по умолчанию `1.0` для множителей урона (`serde(default = "default_one")`).
+fn default_one() -> f32 {
+    1.0
 }
 
 /// Парсит один TOML-текст в целевую структуру и добавляет имя файла к тексту ошибки.

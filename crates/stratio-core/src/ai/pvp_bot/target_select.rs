@@ -57,7 +57,7 @@ pub fn pick_drone_target(
         return Some(hq.slot);
     }
 
-    let gains = ensure_cascade_cache(vb, mem, balance);
+    let gains = ensure_cascade_cache(vb, mem);
     let raiders = view
         .my_drones
         .iter()
@@ -152,7 +152,7 @@ pub fn pick_turret_focus(
             continue;
         }
 
-        let gains = ensure_cascade_cache(vb, mem, balance);
+        let gains = ensure_cascade_cache(vb, mem);
         for m in &vb.visible_modules {
             let (mx, my) = module_approx_pos(vb, m.slot, hex_size);
             let dist = (mx - base.x).hypot(my - base.y);
@@ -197,11 +197,7 @@ pub fn pick_turret_focus(
 
 /// Обновляет и возвращает кэшированный список `(SlotId, cascade_gain)` для базы `vb`.
 /// Пересчитывает 1-шаговый BFS только когда изменилось число видимых модулей (очередной снос/открытие).
-fn ensure_cascade_cache(
-    vb: &VisibleBase,
-    mem: &mut BotMemory,
-    balance: &BalanceConfig,
-) -> Vec<(SlotId, u8)> {
+fn ensure_cascade_cache(vb: &VisibleBase, mem: &mut BotMemory) -> Vec<(SlotId, u8)> {
     if !vb.center_visible || vb.visible_modules.len() < 4 {
         return Vec::new();
     }
@@ -212,13 +208,13 @@ fn ensure_cascade_cache(
     if seen.cascade_visible_count == vis_count {
         return seen.cascade_gains.clone();
     }
-    update_seen_cascade(vb, seen, balance);
+    update_seen_cascade(vb, seen);
     seen.cascade_gains.clone()
 }
 
 /// Честный 1-шаговый BFS по видимым модулям врага (повторяет правило `building/destruction.rs`,
 /// включая точные общие рёбра ромбов и повторный проход при вторичной потере Узла).
-fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceConfig) {
+fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase) {
     let hq_lv = vb.hq_level.unwrap_or(seen.hq_level);
     let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
     let all_slots: BTreeSet<SlotId> = vb.visible_modules.iter().map(|m| m.slot).collect();
@@ -235,7 +231,7 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
         .map(|m| m.slot)
         .collect();
     let base_nodes: Vec<AxialCoord> = all_node_slots.iter().map(|s| s.coord()).collect();
-    let full_open = building::compute_open_hexes(hq_lv, &base_nodes, balance);
+    let full_open = building::compute_open_hexes(hq_lv, &base_nodes);
 
     let mut gains = Vec::new();
     for m in &vb.visible_modules {
@@ -253,7 +249,7 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
                 .filter(|&&s| s != m.slot)
                 .map(|s| s.coord())
                 .collect();
-            Some(building::compute_open_hexes(hq_lv, &rem_nodes, balance))
+            Some(building::compute_open_hexes(hq_lv, &rem_nodes))
         } else {
             None
         };
@@ -277,7 +273,7 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase, balance: &BalanceC
                 .filter(|slot| alive.contains(slot))
                 .map(|s| s.coord())
                 .collect();
-            narrowed_open = Some(building::compute_open_hexes(hq_lv, &rem_nodes, balance));
+            narrowed_open = Some(building::compute_open_hexes(hq_lv, &rem_nodes));
         }
 
         let remaining_other = vb.visible_modules.len().saturating_sub(1);

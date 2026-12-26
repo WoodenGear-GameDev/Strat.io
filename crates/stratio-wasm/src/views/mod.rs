@@ -301,7 +301,7 @@ fn build_hover(s: &ClientState) -> Option<HoverSnapView> {
 
 fn build_shields(s: &ClientState) -> Vec<ShieldView> {
     let w = &s.balance.world;
-    let extra = w.shield_push_extra_radius;
+    let extra = stratio_core::collisions::SHIELD_PUSH_EXTRA_RADIUS;
     let elapsed = s.net.data.since_snapshot_sec;
     let make = |origin: (f32, f32),
                 zr: f32,

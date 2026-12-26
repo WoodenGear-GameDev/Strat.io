@@ -11,6 +11,9 @@ use super::destruction;
 use super::model::{BaseGrid, Building, ModuleState, RepairProgress};
 use super::placement;
 
+/// Минимальная длительность плавного ремонта (защитный кламп от мгновенного тика, в секундах).
+const REPAIR_MIN_DURATION_SEC: f32 = 0.6;
+
 /// Унифицированное действие игрока или бота над модулями своей базы (общий контракт сервера и WASM).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BaseAction {
@@ -143,7 +146,7 @@ pub fn check_base_action(
         BaseAction::SetBarracksMode(slot, drone_kind) => {
             let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
             if !matches!(building.state, ModuleState::Barracks { .. })
-                || building.level < balance.drones.spec(drone_kind).min_barracks_level
+                || building.level < placement::required_barracks_level(drone_kind)
             {
                 return Err(ActionError::InvalidSlot);
             }
@@ -156,7 +159,7 @@ pub fn check_base_action(
         BaseAction::SetTurretMode(slot, mode) => {
             let building = grid.buildings().get(&slot).ok_or(ActionError::InvalidSlot)?;
             if !matches!(building.state, ModuleState::Turret { .. })
-                || building.level < balance.combat.turret_mode(mode).min_level
+                || building.level < placement::required_turret_level(mode)
             {
                 return Err(ActionError::InvalidSlot);
             }
@@ -201,7 +204,7 @@ pub fn apply_base_action(
             set_barracks_mode(grid, slot, drone_kind, balance)?;
         }
         BaseAction::SetTurretMode(slot, mode) => {
-            set_turret_mode(grid, slot, mode, balance)?;
+            set_turret_mode(grid, slot, mode)?;
         }
     }
     Ok(outcome)
@@ -323,7 +326,7 @@ pub fn start_repair(
         return Err(ActionError::NotEnoughResources);
     }
     let duration = ((heal / building.max_hp) * balance.economy.repair_full_duration_sec).clamp(
-        balance.economy.repair_min_duration_sec,
+        REPAIR_MIN_DURATION_SEC,
         balance.economy.repair_full_duration_sec,
     );
     building.repair = Some(RepairProgress {
@@ -368,7 +371,7 @@ pub fn set_barracks_mode(
     let Some(building) = grid.buildings_mut().get_mut(&slot) else {
         return Err(ActionError::InvalidSlot);
     };
-    if building.level < balance.drones.spec(drone_kind).min_barracks_level {
+    if building.level < placement::required_barracks_level(drone_kind) {
         return Err(ActionError::InvalidSlot);
     }
     let ModuleState::Barracks {
@@ -380,9 +383,7 @@ pub fn set_barracks_mode(
     };
     if *b_drone != drone_kind {
         *b_drone = drone_kind;
-        let interval = balance.buildings.level(BuildingKind::Barracks, building.level).spawn_interval_sec
-            * balance.drones.spec(drone_kind).spawn_interval_mult;
-        *timer = interval;
+        *timer = balance.buildings.barracks.spawn_sec;
     }
     Ok(())
 }
@@ -392,12 +393,11 @@ pub fn set_turret_mode(
     grid: &mut BaseGrid,
     slot: SlotId,
     mode: TurretMode,
-    balance: &BalanceConfig,
 ) -> Result<(), ActionError> {
     let Some(building) = grid.buildings_mut().get_mut(&slot) else {
         return Err(ActionError::InvalidSlot);
     };
-    if building.level < balance.combat.turret_mode(mode).min_level {
+    if building.level < placement::required_turret_level(mode) {
         return Err(ActionError::InvalidSlot);
     }
     let ModuleState::Turret {

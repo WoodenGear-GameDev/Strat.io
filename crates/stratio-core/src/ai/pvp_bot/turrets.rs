@@ -2,6 +2,7 @@
 //! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`), с кулдауном `2.0` с.
 
 use crate::arena;
+use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
@@ -31,8 +32,8 @@ pub fn pick_action(
 ) -> Option<GameCommand> {
     let base = view.me;
     let tac = &balance.ai.turrets;
-    let plasma_min_lv = balance.combat.turret_mode(TurretMode::Plasma).min_level;
-    let siege_min_lv = balance.combat.turret_mode(TurretMode::Siege).min_level;
+    let plasma_min_lv = building::required_turret_level(TurretMode::Plasma);
+    let siege_min_lv = building::required_turret_level(TurretMode::Siege);
     let in_combat = base.combat.last_attacked_sec < tac.turret_combat_window_sec;
     let low_energy = in_combat && base.economy.energy() < budget.cap * tac.turret_low_energy_ratio;
 

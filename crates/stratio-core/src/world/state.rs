@@ -9,7 +9,7 @@ use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
 use crate::economy::EconomyState;
-use crate::spatial::SpatialScratch;
+use crate::spatial::{self, SpatialScratch};
 use crate::types::ParticipantKind;
 use stratio_types::RewardKind;
 
@@ -120,13 +120,16 @@ impl WorldState {
     /// и предвычисляет якорные точки спирали подсолнуха в Кольце 1.
     pub fn with_seed(balance: &BalanceConfig, match_seed: u64) -> Self {
         let w = &balance.world;
-        let spawn_anchors =
-            spawn::generate_sunflower_points(w.spawn_points_count, w.spawn_min_radius, w.spawn_max_radius);
+        let spawn_anchors = spawn::generate_sunflower_points(
+            spawn::SPAWN_POINTS_COUNT,
+            w.spawn_min_radius,
+            w.spawn_max_radius,
+        );
         let mut rng = match_seed;
         arena::next_u64(&mut rng);
         let attractors = AttractorState::new(balance);
         let crystals = CrystalState::new(balance, &mut rng);
-        let spatial = SpatialScratch::new(w.map_radius, w.spatial_cell_size);
+        let spatial = SpatialScratch::new(w.map_radius, spatial::SPATIAL_CELL_SIZE);
         Self {
             tick: 0,
             rng,

@@ -31,18 +31,25 @@ pub fn income_per_sec(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
     total
 }
 
-/// Стоимость постройки нового модуля Lv1 с экспоненциальным множителем `1.45^N`
+/// Суммарная физическая масса всех живых модулей базы.
+/// Единый источник правды для скорости движения на Движках (`movement::base_move_speed`)
+/// и стоимости Гиперпрыжка (`movement::teleport_cost`).
+pub fn total_mass(grid: &BaseGrid, balance: &BalanceConfig) -> f32 {
+    let mut total = 0.0_f32;
+    for building in grid.buildings().values() {
+        total += balance.buildings.mass(building.kind, building.level);
+    }
+    total
+}
+
+/// Стоимость постройки нового модуля Lv1 с экспоненциальным множителем `special_cost_mult^N` (`1.45^N`)
 /// для Эссенции Узлов и Движков (цена в Энергии всегда фиксирована).
 pub fn build_cost(grid: &BaseGrid, kind: BuildingKind, balance: &BalanceConfig) -> ResourceCost {
     let lv1 = balance.buildings.level(kind, 1);
     let essence = match kind {
-        BuildingKind::Node => {
-            let count = grid.count_kind(BuildingKind::Node) as i32;
-            (lv1.essence_cost * balance.buildings.node_cost_mult.powi(count)).round()
-        }
-        BuildingKind::Engine => {
-            let count = grid.count_kind(BuildingKind::Engine) as i32;
-            (lv1.essence_cost * balance.buildings.engine_cost_mult.powi(count)).round()
+        BuildingKind::Node | BuildingKind::Engine => {
+            let count = grid.count_kind(kind) as i32;
+            (lv1.essence_cost * balance.buildings.special_cost_mult.powi(count)).round()
         }
         _ => lv1.essence_cost,
     };

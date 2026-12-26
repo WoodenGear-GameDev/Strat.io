@@ -44,7 +44,7 @@ pub(crate) fn step_barracks_for_base(
         let drone_spec = balance.drones.spec(drone_kind);
         let level_spec = balance.buildings.level(BuildingKind::Barracks, level);
 
-        let spawn_interval = level_spec.spawn_interval_sec * drone_spec.spawn_interval_mult;
+        let spawn_interval = balance.buildings.barracks.spawn_sec;
         if barracks_used_supply(base.id, slot, &drones.items, balance) + drone_spec.supply_cost
             > level_spec.supply_cap
         {

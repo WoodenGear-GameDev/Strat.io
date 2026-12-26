@@ -4,10 +4,9 @@
 use std::collections::BTreeMap;
 
 use crate::arena;
-use crate::building::BaseGrid;
+use crate::building::{self, BaseGrid};
 use crate::config::BalanceConfig;
-use crate::types::{ActionError};
-use stratio_types::BuildingKind;
+use crate::types::ActionError;
 use crate::vision::{self, VisionArea};
 use crate::world::{BaseMotion, BaseShield, Drone, DroneState, PlayerBase};
 
@@ -15,6 +14,8 @@ use super::push::{self, BaseDisk};
 
 /// Минимальная дистанция стягивания патрульного дрона к центру Ядра во время зарядки.
 const TELEPORT_PULL_STOP_PX: f32 = 6.0;
+/// Скорость стягивания гарнизонных дронов в `R_dock` к Ядру во время зарядки Гиперпрыжка (`px/с`).
+const TELEPORT_PATROL_PULL_SPEED: f32 = 320.0;
 
 /// Запускает зарядку Гиперпрыжка (`1.05` с): проверяет обзор, клиренсы и Энергию,
 /// списывает цену через `EconomyState::spend_energy`, сбрасывает щит и переводит в `Teleporting`.
@@ -68,8 +69,8 @@ pub(crate) fn start_teleport(
     Ok(())
 }
 
-/// Вычисляет стоимость Гиперпрыжка в Энергии:
-/// `round(27 + combat_level_sum * 8 + dist * 0.05 + |target_r - r_eq| * 0.08)`.
+/// Вычисляет стоимость Гиперпрыжка в Энергии на единой с Движками физической массе базы:
+/// `round(total_mass * teleport_mass_cost + dist * teleport_dist_factor)`.
 pub fn teleport_cost(
     grid_data: &BaseGrid,
     from_x: f32,
@@ -78,23 +79,10 @@ pub fn teleport_cost(
     to_y: f32,
     balance: &BalanceConfig,
 ) -> f32 {
-    let mut combat_level_sum = 0.0_f32;
-    for b in grid_data.buildings().values() {
-        if b.kind == BuildingKind::Turret || b.kind == BuildingKind::Barracks {
-            combat_level_sum += b.level as f32;
-        }
-    }
-
+    let mass = building::total_mass(grid_data, balance);
     let dist = (to_x - from_x).hypot(to_y - from_y);
-    let target_r = to_x.hypot(to_y);
-    let r_eq = arena::equilibrium_radius(grid_data.hq_level(), balance);
     let w = &balance.world;
-
-    (w.teleport_base_cost
-        + combat_level_sum * w.teleport_module_cost
-        + dist * w.teleport_dist_factor
-        + (target_r - r_eq).abs() * w.teleport_ring_penalty)
-        .round()
+    (mass * w.teleport_mass_cost + dist * w.teleport_dist_factor).round()
 }
 
 /// Проверяет, допустим ли Гиперпрыжок в точку `(to_x, to_y)`:
@@ -153,9 +141,8 @@ pub(super) fn pull_patrol_for_teleport(
     r_dock: f32,
     drones: &mut [Drone],
     dt_sec: f32,
-    balance: &BalanceConfig,
 ) {
-    let step = balance.world.teleport_patrol_pull_speed * dt_sec;
+    let step = TELEPORT_PATROL_PULL_SPEED * dt_sec;
     let r_dock_sq = r_dock * r_dock;
     for d in drones {
         if d.owner_id != owner_id || d.state != DroneState::Garrison {

@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use crate::arena;
-use crate::config::BalanceConfig;
+use crate::config::{AttractorConfig, BalanceConfig};
 use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, WeaponType};
 
 // ─── Движение базы ────────────────────────────────────────────────────────────
@@ -362,7 +362,7 @@ impl CombatState {
 /// Разрушаемая PvE-структура с собственным запасом HP и 20-секундным телеграфом появления.
 pub struct Attractor {
     pub id: u32,
-    /// Индекс кольца: `0` = Кольцо 1, `1` = Кольцо 2, `2` = Кольцо 3.
+    /// Индекс кольца: `1` = Кольцо 2, `2` = Кольцо 3 (в Кольце 1 Аттракторов нет).
     pub ring: u8,
     pub x: f32,
     pub y: f32,
@@ -376,11 +376,11 @@ pub struct Attractor {
 impl Attractor {
     pub fn new(id: u32, ring: u8, x: f32, y: f32, balance: &BalanceConfig) -> Self {
         let cfg = &balance.pve.attractor;
-        let ring_idx = (ring.min(2)) as usize;
-        let max_hp = cfg.hp_by_ring[ring_idx];
+        let clamped_ring = ring.clamp(1, 2);
+        let max_hp = cfg.hp_by_ring[AttractorConfig::slot_index(clamped_ring)];
         Self {
             id,
-            ring: ring_idx as u8,
+            ring: clamped_ring,
             x,
             y,
             radius: cfg.radius,
@@ -402,11 +402,11 @@ impl Attractor {
     }
 }
 
-/// Хранилище и раздельные по кольцам таймеры спавна PvE-Аттракторов (`WorldState.attractors`).
+/// Хранилище и раздельные по кольцам (`[Кольцо 2, Кольцо 3]`) таймеры спавна PvE-Аттракторов (`WorldState.attractors`).
 pub struct AttractorState {
     pub items: Vec<Attractor>,
     pub(crate) next_id: u32,
-    pub(crate) spawn_timers_sec: [f32; 3],
+    pub(crate) spawn_timers_sec: [f32; 2],
 }
 
 impl AttractorState {
@@ -415,7 +415,7 @@ impl AttractorState {
         Self {
             items: Vec::new(),
             next_id: 1,
-            spawn_timers_sec: [delay; 3],
+            spawn_timers_sec: [delay; 2],
         }
     }
 }

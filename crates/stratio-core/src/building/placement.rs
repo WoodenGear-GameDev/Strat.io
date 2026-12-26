@@ -4,8 +4,7 @@
 //! и касаться хотя бы одного живого модуля базы по общему ребру (вершинное касание не считается).
 
 use crate::grid::{ALL_RHOMBUSES};
-use stratio_types::{AxialCoord, Rhombus};
-use stratio_types::{BuildingKind, SlotId};
+use stratio_types::{AxialCoord, BuildingKind, DroneKind, Rhombus, SlotId, TurretMode};
 
 use super::model::BaseGrid;
 
@@ -37,6 +36,24 @@ pub fn required_hq_level(kind: BuildingKind) -> u8 {
         BuildingKind::Engine => 2,
         BuildingKind::Node => 3,
         _ => 1,
+    }
+}
+
+/// Минимальный уровень Казармы для производства дрона `kind` (`1 / 2 / 3`).
+pub fn required_barracks_level(kind: DroneKind) -> u8 {
+    match kind {
+        DroneKind::Raider => 1,
+        DroneKind::Shooter => 2,
+        DroneKind::Titan => 3,
+    }
+}
+
+/// Минимальный уровень Турели для включения режима `mode` (`1 / 2 / 3`).
+pub fn required_turret_level(mode: TurretMode) -> u8 {
+    match mode {
+        TurretMode::Autocannon => 1,
+        TurretMode::Plasma => 2,
+        TurretMode::Siege => 3,
     }
 }
 

@@ -10,6 +10,8 @@ use stratio_types::SlotId;
 
 /// √3 с точностью `f32` — шаг между центрами соседних pointy-top гексов равен `√3 * hex_size`.
 const SQRT_3: f32 = 1.732_050_8;
+/// Радиус открываемых гексов вокруг живого Узла (`1` гекс → 7-гексовый диск).
+pub const NODE_HEX_RADIUS: i32 = 1;
 
 /// Радиус открытой зоны вокруг Ядра в гексах: `1` на Lv1 (7 гексов), `2` на Lv2+ (19 гексов).
 pub fn core_hex_radius(hq_level: u8) -> i32 {
@@ -66,9 +68,9 @@ pub fn zone_radius(hq_level: u8, balance: &BalanceConfig) -> f32 {
     hex_disk_radius(core_hex_radius(hq_level), balance.world.hex_size)
 }
 
-/// Физический радиус диска открытых гексов вокруг Узла (`92.89` px при `node_hex_radius = 1`).
+/// Физический радиус диска открытых гексов вокруг Узла (`92.89` px при `NODE_HEX_RADIUS = 1`).
 pub fn node_disk_radius(balance: &BalanceConfig) -> f32 {
-    hex_disk_radius(balance.buildings.node_hex_radius, balance.world.hex_size)
+    hex_disk_radius(NODE_HEX_RADIUS, balance.world.hex_size)
 }
 
 /// Радиус докинга базы `R_dock = welzl_r + dock_extra_hexes * hex_size`.

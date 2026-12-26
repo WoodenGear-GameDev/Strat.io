@@ -1,5 +1,4 @@
 # Параметры экономики: старт, продажа и ремонт (docs/architecture.md §6).
-# Числа перенесены 1-в-1 из stratio-vibe-prototype/config/balance.json.
 
 # Стартовый запас Энергии при создании базы.
 starting_energy = 90.0
@@ -8,7 +7,6 @@ starting_energy = 90.0
 sell_refund_ratio = 0.75
 essence_sell_refund_ratio = 0.5
 
-# Ремонт: цена 1 HP в Энергии, длительность полного ремонта (с) и минимальная длительность (с).
+# Ремонт: цена 1 HP в Энергии и длительность полного ремонта (с).
 repair_energy_per_hp = 0.35
 repair_full_duration_sec = 10.0
-repair_min_duration_sec = 0.6

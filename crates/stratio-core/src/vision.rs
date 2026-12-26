@@ -11,6 +11,9 @@ use crate::spatial::{QueryStamp, SpatialGrid};
 use stratio_types::BuildingKind;
 use crate::world::{Attractor, Drone, WorldState};
 
+/// Анти-попинг запас серверного тумана войны (в мировых пикселях) поверх кругов обзора.
+pub const SERVER_FOG_PAD: f32 = 36.0;
+
 /// Один круг обзора игрока (Ядро с бонусом Турелей, Узел, живой дрон или активный маяк).
 #[derive(Clone, Copy)]
 pub struct VisionArea {
@@ -114,7 +117,7 @@ pub fn collect_visible_world(
     balance: &BalanceConfig,
 ) -> Option<VisibleWorld> {
     let my_base = world.bases.get(&viewer_id)?;
-    let pad = balance.world.server_fog_pad;
+    let pad = SERVER_FOG_PAD;
 
     let mut vision = collect_player_vision(
         viewer_id,

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::arena;
 use crate::building::{self, BaseGrid};
 use crate::grid::{self, ALL_RHOMBUSES};
 use stratio_types::AxialCoord;
@@ -77,11 +78,7 @@ pub fn pick_outer_turret_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> 
 
 /// Ставит Узел на внешний гекс с разносом от уже стоящих Узлов,
 /// пропуская «глухие» слоты, которые не открывают ни одного нового гекса.
-pub fn pick_outer_node_slot(
-    grid: &BaseGrid,
-    hex_size: f32,
-    node_hex_radius: i32,
-) -> Option<SlotId> {
+pub fn pick_outer_node_slot(grid: &BaseGrid, hex_size: f32) -> Option<SlotId> {
     let existing = collect_kind_positions(grid, BuildingKind::Node, hex_size);
     let mut best: Option<SlotCandidate> = None;
 
@@ -90,7 +87,7 @@ pub fn pick_outer_node_slot(
         if !building::can_place(grid, slot, BuildingKind::Node) {
             continue;
         }
-        let new_open = count_new_open_hexes(grid, coord, node_hex_radius);
+        let new_open = count_new_open_hexes(grid, coord);
         if new_open == 0 {
             continue;
         }
@@ -179,7 +176,6 @@ pub fn pick_safe_sell_slot_for_full_hex(
     grid: &BaseGrid,
     desired_kind: BuildingKind,
     turret_share: f32,
-    node_hex_radius: i32,
 ) -> Option<SlotId> {
     let mut best: Option<SlotCandidate> = None;
 
@@ -198,7 +194,7 @@ pub fn pick_safe_sell_slot_for_full_hex(
             }
         }
         let new_open = if desired_kind == BuildingKind::Node {
-            let count = count_new_open_hexes(grid, slot.coord(), node_hex_radius);
+            let count = count_new_open_hexes(grid, slot.coord());
             if count == 0 {
                 continue;
             }
@@ -228,10 +224,10 @@ pub fn pick_safe_sell_slot_for_full_hex(
 }
 
 /// Считает, сколько новых гексов (ещё не входящих в `grid.open_hexes()`)
-/// откроет Узел, поставленный в `coord` с радиусом `node_hex_radius`.
-fn count_new_open_hexes(grid: &BaseGrid, coord: AxialCoord, node_hex_radius: i32) -> usize {
+/// откроет Узел, поставленный в `coord` с радиусом `arena::NODE_HEX_RADIUS`.
+fn count_new_open_hexes(grid: &BaseGrid, coord: AxialCoord) -> usize {
     let mut disk = BTreeSet::new();
-    grid::insert_hex_disk(coord, node_hex_radius, &mut disk);
+    grid::insert_hex_disk(coord, arena::NODE_HEX_RADIUS, &mut disk);
     disk.iter()
         .filter(|hex| !grid.open_hexes().contains(hex))
         .count()

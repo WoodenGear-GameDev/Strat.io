@@ -235,11 +235,8 @@ pub fn pick_action(
         let node_cost = building::build_cost(&base.grid, BuildingKind::Node, balance);
         if node_cost.energy <= max_spendable
             && base.economy.essence() >= node_cost.essence
-            && let Some(slot) = placement::pick_outer_node_slot(
-                &base.grid,
-                balance.world.hex_size,
-                balance.buildings.node_hex_radius,
-            )
+            && let Some(slot) =
+                placement::pick_outer_node_slot(&base.grid, balance.world.hex_size)
         {
             let scarcity = (cfg.node_build_max_free_hexes + 1 - free_full_hexes) as f32 * 0.7;
             let score = (1.2 + scarcity) * (0.5 + ch.expand_drive);
@@ -379,7 +376,6 @@ pub fn pick_action(
                 &base.grid,
                 desired_kind,
                 arch.role.turret_share,
-                balance.buildings.node_hex_radius,
             )
         {
             mem.pending_replace = Some(PendingReplace {

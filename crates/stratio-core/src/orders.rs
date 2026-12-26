@@ -22,7 +22,7 @@ fn resolve_focus_target(
     allow_shielded: bool,
     balance: &BalanceConfig,
 ) -> Option<(f32, f32)> {
-    let pad = balance.world.server_fog_pad;
+    let pad = vision::SERVER_FOG_PAD;
     let hex_size = balance.world.hex_size;
 
     match target_ref {

@@ -27,6 +27,8 @@ use views::{ArenaConfigView, FrameView, MinimapView};
 
 const MAX_FRAME_DT_SEC: f32 = 0.1;
 const BRUSH_STEP_HEX_MULT: f32 = 0.45;
+/// Скорость ручного пана камеры с клавиатуры (`WASD` / Стрелки) в экранных пикселях/сек.
+const CAMERA_WASD_SPEED: f32 = 650.0;
 
 /// Компактная диагностическая сводка сети, сервера и клиента для скрытого оверлея `?dbg=1`.
 #[derive(tsify_next::Tsify, serde::Serialize)]
@@ -217,7 +219,7 @@ impl ClientApp {
         }
 
         if let Some((dx, dy)) = self.s.controls.move_direction() {
-            let step = self.s.balance.world.camera_wasd_speed * dt;
+            let step = CAMERA_WASD_SPEED * dt;
             self.s.camera.pan_by_screen(-dx * step, -dy * step);
         }
         self.s.camera.step_follow(dt, self.s.my_render_origin());

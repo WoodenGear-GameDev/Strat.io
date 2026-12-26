@@ -1,20 +1,23 @@
 //! Единый калькулятор боевой мощи PvP-бота (без привязки к «я / враг»):
 //! сила отдельных дронов/групп и единая оценка «всех зубов» базы (`base_defense_power`).
+//! Веса дронов и Турелей вычисляются автоматически из реальных `hp`, `dps` и `range` в `BalanceConfig`
+//! (нормировка к Рейдеру = `1.0`), без ручных теневых массивов в `balance/ai.toml`.
 
 use crate::arena;
 use crate::config::BalanceConfig;
-use stratio_types::DroneKind;
+use stratio_types::{BuildingKind, DroneKind, TurretMode};
 
 use super::perception::{BotView, Point, VisibleDrone};
 
-/// Вес боевой мощи одного дрона из `balance/ai.toml` (`[missions].drone_power`).
+/// Масштаб бонуса дальнобойности (`1 + range / 300`): учитывает преимущество первого залпа
+/// и бесплатного размена на дистанции для Стрелков и Турелей.
+const RANGED_POWER_SCALE_PX: f32 = 300.0;
+
+/// Боевая мощь одного дрона `kind`, вычисленная из `balance/drones.toml` (Рейдер = `1.0`).
 pub fn drone_power(kind: DroneKind, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.missions.drone_power;
-    match kind {
-        DroneKind::Raider => p[0],
-        DroneKind::Shooter => p[1],
-        DroneKind::Titan => p[2],
-    }
+    let spec = balance.drones.spec(kind);
+    let dps = spec.damage / spec.attack_cooldown_sec.max(0.05);
+    raw_combat_power(spec.hp, dps, spec.range) / raider_base_power(balance)
 }
 
 /// Суммарная боевая мощь списка дронов.
@@ -36,11 +39,13 @@ pub fn drones_power_near(
         .sum()
 }
 
-/// Вес боевой мощи одной Турели уровня `level` из `balance/ai.toml` (`[missions].turret_power`).
+/// Боевая мощь одной Турели уровня `level`, вычисленная из `buildings.toml` и `combat.toml`
+/// (по базовому режиму `Autocannon`, нормированная к Рейдеру = `1.0`).
 pub fn turret_power(level: u8, balance: &BalanceConfig) -> f32 {
-    let p = balance.ai.missions.turret_power;
-    let idx = (level.saturating_sub(1) as usize).min(p.len() - 1);
-    p[idx]
+    let hp = balance.buildings.level(BuildingKind::Turret, level).hp;
+    let stats = balance.combat.turret_level_stats(TurretMode::Autocannon, level);
+    let dps = stats.damage * stats.fire_rate;
+    raw_combat_power(hp, dps, stats.range) / raider_base_power(balance)
 }
 
 /// Единая оценка «всех зубов» любой базы (турели + защитные дроны рядом + базовый вес Ядра).
@@ -67,4 +72,16 @@ pub fn my_base_defense(view: &BotView<'_>, balance: &BalanceConfig) -> f32 {
     };
     let nearby_drones = drones_power_near(&view.my_drones, my_pos, def_r, balance);
     base_defense_power(turret_sum, nearby_drones, hq_lv)
+}
+
+/// Интегральная боевая мощь юнита по закону Ланчестера `sqrt(hp * dps)` с бонусом дальности.
+fn raw_combat_power(hp: f32, dps: f32, range: f32) -> f32 {
+    (hp * dps).max(0.0).sqrt() * (1.0 + range / RANGED_POWER_SCALE_PX)
+}
+
+/// Базовая сырая мощь одного Рейдера для нормировки шкалы силы (`Raider = 1.0`).
+fn raider_base_power(balance: &BalanceConfig) -> f32 {
+    let r = &balance.drones.raider;
+    let dps = r.damage / r.attack_cooldown_sec.max(0.05);
+    raw_combat_power(r.hp, dps, r.range).max(1.0)
 }

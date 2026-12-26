@@ -91,7 +91,7 @@ pub fn build_base_overlays(s: &ClientState) -> Vec<BaseOverlayView> {
                 _ => {}
             }
         }
-        let open = building::compute_open_hexes(hq_level, &nodes, &s.balance);
+        let open = building::compute_open_hexes(hq_level, &nodes);
         overlays.push(build_one_overlay(
             OverlayMeta {
                 player_id: other.player_id,
@@ -115,7 +115,7 @@ pub fn node_preview_new_hexes(s: &ClientState, center: AxialCoord) -> Vec<f32> {
     let hex_size = s.balance.world.hex_size;
     let origin = s.my_render_origin();
     let mut disk = BTreeSet::new();
-    grid::insert_hex_disk(center, s.balance.buildings.node_hex_radius, &mut disk);
+    grid::insert_hex_disk(center, arena::NODE_HEX_RADIUS, &mut disk);
 
     let mut out = Vec::new();
     for coord in disk {

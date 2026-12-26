@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use crate::arena;
-use crate::config::BalanceConfig;
+use crate::config::{AttractorConfig, BalanceConfig};
 use crate::world::{Attractor, AttractorState, PlayerBase};
 
 const SPAWN_CANDIDATES: usize = 16;
@@ -21,23 +21,23 @@ pub(crate) fn step_attractors(
     }
 
     let max_by_ring = balance.pve.attractor.max_by_ring;
-    let mut count_in_ring = [0usize; 3];
+    let mut count_in_ring = [0usize; 2];
     for attr in &attractors.items {
-        count_in_ring[(attr.ring.min(2)) as usize] += 1;
+        count_in_ring[AttractorConfig::slot_index(attr.ring)] += 1;
     }
 
-    // Раздельные таймеры по кольцам: занятые слоты Кольца 3 не замораживают спавн в Кольце 2.
-    let mut ready_rings = Vec::new();
-    for r in 0..3 {
-        if count_in_ring[r] >= max_by_ring[r] {
+    // Раздельные таймеры для Кольца 2 (слот 0, `ring = 1`) и Кольца 3 (слот 1, `ring = 2`).
+    let mut ready_slots = Vec::new();
+    for slot in 0..2 {
+        if count_in_ring[slot] >= max_by_ring[slot] {
             continue;
         }
-        attractors.spawn_timers_sec[r] -= dt_sec;
-        if attractors.spawn_timers_sec[r] <= 0.0 {
-            ready_rings.push(r as u8);
+        attractors.spawn_timers_sec[slot] -= dt_sec;
+        if attractors.spawn_timers_sec[slot] <= 0.0 {
+            ready_slots.push(slot);
         }
     }
-    if ready_rings.is_empty() {
+    if ready_slots.is_empty() {
         return;
     }
 
@@ -45,7 +45,8 @@ pub(crate) fn step_attractors(
     occupied.extend(bases.values().map(|b| (b.x, b.y)));
     occupied.extend(attractors.items.iter().map(|a| (a.x, a.y)));
 
-    for ring in ready_rings {
+    for slot in ready_slots {
+        let ring = (slot + 1) as u8;
         let (min_r, max_r) = ring_radial_bounds(ring, balance);
         let (x, y) = arena::best_of_k_in_annulus(
             min_r,
@@ -62,7 +63,7 @@ pub(crate) fn step_attractors(
         attractors.next_id += 1;
         attractors.items.push(Attractor::new(id, ring, x, y, balance));
         occupied.push((x, y));
-        attractors.spawn_timers_sec[ring as usize] = balance.pve.attractor.spawn_interval_sec;
+        attractors.spawn_timers_sec[slot] = balance.pve.attractor.spawn_interval_sec;
     }
 }
 
@@ -87,9 +88,9 @@ pub(crate) fn apply_attractor_damage(
 fn ring_radial_bounds(ring: u8, balance: &BalanceConfig) -> (f32, f32) {
     let w = &balance.world;
     let pad = balance.pve.attractor.border_margin + balance.pve.attractor.radius;
-    match ring {
-        0 => (w.spawn_min_radius, (w.ring1_radius - pad).max(w.spawn_min_radius)),
-        1 => (w.ring1_radius + pad, (w.ring2_radius - pad).max(w.ring1_radius + pad)),
-        _ => (w.ring2_radius + pad, (w.map_radius - pad).max(w.ring2_radius + pad)),
+    if ring <= 1 {
+        (w.ring1_radius + pad, (w.ring2_radius - pad).max(w.ring1_radius + pad))
+    } else {
+        (w.ring2_radius + pad, (w.map_radius - pad).max(w.ring2_radius + pad))
     }
 }

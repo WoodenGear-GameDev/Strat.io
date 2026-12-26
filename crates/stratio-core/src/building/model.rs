@@ -64,14 +64,10 @@ impl Building {
         balance: &BalanceConfig,
     ) -> Self {
         let state = match kind {
-            BuildingKind::Barracks => {
-                let b_spec = balance.buildings.level(BuildingKind::Barracks, 1);
-                let d_spec = balance.drones.spec(DroneKind::Raider);
-                ModuleState::Barracks {
-                    drone: DroneKind::Raider,
-                    spawn_timer_sec: b_spec.spawn_interval_sec * d_spec.spawn_interval_mult,
-                }
-            }
+            BuildingKind::Barracks => ModuleState::Barracks {
+                drone: DroneKind::Raider,
+                spawn_timer_sec: balance.buildings.barracks.spawn_sec,
+            },
             BuildingKind::Turret => ModuleState::Turret {
                 mode: TurretMode::Autocannon,
                 cooldown_sec: 0.0,
@@ -243,7 +239,7 @@ impl BaseGrid {
             .iter()
             .filter_map(|(&slot, b)| (b.kind == BuildingKind::Node).then_some(slot.coord()))
             .collect();
-        self.open_hexes = compute_open_hexes(self.hq_level(), &nodes, balance);
+        self.open_hexes = compute_open_hexes(self.hq_level(), &nodes);
         self.welzl = grid::open_hexes_enclosing_circle(&self.open_hexes, balance.world.hex_size);
     }
 
@@ -284,17 +280,12 @@ impl BaseGrid {
 }
 
 /// Вычисляет множество открытых гексов базы по уровню Ядра и координатам всех живых Узлов.
-pub fn compute_open_hexes(
-    hq_level: u8,
-    node_coords: &[AxialCoord],
-    balance: &BalanceConfig,
-) -> BTreeSet<AxialCoord> {
+pub fn compute_open_hexes(hq_level: u8, node_coords: &[AxialCoord]) -> BTreeSet<AxialCoord> {
     let mut open = BTreeSet::new();
     let center = AxialCoord { q: 0, r: 0 };
     grid::insert_hex_disk(center, arena::core_hex_radius(hq_level), &mut open);
-    let node_radius = balance.buildings.node_hex_radius;
     for &coord in node_coords {
-        grid::insert_hex_disk(coord, node_radius, &mut open);
+        grid::insert_hex_disk(coord, arena::NODE_HEX_RADIUS, &mut open);
     }
     open
 }

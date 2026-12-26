@@ -1,6 +1,7 @@
 //! Периодическая адаптация типов дронов в Казармах PvP-бота (`SetBarracksMode`)
 //! под профиль архетипа `arch.role.army_mix` и память разведки `mem.seen_bases`.
 
+use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use stratio_types::{DroneKind, SlotId};
@@ -49,7 +50,7 @@ pub fn pick_action(
     // первыми закрывали квоту Титанов, а не переводились на Рейдеров/Стрелков.
     barracks.sort_by(|a, b| b.level.cmp(&a.level));
 
-    let mut mix = adapted_army_mix(view, mem, arch, &barracks, balance);
+    let mut mix = adapted_army_mix(view, mem, arch);
     let mix_sum = (mix[0] + mix[1] + mix[2]).max(0.01);
     mix = [mix[0] / mix_sum, mix[1] / mix_sum, mix[2] / mix_sum];
 
@@ -60,17 +61,17 @@ pub fn pick_action(
         (
             DroneKind::Titan,
             2usize,
-            balance.drones.spec(DroneKind::Titan).min_barracks_level,
+            building::required_barracks_level(DroneKind::Titan),
         ),
         (
             DroneKind::Shooter,
             1usize,
-            balance.drones.spec(DroneKind::Shooter).min_barracks_level,
+            building::required_barracks_level(DroneKind::Shooter),
         ),
         (
             DroneKind::Raider,
             0usize,
-            balance.drones.spec(DroneKind::Raider).min_barracks_level,
+            building::required_barracks_level(DroneKind::Raider),
         ),
     ];
 
@@ -113,14 +114,7 @@ fn adapted_army_mix(
     view: &BotView<'_>,
     mem: &BotMemory,
     arch: &BotArchetypeConfig,
-    barracks: &[BarracksEntry],
-    balance: &BalanceConfig,
 ) -> [f32; 3] {
-    let shooter_min_lv = balance.drones.spec(DroneKind::Shooter).min_barracks_level;
-    if view.me.grid.hq_level() == 1 && barracks.iter().any(|b| b.level >= shooter_min_lv) {
-        return balance.ai.base_build.lv1_shooter_army_mix;
-    }
-
     let mut mix = arch.role.army_mix;
     // Турели суммируем по памяти `seen_bases` (40 с), чтобы Казармы не мигали при уходе врага на край тумана.
     let seen_turrets: usize = mem.seen_bases.values().map(|s| s.turret_count).sum();

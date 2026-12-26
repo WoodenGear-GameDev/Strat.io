@@ -5,7 +5,7 @@
 
 use stratio_core::BalanceConfig;
 use stratio_core::arena;
-use stratio_core::spatial::{QueryStamp, SpatialGrid};
+use stratio_core::spatial::{self, QueryStamp, SpatialGrid};
 use stratio_core::vision;
 use stratio_core::world::{BaseMotion, PlayerBase, WorldState};
 use stratio_protocol::{
@@ -51,13 +51,13 @@ pub fn collect_global_markers(world: &WorldState, balance: &BalanceConfig) -> Gl
         .collect();
 
     let mut drone_grid =
-        SpatialGrid::new(balance.world.map_radius, balance.world.spatial_cell_size);
+        SpatialGrid::new(balance.world.map_radius, spatial::SPATIAL_CELL_SIZE);
     for (idx, d) in world.drones.items.iter().enumerate() {
         drone_grid.insert(idx, d.x, d.y, 0.0);
     }
 
     let mut crystal_grid =
-        SpatialGrid::new(balance.world.map_radius, balance.world.spatial_cell_size);
+        SpatialGrid::new(balance.world.map_radius, spatial::SPATIAL_CELL_SIZE);
     for (idx, c) in world.crystals.items.iter().enumerate() {
         if c.hp > 0.0 {
             crystal_grid.insert(idx, c.x, c.y, c.radius);
@@ -83,7 +83,7 @@ pub fn build_player_snapshot(
     balance: &BalanceConfig,
 ) -> Option<WorldSnapshot> {
     let my_base = world.bases.get(&player_id)?;
-    let pad = balance.world.server_fog_pad;
+    let pad = vision::SERVER_FOG_PAD;
     let visible = vision::collect_visible_world(
         player_id,
         world,

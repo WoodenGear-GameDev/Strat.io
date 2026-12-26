@@ -6,7 +6,6 @@ use crate::building;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::movement;
 use crate::world::PlayerBase;
-use stratio_types::BuildingKind;
 
 /// Снимок энергетического бюджета базы на текущий цикл решения (считается 1 раз и передаётся в подмодули).
 #[derive(Clone, Copy)]
@@ -89,11 +88,13 @@ pub fn estimate_energy_drain(
 ) -> f32 {
     let cfg = &balance.ai.base_build;
     let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
+    let spawn_sec = balance.buildings.barracks.spawn_sec;
     for b in base.grid.buildings().values() {
         if let Some(drone_kind) = b.barracks_drone() {
-            let b_spec = balance.buildings.level(BuildingKind::Barracks, b.level);
             let d_spec = balance.drones.spec(drone_kind);
-            let interval = (b_spec.spawn_interval_sec * d_spec.spawn_interval_mult).max(0.2);
+            // При едином шаге `spawn_sec` реальный оборот Казармы ограничивается `supply_cost` дрона
+            // (`1 / 2 / 3`), поэтому не переоцениваем расход Энергии Казармы Титанов.
+            let interval = (spawn_sec * (d_spec.supply_cost as f32)).max(0.2);
             drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
         }
     }

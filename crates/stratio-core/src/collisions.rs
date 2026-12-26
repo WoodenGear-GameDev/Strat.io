@@ -10,6 +10,8 @@ use crate::movement;
 use crate::spatial::{Collider, ColliderKind, SpatialScratch};
 use crate::world::{Attractor, Crystal, Drone, PlayerBase};
 
+/// Дополнительный радиус отталкивающего щита базы сверх `zone_radius` (`px`).
+pub const SHIELD_PUSH_EXTRA_RADIUS: f32 = 18.0;
 /// Интенсивность мягкого расталкивания дронов и кристаллов (`1/с`).
 const SEPARATION_PUSH_PER_SEC: f32 = 6.0;
 /// Максимальная скорость плавного выталкивания кристалла из-под диска базы или Аттрактора (`px/с`).
@@ -109,7 +111,7 @@ pub(crate) fn resolve_unit_collisions(
     }
 
     let hex_size = balance.world.hex_size;
-    let shield_extra = balance.world.shield_push_extra_radius + SHIELD_PUSH_EPS_PX;
+    let shield_extra = SHIELD_PUSH_EXTRA_RADIUS + SHIELD_PUSH_EPS_PX;
     scratch.collider_items.clear();
 
     // 1. Динамичные объекты: дроны и кристаллы.
