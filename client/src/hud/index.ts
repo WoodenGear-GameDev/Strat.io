@@ -145,9 +145,6 @@ function bindSafeConfirmClick(btn: HTMLButtonElement, onClick: () => void): () =
   btn.addEventListener("pointercancel", () => {
     armed = false;
   });
-  btn.addEventListener("pointerleave", () => {
-    armed = false;
-  });
   btn.addEventListener("click", (event) => {
     if (!armed && event.detail !== 0) {
       return;
