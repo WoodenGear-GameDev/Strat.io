@@ -46,7 +46,9 @@ gen_stop_energy_ratio = 0.80
 repair_hp_range = [0.45, 0.88]
 # Ворота апгрейда Ядра, резервирование Эссенции, ранний анлок Стрелков и ворота Движков.
 hq_lv2_buildings_range = [2, 6]
+hq_lv2_min_energy = 220.0
 hq_lv3_buildings_range = [4, 10]
+hq_emergency_shield_hp = 0.50
 hq_essence_reserve_tech_rush = 0.65
 hq_essence_reserve_ratio = 0.55
 early_shooter_save_ratio = 0.65
@@ -152,8 +154,8 @@ sniper_raider_ranks = { generator = 0, node = 1, engine = 2, barracks = 3, turre
 [[archetypes]]
 id = "turret_dropper"
 weight = 1.0
-role = { turret_share = 0.74, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 6.0, uses_reinforce = false, prefer_border_camp = false, prefer_node_snipe = false }
-character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.78, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.75, opportunism = 0.65, risk_tolerance = 0.75 }
+role = { turret_share = 0.74, target_speed = 140.0, army_mix = [0.35, 0.55, 0.10], turret_reserve_sec = 6.0, uses_reinforce = true, prefer_border_camp = false, prefer_node_snipe = false }
+character = { expand_drive = 0.55, upgrade_drive = 0.75, greed = 0.78, mobility_drive = 0.90, tech_rush = 0.60, aggression = 0.85, preservation = 0.75, opportunism = 0.65, risk_tolerance = 0.65 }
 
 [[archetypes]]
 id = "swarm_siege"

@@ -174,6 +174,10 @@ pub fn step(
         };
 
         let pick_base = |mem: &mut BotMemory, rng: &mut u64| {
+            // Экстренный апгрейд Ядра ради 15-секундного щита приоритетнее побега и паузы ТП.
+            if let Some(cmd) = builder::pick_emergency_hq_upgrade(base, balance) {
+                return Some((FocusArea::Base, cmd, false));
+            }
             positioning::update_goal(&view, mem, arch, balance);
             if let Some(cmd) =
                 mobility::step_towards_goal(&view, mem, &budget, true, rng, balance)
