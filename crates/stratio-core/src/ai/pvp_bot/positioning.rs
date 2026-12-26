@@ -148,10 +148,13 @@ fn evaluate_threat(
     let scan_r = my_zr + tac.escape_stronger_scan_extra_px;
     let under_fire = base.combat.last_attacked_sec < tac.attack_tp_calm_sec;
 
+    let threat_r = tac.threat_power_mult_range;
+    let threat_mult = threat_r[1] - (threat_r[1] - threat_r[0]) * arch.character.preservation;
+
     let stronger_base = view.visible_bases.iter().find(|vb| {
         !vb.has_shield
             && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= scan_r
-            && vb.visible_defense_power > my_defense * tac.attack_tp_power_mult_range[1]
+            && vb.visible_defense_power > my_defense * threat_mult
     });
 
     let my_pos = Point {
@@ -171,7 +174,7 @@ fn evaluate_threat(
         .map(|d| d.pos);
 
     let overwhelmed_by_drones =
-        under_fire && enemy_drone_power > my_defense.max(1.0) * tac.attack_tp_power_mult_range[1];
+        under_fire && enemy_drone_power > my_defense.max(1.0) * threat_mult;
 
     let effective_hp = hq_ratio.min(mem.combat_retained_ratio);
     let sharp_breakdown = under_fire
@@ -200,7 +203,7 @@ fn evaluate_threat(
 
     // Умеренная угроза: не паникуем (ТП не жжём), но кайтим на Движках, если они быстрые.
     if speed >= tac.kite_min_speed
-        && let Some(threat_pos) = find_kite_threat(view, my_defense, my_zr, speed, arch, balance)
+        && let Some(threat_pos) = find_kite_threat(view, my_defense, my_zr, arch, balance)
     {
         return Some(ThreatAssessment {
             threat_pos,
@@ -216,30 +219,30 @@ fn find_kite_threat(
     view: &BotView<'_>,
     my_defense: f32,
     my_zr: f32,
-    speed: f32,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> Option<Point> {
     let base = view.me;
     let tac = &balance.ai.mobility;
+    let pres = arch.character.preservation;
+    let base_r = tac.kite_threat_base_extra_range;
+    let base_scan_r = my_zr + base_r[0] + (base_r[1] - base_r[0]) * pres;
     for vb in &view.visible_bases {
         if !vb.has_shield
-            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y)
-                <= my_zr + tac.kite_threat_base_extra_px
+            && (vb.pos.x - base.x).hypot(vb.pos.y - base.y) <= base_scan_r
             && vb.visible_defense_power > my_defense
         {
             return Some(vb.pos);
         }
     }
-    if speed >= 120.0 || arch.character.preservation >= 0.40 {
-        for d in &view.enemy_drones {
-            if (d.pos.x - base.x).hypot(d.pos.y - base.y)
-                <= my_zr + tac.kite_threat_drone_extra_px
-                && (d.kind == DroneKind::Titan
-                    || base.combat.last_attacked_sec < tac.attack_tp_calm_sec)
-            {
-                return Some(d.pos);
-            }
+    let drone_r = tac.kite_threat_drone_extra_range;
+    let drone_scan_r = my_zr + drone_r[0] + (drone_r[1] - drone_r[0]) * pres;
+    for d in &view.enemy_drones {
+        if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= drone_scan_r
+            && (d.kind == DroneKind::Titan
+                || base.combat.last_attacked_sec < tac.attack_tp_calm_sec)
+        {
+            return Some(d.pos);
         }
     }
     None
@@ -361,11 +364,8 @@ fn pick_attack_base_goal(
 ) -> Option<BaseMoveGoal> {
     let base = view.me;
     let tac = &balance.ai.mobility;
-    let power_mult = if arch.role.turret_share >= 0.80 {
-        tac.attack_tp_power_mult_range[0]
-    } else {
-        tac.attack_move_power_mult
-    };
+    let atk_r = tac.attack_base_power_mult_range;
+    let power_mult = atk_r[1] - (atk_r[1] - atk_r[0]) * arch.character.aggression;
 
     let mut best_enemy: Option<&VisibleBase> = None;
     let mut best_dist = f32::INFINITY;

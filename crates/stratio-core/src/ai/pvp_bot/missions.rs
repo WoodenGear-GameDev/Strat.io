@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use std::f32::consts::TAU;
 
 use crate::arena;
+use crate::building;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::drone;
-use stratio_types::{DroneKind, OrderTarget, StaticTargetRef, TargetSlot};
+use stratio_types::{OrderTarget, StaticTargetRef, TargetSlot};
 use crate::world::{PlayerBase, SquadOrder};
 
 use super::memory::BotMemory;
@@ -173,33 +174,41 @@ fn evaluate_best_mission(
     let in_field = view.my_drones.iter().any(|d| d.state.is_squad());
     let wave_ready = used_supply >= min_wave_supply || (in_field && used_supply >= 2);
     let my_power = power::drones_power(&view.my_drones, balance);
-    let has_ranged = view.my_drones.iter().any(|d| d.kind != DroneKind::Raider);
 
     let mut best = MissionChoice {
         mission: SquadMission::Rally,
         score: RALLY_MISSION_SCORE,
     };
-    if !mem.combat_ready && !in_field {
+    let (hp_sum, max_hp_sum) = base
+        .grid
+        .buildings()
+        .values()
+        .fold((0.0_f32, 0.0_f32), |(hp, max_hp), b| {
+            (hp + b.hp, max_hp + b.max_hp)
+        });
+    let hp_ratio = if max_hp_sum > 0.0 {
+        hp_sum / max_hp_sum
+    } else {
+        1.0
+    };
+    let cap = building::energy_cap(&base.grid, balance).max(1.0);
+    let energy_ratio = base.economy.energy() / cap;
+
+    let can_fight = mem.combat_ready || in_field;
+    let base_healthy = hp_ratio >= balance.ai.pacing.combat_ready_enter_hp;
+    // Если база побита и отряд дома — держим `Rally` на оборону; при целой базе и пустом баке
+    // боевые вылеты закрыты, но безопасный сбор ближайших кристаллов остаётся открыт.
+    if !can_fight && !base_healthy {
         return best;
     }
 
-    // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа).
+    // A. `ContestBeacon` (активный Аттрактор или `<= 15` с телеграфа; только с `HQ Lv2+`,
+    // так как в Кольце 1 Аттракторов нет, а Рейдерам Lv1 невыгодно лететь в Кольцо 2).
     let min_border = arena::min_ring_border(hq_lv, balance);
     let max_depth = max_inner_ring_depth(arch, balance);
-    let shooter_supply = balance.drones.shooter.supply_cost as usize;
-    // При `!has_ranged` все живые дроны — Рейдеры (`supply_cost = 1`), поэтому `len()` равен занятому supply.
-    // Если свободного места под Стрелка уже нет, разрешаем Lv1-боту бить целый Аттрактор Рейдерами.
-    let raiders_blocked_cap = !has_ranged && view.my_drones.len() + shooter_supply > supply_cap;
-    if wave_ready {
+    if can_fight && wave_ready && hq_lv >= 2 {
         for attr in &view.attractors {
             if attr.telegraph_remaining_sec > tac.beacon_telegraph_lead_sec {
-                continue;
-            }
-            if hq_lv == 1
-                && !has_ranged
-                && !raiders_blocked_cap
-                && attr.hp_ratio >= tac.beacon_lv1_min_damaged_hp
-            {
                 continue;
             }
             // Не выбираем Аттрактор глубже порога отзыва в нижнем кольце, чтобы не гонять отряд туда-сюда.
@@ -208,7 +217,7 @@ fn evaluate_best_mission(
                 continue;
             }
             let dist = (attr.pos.x - base.x).hypot(attr.pos.y - base.y);
-            let ring_ok = hq_lv > attr.ring || attr.ring + 1 == hq_lv;
+            let ring_ok = hq_lv > attr.ring;
             if !ring_ok && dist > tac.beacon_cross_ring_max_dist {
                 continue;
             }
@@ -225,7 +234,7 @@ fn evaluate_best_mission(
     }
 
     // B. `SiegeBase` (осада видимой базы противника без щита).
-    if wave_ready && my_power > 0.0 {
+    if can_fight && wave_ready && my_power > 0.0 {
         let w_range = tac.siege_win_ratio_range;
         let win_threshold = w_range[1] - (w_range[1] - w_range[0]) * ch.aggression;
 
@@ -256,16 +265,27 @@ fn evaluate_best_mission(
     }
 
     // C. `HarvestCrystal` — сбор ближайшего видимого золотого кристалла (особенно выгодного крупного).
+    // Ценность растёт при голоде по энергии и высокой жадности `greed`, а бонус крупного считается из `pve.toml`.
     if !view.my_drones.is_empty() && !view.crystals.is_empty() {
-        let min_border = arena::min_ring_border(hq_lv, balance);
+        let energy_need = (1.0 - energy_ratio).clamp(0.0, 1.0);
+        let hunger = (energy_need + ch.greed) * 0.5;
+        let r = tac.crystal_score_range;
+        let base_value = r[0] + (r[1] - r[0]) * hunger;
+        let crystal_cfg = &balance.pve.crystal;
+        let large_mult = (crystal_cfg.large_energy / crystal_cfg.small_energy.max(1.0)).sqrt();
+
         let origin = squad_centroid(&view.my_drones, base);
         for c in &view.crystals {
             if min_border > 0.0 && c.pos.x.hypot(c.pos.y) < min_border {
                 continue;
             }
             let dist = (c.pos.x - origin.x).hypot(c.pos.y - origin.y);
-            let value = if c.is_large { 2.5 } else { 1.9 };
-            let score = value / (1.0 + dist / 600.0);
+            let value = if c.is_large {
+                base_value * large_mult
+            } else {
+                base_value
+            };
+            let score = value / (1.0 + dist / 1000.0);
             if score > best.score {
                 best = MissionChoice {
                     mission: SquadMission::HarvestCrystal { crystal_id: c.id },
@@ -276,7 +296,11 @@ fn evaluate_best_mission(
     }
 
     // D. `Scout` — если армия есть, но более выгодной цели не видно.
-    let can_scout = wave_ready || (arch.role.turret_share >= 0.70 && !view.my_drones.is_empty());
+    // Чем выше `turret_share` (базу держат турели, а дроны нужны как «глаза»), тем меньшего отряда хватает для разведки.
+    let scout_min_supply = ((min_wave_supply as f32) * (1.0 - arch.role.turret_share))
+        .round()
+        .max(1.0) as usize;
+    let can_scout = can_fight && (wave_ready || used_supply >= scout_min_supply);
     if can_scout && best.score < 1.6 {
         best = MissionChoice {
             mission: SquadMission::Scout,
@@ -484,9 +508,19 @@ fn pick_scout_point(
         r >= min_r && r <= max_r
     };
 
-    if arch.character.opportunism >= 0.55
-        && let Some(&spot) = view.red_fog.iter().find(|p| in_my_ring(p))
-    {
+    let base = view.me;
+    let max_dist = balance.ai.missions.red_fog_scout_max_dist * arch.character.opportunism;
+    let nearest_fog = view
+        .red_fog
+        .iter()
+        .copied()
+        .filter(|p| in_my_ring(p) && (p.x - base.x).hypot(p.y - base.y) <= max_dist)
+        .min_by(|a, b| {
+            let da = (a.x - base.x).hypot(a.y - base.y);
+            let db = (b.x - base.x).hypot(b.y - base.y);
+            da.total_cmp(&db)
+        });
+    if let Some(spot) = nearest_fog {
         return spot;
     }
 

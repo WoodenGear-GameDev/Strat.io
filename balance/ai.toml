@@ -32,13 +32,13 @@ urgent_return_to_base_sec = 0.25
 # Реалистичный энергобаланс (duty cycle): ожидаемая загрузка Турелей и Казарм.
 turret_duty_cycle = 0.48
 barracks_duty_cycle = 0.38
+income_margin_range = [1.05, 1.40]
 # Боевой резерв энергии (потолок доли бака, множитель вне боя, резерв под побег ТП и ранний старт).
 lv1_reserve_cap_ratio = 0.25
 lv23_reserve_cap_ratio = 0.60
 idle_reserve_mult = 0.35
 escape_tp_reserve_ratio = 0.80
 escape_tp_estimate_dist_px = 500.0
-escape_min_preservation = 0.05
 early_no_reserve_buildings = 6
 # Адаптация состава дронов, ремонт и стоп лишних генераторов.
 barracks_adapt_interval_sec = 6.0
@@ -46,11 +46,11 @@ gen_stop_energy_ratio = 0.80
 repair_hp_range = [0.45, 0.88]
 # Ворота апгрейда Ядра, резервирование Эссенции, ранний анлок Стрелков и ворота Движков.
 hq_lv2_buildings_range = [2, 6]
-hq_lv2_min_energy = 60.0
+hq_lv2_min_energy_range = [60.0, 160.0]
 hq_lv3_buildings_range = [4, 10]
+hq_lv3_min_energy_range = [180.0, 420.0]
 hq_emergency_shield_hp = 0.50
-hq_essence_reserve_tech_rush = 0.65
-hq_essence_reserve_ratio = 0.55
+hq_essence_reserve_ratio_range = [0.45, 0.90]
 early_shooter_save_ratio = 0.65
 engine_min_combat_modules = 2
 engine_per_combat_modules = 4
@@ -60,7 +60,6 @@ engine_upgrade_speed_ratio = 0.92
 node_build_max_free_hexes = 4
 engine_low_hex_threshold = 3
 engine_low_hex_penalty = 0.5
-repair_turret_combat_min_pres = 0.40
 repair_partial_min_ratio = 0.45
 
 [missions]
@@ -87,8 +86,9 @@ beacon_telegraph_lead_sec = 15.0
 siege_min_squad_drones = 3
 garrison_merge_min_drones = 4
 wave_ready_ratio_range = [0.30, 0.55]
-beacon_lv1_min_damaged_hp = 0.95
 beacon_cross_ring_max_dist = 2200.0
+red_fog_scout_max_dist = 4000.0
+crystal_score_range = [1.4, 3.2]
 defend_home_window_sec = 4.0
 
 [turrets]
@@ -114,8 +114,8 @@ move_antispam_dist = 80.0
 tp_vs_move_max_sec = 6.0
 intermediate_tp_min_gain_px = 250.0
 max_tp_aim_save_sec = 2.5
-attack_tp_power_mult_range = [1.05, 1.15]
-attack_move_power_mult = 1.10
+attack_base_power_mult_range = [1.02, 1.25]
+threat_power_mult_range = [1.08, 1.30]
 escape_goal_dist_px = 900.0
 escape_hold_sec = 3.0
 beacon_rival_memory_sec = 15.0
@@ -127,8 +127,8 @@ escape_engine_safe_hp = 0.65
 escape_combat_window_sec = 3.0
 escape_damage_taken_ratio = 0.38
 escape_burst_loss_per_sec = 0.09
-kite_threat_base_extra_px = 380.0
-kite_threat_drone_extra_px = 280.0
+kite_threat_base_extra_range = [220.0, 460.0]
+kite_threat_drone_extra_range = [160.0, 340.0]
 kite_step_px = 380.0
 attack_tp_calm_sec = 2.0
 attack_tp_post_turret_sec = 3.0

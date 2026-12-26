@@ -1,5 +1,5 @@
 //! Переключение режимов Турелей `Lv2+` PvP-бота (`Autocannon` / `Plasma` / `Siege`).
-//! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`), с кулдауном `2.0` с.
+//! Работает строго поверх `&BotView` и `&EnergyBudget` (без доступа к `&WorldState`), с кулдауном `turret_mode_cooldown_sec`.
 
 use crate::arena;
 use crate::building;
@@ -115,9 +115,9 @@ pub fn pick_action(
     let pres = arch.character.preservation;
     let idle_r = tac.turret_plasma_idle_range;
     let swarm_r = tac.turret_plasma_swarm_range;
-    // В дуэли база-на-базу без роя переводим не-осадные турели в `Autocannon` ради максимального DPS по зданиям;
+    // В дуэли по базе или Аттрактору без роя переводим не-осадные турели в `Autocannon` ради максимального DPS по статике;
     // в мирное время держим дежурную долю `Plasma` по `preservation`, а при рое поднимаем до боевого диапазона.
-    let desired_plasma = if enemy_base_near && enemy_swarm == 0 {
+    let desired_plasma = if siege_target_near && enemy_swarm == 0 {
         0
     } else if enemy_swarm >= tac.turret_plasma_swarm_min {
         let share = swarm_r[0] + (swarm_r[1] - swarm_r[0]) * pres;

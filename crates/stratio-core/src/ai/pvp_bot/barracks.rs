@@ -16,7 +16,7 @@ struct BarracksEntry {
     drone: DroneKind,
 }
 
-/// Раз в `barracks_adapt_interval_sec` (`6.0` с) проверяет Казармы (`Lv1 -> Lv3`)
+/// Раз в `barracks_adapt_interval_sec` (`6.0` с) проверяет Казармы (`Lv3 -> Lv1`)
 /// и возвращает до одной команды `SetBarracksMode`, выравнивая состав армии под `adapted_army_mix`.
 pub fn pick_action(
     view: &BotView<'_>,
@@ -55,8 +55,9 @@ pub fn pick_action(
     mix = [mix[0] / mix_sum, mix[1] / mix_sum, mix[2] / mix_sum];
 
     let total = barracks.len() as f32;
-    let mut assigned = [0.0_f32; 3];
-    // Порядок от старшего класса к младшему: при открытой квоте Казарма берёт самый высокий доступный тир.
+    let target_quotas = target_barracks_quotas(mix, barracks.len());
+    let mut assigned = [0usize; 3];
+    // Порядок от старшего класса к младшему: при открытой целой квоте Казарма берёт самый высокий доступный тир.
     let options = [
         (
             DroneKind::Titan,
@@ -78,7 +79,7 @@ pub fn pick_action(
     for entry in &barracks {
         let mut chosen: Option<(DroneKind, usize)> = None;
         for (kind, idx, min_lv) in options {
-            if entry.level >= min_lv && (assigned[idx] / total) < mix[idx] {
+            if entry.level >= min_lv && assigned[idx] < target_quotas[idx] {
                 chosen = Some((kind, idx));
                 break;
             }
@@ -90,7 +91,7 @@ pub fn pick_action(
                 if entry.level < min_lv {
                     continue;
                 }
-                let deficit = mix[idx] - (assigned[idx] / total);
+                let deficit = mix[idx] - (assigned[idx] as f32 / total);
                 if deficit > best_deficit {
                     best_deficit = deficit;
                     best = (kind, idx);
@@ -98,7 +99,7 @@ pub fn pick_action(
             }
             best
         });
-        assigned[chosen_idx] += 1.0;
+        assigned[chosen_idx] += 1;
         if best_kind != entry.drone {
             return Some(GameCommand::SetBarracksMode {
                 slot: entry.slot,
@@ -138,4 +139,34 @@ fn adapted_army_mix(
         mix[1] += 0.15;
     }
     mix
+}
+
+/// Округляет нормализованные доли `[Рейдер, Стрелок, Титан]` в целые квоты казарм
+/// методом наибольшего остатка (сумма квот всегда равна `total`).
+fn target_barracks_quotas(mix: [f32; 3], total: usize) -> [usize; 3] {
+    let mut quotas = [0usize; 3];
+    let mut remainders = [0.0_f32; 3];
+    let mut used = 0usize;
+    for i in 0..3 {
+        let exact = mix[i] * (total as f32);
+        let base = exact.floor() as usize;
+        quotas[i] = base;
+        remainders[i] = exact - (base as f32);
+        used += base;
+    }
+    // Оставшиеся слоты отдаём типам с наибольшим дробным остатком.
+    while used < total {
+        let mut best_idx = 0usize;
+        let mut best_rem = -1.0_f32;
+        for (i, &rem) in remainders.iter().enumerate() {
+            if rem > best_rem {
+                best_rem = rem;
+                best_idx = i;
+            }
+        }
+        quotas[best_idx] += 1;
+        remainders[best_idx] = -1.0;
+        used += 1;
+    }
+    quotas
 }

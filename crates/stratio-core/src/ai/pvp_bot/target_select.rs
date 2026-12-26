@@ -288,7 +288,7 @@ fn update_seen_cascade(vb: &VisibleBase, seen: &mut SeenBase) {
 }
 
 /// Возвращает множество видимых слотов из `active_slots`, достижимых от Ядра `(0, 0)` внутри `open_hexes`.
-fn find_reachable_visible(
+pub(super) fn find_reachable_visible(
     active_slots: &BTreeSet<SlotId>,
     open_hexes: &BTreeSet<AxialCoord>,
 ) -> BTreeSet<SlotId> {

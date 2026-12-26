@@ -13,6 +13,7 @@ use super::budget::{self, EnergyBudget};
 use super::memory::{BotMemory, PendingReplace};
 use super::perception::BotView;
 use super::placement;
+use super::power;
 
 /// Кандидат на постройку или апгрейд с оценкой полезности и ценой в Энергии.
 struct BuildCandidate {
@@ -22,7 +23,7 @@ struct BuildCandidate {
 }
 
 /// Экстренный апгрейд Ядра ради 15-секундного щита, когда Ядро под огнём просело ниже `hq_emergency_shield_hp`.
-/// Игнорирует мирные ворота (число зданий, запас Энергии на Lv2 и Эссенцию на Узел), чтобы спасти базу.
+/// Игнорирует мирные ворота (число зданий и запас Энергии на Lv2–3), чтобы спасти базу.
 pub fn pick_emergency_hq_upgrade(
     base: &PlayerBase,
     balance: &BalanceConfig,
@@ -92,9 +93,9 @@ pub fn pick_action(
     if let Some(cmd) = pick_hq_upgrade(base, budget, arch, balance) {
         return Some(cmd);
     }
-    // На Lv1 при готовой Эссенции и числе зданий придерживаем платные стройки вне боя,
-    // чтобы быстро докопить стартовый запас Энергии (`hq_lv2_min_energy`) и выйти в Кольцо 2.
-    if !in_combat && is_saving_energy_for_hq_lv2(base, budget, arch, balance) {
+    // При готовой Эссенции и числе зданий придерживаем платные стройки вне боя,
+    // чтобы быстро докопить стартовый запас Энергии и выйти в следующее кольцо.
+    if !in_combat && is_saving_energy_for_hq_upgrade(base, budget, arch, balance) {
         return None;
     }
 
@@ -107,12 +108,15 @@ pub fn pick_action(
 
     let income = building::income_per_sec(&base.grid, balance);
     let expected_drain = budget::estimate_energy_drain(base, budget, balance);
-    let target_income = expected_drain * (1.05 + 0.35 * ch.greed);
+    let margin = cfg.income_margin_range;
+    let target_income = expected_drain * (margin[0] + (margin[1] - margin[0]) * ch.greed);
 
-    // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
-    let saving_for_hq = if hq_lv < 3 && ch.tech_rush >= cfg.hq_essence_reserve_tech_rush {
+    // Резерв Эссенции под апгрейд Ядра: чем выше `tech_rush`, тем раньше бот придерживает траты Эссенции.
+    let saving_for_hq = if hq_lv < 3 {
+        let r = cfg.hq_essence_reserve_ratio_range;
+        let ratio = r[1] - (r[1] - r[0]) * ch.tech_rush;
         let target_essence = hq_upgrade_essence_target(hq_lv, balance);
-        base.economy.essence() >= target_essence * cfg.hq_essence_reserve_ratio
+        base.economy.essence() >= target_essence * ratio
     } else {
         false
     };
@@ -184,10 +188,11 @@ pub fn pick_action(
         }
     }
 
-    // 2. Боевые модули (Турели / Казармы по целевой доле `arch.role.turret_share`).
+    // 2. Боевые модули (Турели / Казармы по целевой доле `effective_turret_share`).
     // Сравниваем кандидатов по `score` до проверки `spendable`, чтобы более дешёвая Турель (`70`)
     // не перехватывала Энергию раньше Казармы (`90`) и не ломала характер архетипа.
     if !saving_for_lv2_barracks {
+        let target_turret_share = effective_turret_share(hq_lv, arch, balance);
         let cur_turret_share = if combat_count > 0 {
             turret_count as f32 / combat_count as f32
         } else {
@@ -198,7 +203,7 @@ pub fn pick_action(
         if turret_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_outer_turret_slot(&base.grid, balance.world.hex_size)
         {
-            let deficit = (arch.role.turret_share - cur_turret_share).max(0.0);
+            let deficit = (target_turret_share - cur_turret_share).max(0.0);
             let combat_boost = if in_combat { 1.2 } else { 0.0 };
             let base_need = if turret_count == 0 { 2.2 } else { 0.8 };
             let score = base_need + deficit * 2.5 + combat_boost + ch.preservation * 0.6;
@@ -216,7 +221,7 @@ pub fn pick_action(
         if barracks_cost.energy <= max_spendable
             && let Some(slot) = placement::pick_mid_barracks_slot(&base.grid, balance.world.hex_size)
         {
-            let deficit = ((1.0 - arch.role.turret_share) - (1.0 - cur_turret_share)).max(0.0);
+            let deficit = ((1.0 - target_turret_share) - (1.0 - cur_turret_share)).max(0.0);
             let base_need = if barracks_count == 0 { 2.4 } else { 0.8 };
             let score = base_need + deficit * 2.5 + ch.expand_drive * 0.6 + ch.aggression * 0.4;
             consider(
@@ -231,7 +236,7 @@ pub fn pick_action(
     }
 
     // 3. Узлы — строго с Ядра Lv3 (`docs/architecture.md` §6); Эссенцию не ждём (она не копится пассивно).
-    if hq_lv >= 3 && !saving_for_hq && free_full_hexes <= cfg.node_build_max_free_hexes {
+    if hq_lv >= 3 && free_full_hexes <= cfg.node_build_max_free_hexes {
         let node_cost = building::build_cost(&base.grid, BuildingKind::Node, balance);
         if node_cost.energy <= max_spendable
             && base.economy.essence() >= node_cost.essence
@@ -285,7 +290,7 @@ pub fn pick_action(
         }
     }
 
-    // 5. Апгрейды модулей («вширь vs вглубь» + ранний анлок Стрелков Lv1 и Титанов Lv3).
+    // 5. Апгрейды модулей («вширь vs вглубь» + ранний анлок Стрелков Lv2 и Титанов Lv3).
     let has_lv3_barracks = base
         .grid
         .buildings()
@@ -351,7 +356,6 @@ pub fn pick_action(
         let node_cost = building::build_cost(&base.grid, BuildingKind::Node, balance);
         let eng_cost = building::build_cost(&base.grid, BuildingKind::Engine, balance);
         let sell_for = if hq_lv >= 3
-            && !saving_for_hq
             && spendable >= node_cost.energy
             && base.economy.essence() >= node_cost.essence
         {
@@ -408,12 +412,9 @@ fn pick_hq_upgrade(
     if base.grid.buildings().len() < required {
         return None;
     }
-    // На Lv2 выходим с запасом Энергии, чтобы сразу развиваться во 2-м слое, а не сидеть с пустым баком.
-    if hq_lv == 1 {
-        let min_energy = balance.ai.base_build.hq_lv2_min_energy.min(budget.cap * 0.85);
-        if base.economy.energy() < min_energy {
-            return None;
-        }
+    // Выходим в следующее кольцо с запасом Энергии по `risk_tolerance`, чтобы сразу апнуть первые модули.
+    if base.economy.energy() < hq_upgrade_min_energy(hq_lv, budget, arch, balance) {
+        return None;
     }
     let cost = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
     let target_essence = hq_upgrade_essence_target(hq_lv, balance);
@@ -424,28 +425,44 @@ fn pick_hq_upgrade(
     }
 }
 
-/// Возвращает `true`, если на Lv1 уже есть здания и Эссенция на Lv2, но не хватает стартового запаса Энергии.
-fn is_saving_energy_for_hq_lv2(
+/// Возвращает `true`, если уже есть здания и Эссенция на следующий уровень Ядра, но не хватает запаса Энергии.
+fn is_saving_energy_for_hq_upgrade(
     base: &PlayerBase,
     budget: &EnergyBudget,
     arch: &BotArchetypeConfig,
     balance: &BalanceConfig,
 ) -> bool {
-    if base.grid.hq_level() != 1 {
+    let hq_lv = base.grid.hq_level();
+    if hq_lv >= 3 {
         return false;
     }
     let hq_slot = SlotId::Full(AxialCoord { q: 0, r: 0 });
     if !building::can_upgrade(&base.grid, hq_slot)
-        || base.grid.buildings().len() < hq_required_buildings(1, arch, balance)
+        || base.grid.buildings().len() < hq_required_buildings(hq_lv, arch, balance)
     {
         return false;
     }
-    let cost = building::upgrade_cost(BuildingKind::Hq, 2, balance);
-    if base.economy.essence() < cost.essence {
+    let target_essence = hq_upgrade_essence_target(hq_lv, balance);
+    if base.economy.essence() < target_essence {
         return false;
     }
-    let min_energy = balance.ai.base_build.hq_lv2_min_energy.min(budget.cap * 0.85);
-    base.economy.energy() < min_energy
+    base.economy.energy() < hq_upgrade_min_energy(hq_lv, budget, arch, balance)
+}
+
+/// Минимальный запас Энергии для планового выхода на следующий уровень Ядра (мутируется по `risk_tolerance`).
+fn hq_upgrade_min_energy(
+    hq_lv: u8,
+    budget: &EnergyBudget,
+    arch: &BotArchetypeConfig,
+    balance: &BalanceConfig,
+) -> f32 {
+    let r = if hq_lv == 1 {
+        balance.ai.base_build.hq_lv2_min_energy_range
+    } else {
+        balance.ai.base_build.hq_lv3_min_energy_range
+    };
+    let target = r[1] - (r[1] - r[0]) * arch.character.risk_tolerance;
+    target.min(budget.cap * 0.85)
 }
 
 /// Минимальное число зданий на базе перед плановым апгрейдом Ядра с уровня `hq_lv`.
@@ -464,4 +481,14 @@ fn hq_required_buildings(hq_lv: u8, arch: &BotArchetypeConfig, balance: &Balance
 /// Целевой запас Эссенции для апгрейда Ядра (под чистыми тирами `HQ Lv3` само открывает весь Т3).
 fn hq_upgrade_essence_target(hq_lv: u8, balance: &BalanceConfig) -> f32 {
     building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance).essence
+}
+
+/// Целевая доля Турелей на текущем уровне Ядра: на `Lv1` масштабируется отношением реальной
+/// силы Турели `Lv1 / Lv2` (`power::turret_power`), на `Lv2+` равна `arch.role.turret_share`.
+fn effective_turret_share(hq_lv: u8, arch: &BotArchetypeConfig, balance: &BalanceConfig) -> f32 {
+    let tier_factor = (power::turret_power(hq_lv, balance)
+        / power::turret_power(2, balance).max(0.01))
+    .sqrt()
+    .min(1.0);
+    arch.role.turret_share * tier_factor
 }

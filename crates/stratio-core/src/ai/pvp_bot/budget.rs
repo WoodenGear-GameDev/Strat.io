@@ -88,14 +88,15 @@ pub fn estimate_energy_drain(
 ) -> f32 {
     let cfg = &balance.ai.base_build;
     let mut drain = budget.turret_eps * cfg.turret_duty_cycle;
-    let spawn_sec = balance.buildings.barracks.spawn_sec;
+    let spawn_sec = balance.buildings.barracks.spawn_sec.max(0.2);
+    let raider_hp = balance.drones.raider.hp.max(1.0);
     for b in base.grid.buildings().values() {
         if let Some(drone_kind) = b.barracks_drone() {
             let d_spec = balance.drones.spec(drone_kind);
-            // При едином шаге `spawn_sec` реальный оборот Казармы ограничивается `supply_cost` дрона
-            // (`1 / 2 / 3`), поэтому не переоцениваем расход Энергии Казармы Титанов.
-            let interval = (spawn_sec * (d_spec.supply_cost as f32)).max(0.2);
-            drain += (d_spec.cost / interval) * cfg.barracks_duty_cycle;
+            // При едином шаге `spawn_sec` более живучие дроны гибнут и переспавниваются реже:
+            // масштабируем долю работы Казармы через `sqrt(raider_hp / drone_hp)` (как в Ланчестере).
+            let survival_factor = (raider_hp / d_spec.hp.max(1.0)).sqrt();
+            drain += (d_spec.cost / spawn_sec) * cfg.barracks_duty_cycle * survival_factor;
         }
     }
     drain
