@@ -9,7 +9,7 @@ ruin_sec = 3.0
 [hq]
 radius = 28.0
 levels = [
-  { hp = 1400.0, mass = 4.0, energy_cap = 400.0, income_per_sec = 3.0 },
+  { hp = 950.0, mass = 4.0, energy_cap = 400.0, income_per_sec = 3.0 },
   { essence_cost = 100.0, hp = 2300.0, mass = 6.5, energy_cap = 950.0, income_per_sec = 5.0 },
   { essence_cost = 500.0, hp = 3000.0, mass = 8.0, energy_cap = 1400.0, income_per_sec = 8.0 },
 ]
@@ -26,7 +26,7 @@ levels = [
 [turret]
 radius = 28.0
 levels = [
-  { cost = 70.0, hp = 450.0, mass = 0.6 },
+  { cost = 70.0, hp = 270.0, mass = 0.6 },
   { cost = 160.0, hp = 750.0, mass = 1.0 },
   { cost = 360.0, hp = 1050.0, mass = 1.4 },
 ]

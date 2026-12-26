@@ -17,16 +17,16 @@ radius = 36.0
 vision_radius = 220.0
 
 # HP и прямые награды (без орбов) по кольцам арены: `[Кольцо 2, Кольцо 3]`.
-hp_by_ring = [20000.0, 38000.0]
+hp_by_ring = [14000.0, 28000.0]
 essence_by_ring = [800.0, 1400.0]
 energy_by_ring = [700.0, 1200.0]
 score_by_ring = [500.0, 750.0]
 
 [crystal]
 # Разрушаемые золотые кристаллы: равномерно по всей арене, мелкие (частые) и большие (редкие).
-max_active = 600
-spawn_interval_sec = 1.2
-min_dist_from_base = 550.0
+max_active = 800
+spawn_interval_sec = 0.9
+min_dist_from_base = 420.0
 min_spacing = 36.0
 large_chance = 0.10
 small_radius = 8.0

@@ -46,7 +46,7 @@ gen_stop_energy_ratio = 0.80
 repair_hp_range = [0.45, 0.88]
 # Ворота апгрейда Ядра, резервирование Эссенции, ранний анлок Стрелков и ворота Движков.
 hq_lv2_buildings_range = [2, 6]
-hq_lv2_min_energy = 220.0
+hq_lv2_min_energy = 60.0
 hq_lv3_buildings_range = [4, 10]
 hq_emergency_shield_hp = 0.50
 hq_essence_reserve_tech_rush = 0.65

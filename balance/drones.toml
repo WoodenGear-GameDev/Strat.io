@@ -46,6 +46,6 @@ radius = 14.0
 hp = 1050.0
 damage = 55.0
 attack_cooldown_sec = 0.85
-speed = 150.0
+speed = 165.0
 aggro_range = 290.0
 supply_cost = 3
