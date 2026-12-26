@@ -2,8 +2,12 @@
 //! `cubic smoothstep`-перелёт `CameraGlide` для приказов дронам, движения базы, телепорта и возврата на базу.
 //! Опирается на docs/client_and_controls.md §3–§4.
 
-/// Минимальный и максимальный масштаб камеры (1-в-1 из прототипа `camera.ts`).
-const MIN_ZOOM: f32 = 0.55;
+/// Опорная диагональ вьюпорта для адаптивного минимального масштаба.
+const MAX_VISIBLE_DIAG: f32 = 4000.0;
+/// Нижний и верхний пределы адаптивного `min_zoom` (телефоны .. 4K).
+const MIN_ZOOM_FLOOR: f32 = 0.28;
+const MIN_ZOOM_CEIL: f32 = 0.85;
+/// Максимальный масштаб камеры.
 const MAX_ZOOM: f32 = 1.85;
 /// Длительность и базовая скорость единого `smoothstep`-перелёта камеры.
 const GLIDE_MIN_SEC: f32 = 0.30;
@@ -153,10 +157,11 @@ impl Camera {
         }
     }
 
-    /// Обновляет размеры окна просмотра при ресайзе браузера.
+    /// Обновляет размеры окна просмотра при ресайзе браузера и дозажимает масштаб.
     pub fn set_viewport(&mut self, view_w: f32, view_h: f32) {
         self.view_w = view_w;
         self.view_h = view_h;
+        self.zoom = self.zoom.clamp(self.min_zoom(), MAX_ZOOM);
     }
 
     /// Возвращает размеры окна просмотра `(view_w, view_h)` в CSS-пикселях.
@@ -164,10 +169,15 @@ impl Camera {
         (self.view_w, self.view_h)
     }
 
+    /// Адаптивный минимальный масштаб камеры по диагонали вьюпорта.
+    pub fn min_zoom(&self) -> f32 {
+        (self.view_w.hypot(self.view_h) / MAX_VISIBLE_DIAG).clamp(MIN_ZOOM_FLOOR, MIN_ZOOM_CEIL)
+    }
+
     /// Меняет масштаб в `factor` раз, сохраняя мировую точку под `(screen_x, screen_y)` на месте.
     pub fn zoom_at(&mut self, screen_x: f32, screen_y: f32, factor: f32) {
         let (world_x, world_y) = self.screen_to_world(screen_x, screen_y);
-        self.zoom = (self.zoom * factor).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.zoom = (self.zoom * factor).clamp(self.min_zoom(), MAX_ZOOM);
         self.x = world_x - (screen_x - self.view_w * 0.5) / self.zoom;
         self.y = world_y - (screen_y - self.view_h * 0.5) / self.zoom;
         self.clamp_to_arena();

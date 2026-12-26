@@ -275,6 +275,11 @@ pub fn issue_base_order(
     }
 }
 
+/// Возвращает `true`, если в точке `(wx, wy)` нет своей базы и тактических целей (враг/аттрактор/кристалл).
+pub fn is_empty_teleport_area(s: &ClientState, wx: f32, wy: f32) -> bool {
+    !is_on_my_base(s, wx, wy) && find_focus_target_at(s, wx, wy).is_none()
+}
+
 /// Проверяет, имеет ли долгий тап в `(wx, wy)` смысл: есть цель фокуса либо Движок вне своей базы.
 pub fn can_long_press_base_order(s: &ClientState, wx: f32, wy: f32) -> bool {
     if find_focus_target_at(s, wx, wy).is_some() {

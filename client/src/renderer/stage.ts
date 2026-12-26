@@ -257,6 +257,8 @@ class GameStage implements StageHandle {
       }
     });
 
+    canvas.addEventListener("touchend", (e) => e.preventDefault(), { passive: false });
+
     canvas.addEventListener("pointercancel", (e) => this.engine.pointer_cancel(e.pointerId));
     canvas.addEventListener("pointerleave", () => {
       this.engine.pointer_leave();

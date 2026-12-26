@@ -9,9 +9,6 @@ use stratio_types::{AxialCoord, BuildingKind, SlotId};
 
 use crate::net::NetClient;
 
-/// Внешний буфер вокруг открытых гексов базы (`+1.5` гекса): радиус гекса (`1.0`) + буфер (`1.5`).
-const BASE_BUFFER_HEX_MULT: f32 = 2.5;
-
 /// Инструмент прямого редактирования слотов своей базы (клик и непрерывная свайп-кисть).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EditTool {
@@ -180,28 +177,6 @@ pub fn apply_edit(
     } else {
         false
     }
-}
-
-/// Проверяет, лежит ли мировая точка внутри зоны своей базы + буфер `+1.5` гекса.
-pub fn is_inside_base_buffer(
-    world_x: f32,
-    world_y: f32,
-    base_origin: (f32, f32),
-    base: &BaseGrid,
-    balance: &stratio_core::BalanceConfig,
-) -> bool {
-    let hex_size = balance.world.hex_size;
-    let max_dist = hex_size * BASE_BUFFER_HEX_MULT;
-    let local_x = world_x - base_origin.0;
-    let local_y = world_y - base_origin.1;
-
-    for &coord in base.open_hexes() {
-        let (cx, cy) = grid::axial_to_pixel(coord, hex_size);
-        if (local_x - cx).hypot(local_y - cy) <= max_dist {
-            return true;
-        }
-    }
-    false
 }
 
 /// Ищет первый свободный валидный ромб в гексе `coord`, если ближайший ромб уже занят.

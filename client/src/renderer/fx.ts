@@ -279,7 +279,8 @@ export function drawEdgeZoomRulers(
 
   const cy = Math.max(150, Math.min(Math.max(150, viewH - 190), viewH * 0.48));
   const halfH = 56;
-  const scrollPx = (Math.log(Math.max(0.55, zoom)) / Math.log(1.85 / 0.55)) * 160;
+  const minZoom = Math.min(0.85, Math.max(0.28, Math.hypot(viewW, viewH) / 4000));
+  const scrollPx = (Math.log(Math.max(minZoom, zoom)) / Math.log(1.85 / minZoom)) * 160;
   const step = 10;
   const offset = ((scrollPx % step) + step) % step;
   const baseIdx = Math.floor(scrollPx / step);

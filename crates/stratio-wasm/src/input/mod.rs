@@ -5,4 +5,4 @@ pub mod controls;
 pub mod gesture;
 
 pub use controls::{ControlsState, KeyAction, KeyDownResult};
-pub use gesture::{GestureTracker, MoveOutcome, TapEvent};
+pub use gesture::{GestureTracker, MoveOutcome, TapEvent, edge_zoom_side_at};

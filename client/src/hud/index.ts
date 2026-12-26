@@ -44,8 +44,8 @@ export function mountHudPanel(actions: HudActions): HudBridge {
   const btnGoRegister = document.getElementById("btn-gameover-register") as HTMLButtonElement;
   const btnRespawn = document.getElementById("btn-respawn") as HTMLButtonElement;
 
-  btnConfirmTp.addEventListener("click", actions.onConfirmTeleport);
-  btnCancelTp.addEventListener("click", actions.onCancelTeleport);
+  const disarmConfirmTp = bindSafeConfirmClick(btnConfirmTp, actions.onConfirmTeleport);
+  const disarmCancelTp = bindSafeConfirmClick(btnCancelTp, actions.onCancelTeleport);
   btnRespawn.addEventListener("click", actions.onRespawn);
   btnGoLobby.addEventListener("click", () => actions.onGoLobby?.());
   btnGoRegister.addEventListener("click", () => actions.onRegisterFromGameOver?.());
@@ -90,7 +90,12 @@ export function mountHudPanel(actions: HudActions): HudBridge {
       }
 
       const hasConfirm = s.teleport_confirm_cost !== null && s.teleport_confirm_cost !== undefined;
+      const wasHidden = confirmBar.hidden;
       confirmBar.hidden = !hasConfirm;
+      if (!hasConfirm || wasHidden) {
+        disarmConfirmTp();
+        disarmCancelTp();
+      }
       if (hasConfirm) {
         setText(confirmText, `Прыжок: ${Math.round(s.teleport_confirm_cost!)} Эн.`);
       }
@@ -129,4 +134,28 @@ export function formatCost(energy: number, essence: number): string {
     return `${e}Э/${s}С`;
   }
   return s > 0 ? `${s}С` : `${e}Э`;
+}
+
+/** Игнорирует синтетический `click` (ghost-click) по кнопке без предшествующего `pointerdown` на ней. */
+function bindSafeConfirmClick(btn: HTMLButtonElement, onClick: () => void): () => void {
+  let armed = false;
+  btn.addEventListener("pointerdown", () => {
+    armed = true;
+  });
+  btn.addEventListener("pointercancel", () => {
+    armed = false;
+  });
+  btn.addEventListener("pointerleave", () => {
+    armed = false;
+  });
+  btn.addEventListener("click", (event) => {
+    if (!armed && event.detail !== 0) {
+      return;
+    }
+    armed = false;
+    onClick();
+  });
+  return () => {
+    armed = false;
+  };
 }

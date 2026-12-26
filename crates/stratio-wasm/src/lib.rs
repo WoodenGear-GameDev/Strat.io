@@ -199,9 +199,7 @@ impl ClientApp {
             );
         }
         self.s.smoother.step(dt);
-        if matches!(self.s.mode, InteractionMode::Neutral | InteractionMode::Edit(_))
-            && let Some((sx, sy)) = self.s.gesture.tick_long_press(dt)
-        {
+        if let Some((sx, sy)) = self.s.gesture.tick_long_press(dt) {
             let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
             if tactics::can_long_press_base_order(&self.s, wx, wy) {
                 self.s.mode = InteractionMode::neutral();
@@ -306,35 +304,36 @@ impl ClientApp {
         let is_touch = pointer_type == "touch";
         self.s.last_input_is_touch = is_touch;
         self.s.last_cursor = if is_touch { None } else { Some((sx, sy)) };
+        let (view_w, view_h) = self.s.camera.viewport();
+        let in_edge_zoom = is_touch && input::edge_zoom_side_at(sx, sy, view_w, view_h) != 0;
         let origin = self.s.my_render_origin();
         let brush_world = if button == 0
+            && !in_edge_zoom
             && !self.s.gesture.has_active()
-            && self.s.mode.edit_tool().is_some()
+            && let Some(tool) = self.s.mode.edit_tool()
         {
             let (wx, wy) = self.s.camera.screen_to_world(sx, sy);
-            tools::is_inside_base_buffer(wx, wy, origin, &self.s.pred.base, &self.s.balance)
-                .then_some((wx, wy))
+            let slot = tool.slot_at_world(wx, wy, true, origin, &self.s.pred.base, &self.s.balance);
+            tool.can_apply(
+                slot,
+                &self.s.pred.base,
+                &self.s.pred.economy,
+                self.s.pred.is_teleporting(),
+                &self.s.balance,
+            )
+            .then_some((wx, wy))
         } else {
             None
         };
 
-        if !self.s.gesture.on_down(id, sx, sy, pointer_type == "touch", button, brush_world) {
+        if !self.s.gesture.on_down(id, sx, sy, is_touch, button, brush_world) {
             if self.s.gesture.is_pinch() {
                 self.s.controls.clear_double_tap();
             }
             return false;
         }
         if let Some((wx, wy)) = brush_world {
-            if self.apply_brush_point(wx, wy, true) {
-                return true;
-            }
-            if matches!(self.s.mode.edit_tool(), Some(EditTool::Upgrade | EditTool::Repair))
-                && tactics::has_mode_carousel_at(&self.s, wx, wy)
-            {
-                self.s.mode = InteractionMode::neutral();
-                self.s.gesture.on_cancel(id);
-                return tactics::cycle_building_mode_at(&mut self.s, wx, wy);
-            }
+            return self.apply_brush_point(wx, wy, true);
         }
         false
     }
@@ -374,10 +373,11 @@ impl ClientApp {
         let (wx, wy) = self.s.camera.screen_to_world(tap.x, tap.y);
         match self.s.mode {
             InteractionMode::TeleportAim | InteractionMode::TeleportConfirm { .. } => {
-                if tap.button != 0 {
-                    // ПКМ (и прочие кнопки кроме ЛКМ/тапа) явно отменяет режим телепорта.
+                if tap.button != 0 || !tactics::is_empty_teleport_area(&self.s, wx, wy) {
+                    // ПКМ или клик по своей базе/цели сбрасывает телепорт и выполняет нейтральный клик.
                     self.s.mode = InteractionMode::neutral();
-                    false
+                    let _ = tactics::handle_neutral_tap(&mut self.s, tap, wx, wy, now_ms);
+                    true
                 } else if self.s.pred.is_teleporting() {
                     // Во время зарядки текущего прыжка не сбрасываем режим и не спамим ошибкой.
                     false

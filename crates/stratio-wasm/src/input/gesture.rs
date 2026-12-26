@@ -344,7 +344,7 @@ impl GestureTracker {
 }
 
 /// Определяет, попадает ли старт касания в зону одноручного зума (`-1`/`1`) или нет (`0`).
-fn edge_zoom_side_at(x: f32, y: f32, view_w: f32, view_h: f32) -> i8 {
+pub fn edge_zoom_side_at(x: f32, y: f32, view_w: f32, view_h: f32) -> i8 {
     if view_w > MOBILE_MAX_WIDTH_PX {
         return 0;
     }
