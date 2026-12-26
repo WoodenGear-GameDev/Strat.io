@@ -43,6 +43,8 @@ pub struct ClientState {
     pub unlock_hint: Option<UnlockHintState>,
     pub sent_teleport_aim: bool,
     pub vision_cache: Vec<VisionArea>,
+    /// Длина префикса `vision_cache` только от своей базы и дронов (без подсветки маяков, как на сервере для ТП).
+    pub player_vision_len: usize,
     pub gesture: GestureTracker,
     pub controls: ControlsState,
     pub smoother: VisualSmoother,
@@ -71,6 +73,7 @@ impl ClientState {
             unlock_hint: None,
             sent_teleport_aim: false,
             vision_cache: Vec::new(),
+            player_vision_len: 0,
             gesture: GestureTracker::new(),
             controls: ControlsState::new(),
             smoother: VisualSmoother::default(),
@@ -105,5 +108,10 @@ impl ClientState {
         self.net
             .my_player_id()
             .map_or(self.pred.base_origin, |id| self.smoother.base_pos(id, self.pred.base_origin))
+    }
+
+    /// Собственный обзор игрока (база + Узлы + свои дроны) без кругов подсветки Аттракторов.
+    pub fn player_vision(&self) -> &[VisionArea] {
+        &self.vision_cache[..self.player_vision_len.min(self.vision_cache.len())]
     }
 }

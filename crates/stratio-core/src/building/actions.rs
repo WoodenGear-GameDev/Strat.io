@@ -232,7 +232,7 @@ pub fn build(
     Ok(())
 }
 
-/// Проверяет, доступен ли апгрейд модуля в слоте `slot` по правилам уровней (`min(hq_lvl + 1, 3)`).
+/// Проверяет, доступен ли апгрейд модуля в слоте `slot` по правилам уровней (`min(hq_lvl, 3)`).
 pub fn can_upgrade(grid: &BaseGrid, slot: SlotId) -> bool {
     let Some(building) = grid.buildings().get(&slot) else {
         return false;
@@ -411,10 +411,10 @@ pub fn set_turret_mode(
     Ok(())
 }
 
-/// Максимальный допустимый уровень модуля: `3` для Ядра, `min(hq_lvl + 1, 3)` для остальных.
+/// Максимальный допустимый уровень модуля: `3` для Ядра, `min(hq_lvl, 3)` для остальных.
 fn max_allowed_level(kind: BuildingKind, hq_level: u8) -> u8 {
     match kind {
         BuildingKind::Hq => 3,
-        _ => (hq_level + 1).min(3),
+        _ => hq_level.min(3),
     }
 }

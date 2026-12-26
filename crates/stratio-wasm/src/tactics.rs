@@ -46,6 +46,7 @@ pub fn rebuild_vision_cache(s: &mut ClientState) {
             s.vision_cache.push(VisionArea { x: dx, y: dy, radius: unit_r });
         }
     }
+    s.player_vision_len = s.vision_cache.len();
     let beacon_vision_r = s.balance.pve.attractor.vision_radius;
     for a in &s.net.data.attractors {
         if a.telegraph_remaining_sec <= 0.0 {
@@ -98,7 +99,7 @@ pub fn can_teleport_preview(s: &ClientState, to_x: f32, to_y: f32) -> bool {
 
     let other_disks = collect_other_disks(s);
     let my_id = s.net.my_player_id().unwrap_or(0);
-    movement::can_teleport_to(my_id, &s.pred.base, to_x, to_y, &s.vision_cache, &other_disks, &s.balance)
+    movement::can_teleport_to(my_id, &s.pred.base, to_x, to_y, s.player_vision(), &other_disks, &s.balance)
 }
 
 /// Ищет ближайшую валидную и доступную по Энергии точку Гиперпрыжка рядом с `(wx, wy)`.
@@ -110,6 +111,7 @@ pub fn find_nearest_valid_teleport(s: &ClientState, wx: f32, wy: f32) -> Option<
 
     let other_disks = collect_other_disks(s);
     let my_id = s.net.my_player_id().unwrap_or(0);
+    let player_vision = s.player_vision();
     let origin = s.pred.base_origin;
     let energy = s.pred.economy.energy();
     let is_valid = |tx: f32, ty: f32| {
@@ -123,7 +125,7 @@ pub fn find_nearest_valid_teleport(s: &ClientState, wx: f32, wy: f32) -> Option<
                 &s.pred.base,
                 tx,
                 ty,
-                &s.vision_cache,
+                player_vision,
                 &other_disks,
                 &s.balance,
             )
@@ -156,8 +158,8 @@ pub fn find_nearest_valid_teleport(s: &ClientState, wx: f32, wy: f32) -> Option<
         }
     }
 
-    if !vision::is_point_visible(px, py, &s.vision_cache, 0.0)
-        && let Some(v) = s.vision_cache.iter().min_by(|a, b| {
+    if !vision::is_point_visible(px, py, player_vision, 0.0)
+        && let Some(v) = player_vision.iter().min_by(|a, b| {
             let da = (px - a.x).hypot(py - a.y) - a.radius;
             let db = (px - b.x).hypot(py - b.y) - b.radius;
             da.total_cmp(&db)

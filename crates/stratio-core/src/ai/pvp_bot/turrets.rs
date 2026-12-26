@@ -5,7 +5,7 @@ use crate::arena;
 use crate::command::GameCommand;
 use crate::config::{BalanceConfig, BotArchetypeConfig};
 use crate::grid;
-use stratio_types::{DroneKind, SlotId, TurretMode};
+use stratio_types::{SlotId, TurretMode};
 
 use super::budget::EnergyBudget;
 use super::memory::BotMemory;
@@ -38,13 +38,9 @@ pub fn pick_action(
 
     let scan_r = arena::zone_radius(base.grid.hq_level(), balance) + tac.turret_scan_extra_px;
     let mut enemy_swarm = 0usize;
-    let mut enemy_titans = 0usize;
     for d in &view.enemy_drones {
         if (d.pos.x - base.x).hypot(d.pos.y - base.y) <= scan_r {
             enemy_swarm += 1;
-            if d.kind == DroneKind::Titan {
-                enemy_titans += 1;
-            }
         }
     }
 
@@ -94,6 +90,12 @@ pub fn pick_action(
             && (seen.pos.x - base.x).hypot(seen.pos.y - base.y) <= base_scan_r
     });
     let enemy_base_near = enemy_base_visible || enemy_base_remembered;
+    let active_attractor_near = view.attractors.iter().any(|a| {
+        a.is_active && (a.pos.x - base.x).hypot(a.pos.y - base.y) <= base_scan_r
+    });
+    // Бонус `2.10x` Осадной работает только по статическим целям (здания и Аттракторы);
+    // по Титанам Пулемёт Lv3 бьёт сильнее и дешевле, поэтому Титаны не включают Siege.
+    let siege_target_near = enemy_base_near || active_attractor_near;
 
     let total = turrets.len();
     let siege_capable = turrets.iter().filter(|t| t.level >= siege_min_lv).count();
@@ -103,7 +105,7 @@ pub fn pick_action(
 
     let desired_siege = if siege_capable == 0 {
         0
-    } else if enemy_base_near || enemy_titans > 0 {
+    } else if siege_target_near {
         ((siege_capable as f32) * tac.turret_siege_share).ceil() as usize
     } else {
         siege_capable / 3
@@ -158,8 +160,7 @@ pub fn pick_action(
         });
     }
     if cur_siege > desired_siege
-        && !enemy_base_near
-        && enemy_titans == 0
+        && !siege_target_near
         && let Some(t) = turrets.iter().find(|t| t.mode == TurretMode::Siege)
     {
         return Some(GameCommand::SetTurretMode {

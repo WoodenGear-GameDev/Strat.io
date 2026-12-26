@@ -673,6 +673,7 @@ pub(crate) fn find_garrison_goal(
     let leash = welzl.radius + balance.drones.garrison_alarm_extra_radius;
     let close_r = welzl.radius + 110.0;
     let search_r = if alarm { leash } else { spec.aggro_range };
+    let min_border = arena::min_ring_border(base.grid.hq_level(), balance);
 
     // Две ступени приоритета: если враг уже в критической зоне у стен базы (`close_r`),
     // выбираем цель только среди таких врагов по дистанции до центра базы; иначе — в `search_r`.
@@ -683,6 +684,9 @@ pub(crate) fn find_garrison_goal(
     for &idx in query_buf.iter() {
         let d = &drones[idx];
         if d.owner_id == drone.owner_id || d.hp <= 0.0 {
+            continue;
+        }
+        if min_border > 0.0 && d.x.hypot(d.y) < min_border {
             continue;
         }
         let dist_to_base = (d.x - wcx).hypot(d.y - wcy);
@@ -737,6 +741,9 @@ pub(crate) fn find_garrison_goal(
     for &idx in query_buf.iter() {
         let c = &crystals[idx];
         if c.hp <= 0.0 || (c.x - wcx).hypot(c.y - wcy) > crystal_leash {
+            continue;
+        }
+        if min_border > 0.0 && c.x.hypot(c.y) < min_border {
             continue;
         }
         let dist_sq = (c.x - drone.x).powi(2) + (c.y - drone.y).powi(2);

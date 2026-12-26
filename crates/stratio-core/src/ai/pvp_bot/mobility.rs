@@ -255,7 +255,7 @@ fn has_affordable_escape_tp_point(
                 &base.grid,
                 px,
                 py,
-                &view.vision,
+                view.player_vision(),
                 &known_disks,
                 balance,
             )
@@ -327,7 +327,7 @@ fn try_teleport_cmd(
             &base.grid,
             pt.x,
             pt.y,
-            &view.vision,
+            view.player_vision(),
             known_disks,
             balance,
         ))

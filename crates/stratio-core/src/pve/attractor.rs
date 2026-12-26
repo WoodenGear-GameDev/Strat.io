@@ -25,16 +25,19 @@ pub(crate) fn step_attractors(
     for attr in &attractors.items {
         count_in_ring[(attr.ring.min(2)) as usize] += 1;
     }
-    let available: Vec<u8> = (0..3)
-        .filter(|&r| count_in_ring[r] < max_by_ring[r])
-        .map(|r| r as u8)
-        .collect();
-    if available.is_empty() {
-        return;
-    }
 
-    attractors.spawn_timer_sec -= dt_sec;
-    if attractors.spawn_timer_sec > 0.0 {
+    // Раздельные таймеры по кольцам: занятые слоты Кольца 3 не замораживают спавн в Кольце 2.
+    let mut ready_rings = Vec::new();
+    for r in 0..3 {
+        if count_in_ring[r] >= max_by_ring[r] {
+            continue;
+        }
+        attractors.spawn_timers_sec[r] -= dt_sec;
+        if attractors.spawn_timers_sec[r] <= 0.0 {
+            ready_rings.push(r as u8);
+        }
+    }
+    if ready_rings.is_empty() {
         return;
     }
 
@@ -42,23 +45,25 @@ pub(crate) fn step_attractors(
     occupied.extend(bases.values().map(|b| (b.x, b.y)));
     occupied.extend(attractors.items.iter().map(|a| (a.x, a.y)));
 
-    let ring = available[(arena::next_u64(rng) as usize) % available.len()];
-    let (min_r, max_r) = ring_radial_bounds(ring, balance);
-    let (x, y) = arena::best_of_k_in_annulus(
-        min_r,
-        max_r,
-        SPAWN_CANDIDATES,
-        &occupied,
-        0.0,
-        |_, _| false,
-        rng,
-    )
-    .unwrap_or((min_r, 0.0));
+    for ring in ready_rings {
+        let (min_r, max_r) = ring_radial_bounds(ring, balance);
+        let (x, y) = arena::best_of_k_in_annulus(
+            min_r,
+            max_r,
+            SPAWN_CANDIDATES,
+            &occupied,
+            0.0,
+            |_, _| false,
+            rng,
+        )
+        .unwrap_or((min_r, 0.0));
 
-    let id = attractors.next_id;
-    attractors.next_id += 1;
-    attractors.items.push(Attractor::new(id, ring, x, y, balance));
-    attractors.spawn_timer_sec = balance.pve.attractor.spawn_interval_sec;
+        let id = attractors.next_id;
+        attractors.next_id += 1;
+        attractors.items.push(Attractor::new(id, ring, x, y, balance));
+        occupied.push((x, y));
+        attractors.spawn_timers_sec[ring as usize] = balance.pve.attractor.spawn_interval_sec;
+    }
 }
 
 /// Применяет урон от единой боевой фазы к Аттрактору `attractor_id`, фиксируя вклад в награду.

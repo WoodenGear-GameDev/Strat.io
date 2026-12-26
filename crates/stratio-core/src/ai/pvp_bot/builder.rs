@@ -111,20 +111,20 @@ pub fn pick_action(
 
     // Резерв Эссенции под апгрейд Ядра для архетипов с высоким `tech_rush`.
     let saving_for_hq = if hq_lv < 3 && ch.tech_rush >= cfg.hq_essence_reserve_tech_rush {
-        let target_essence = hq_upgrade_essence_target(base, hq_lv, balance);
+        let target_essence = hq_upgrade_essence_target(hq_lv, balance);
         base.economy.essence() >= target_essence * cfg.hq_essence_reserve_ratio
     } else {
         false
     };
 
-    // Ранний анлок Стрелков на Lv1: если накоплено `>= early_shooter_save_ratio` цены апа Казармы Lv2
+    // Ранний анлок Стрелков на Lv2: если накоплено `>= early_shooter_save_ratio` цены апа Казармы Lv2
     // и база не в бою, придерживаем постройку новых Lv1-зданий до апгрейда.
     let has_lv2_barracks = base
         .grid
         .buildings()
         .values()
         .any(|b| b.kind == BuildingKind::Barracks && b.level >= 2);
-    let saving_for_lv2_barracks = if hq_lv == 1
+    let saving_for_lv2_barracks = if hq_lv == 2
         && !in_combat
         && !has_lv2_barracks
         && gen_count >= 3
@@ -420,7 +420,7 @@ fn pick_hq_upgrade(
         }
     }
     let cost = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance);
-    let target_essence = hq_upgrade_essence_target(base, hq_lv, balance);
+    let target_essence = hq_upgrade_essence_target(hq_lv, balance);
     if budget.spendable >= cost.energy && base.economy.essence() >= target_essence {
         Some(GameCommand::Upgrade { slot: hq_slot })
     } else {
@@ -465,12 +465,7 @@ fn hq_required_buildings(hq_lv: u8, arch: &BotArchetypeConfig, balance: &Balance
     (max_b - (max_b - min_b) * arch.character.tech_rush).round() as usize
 }
 
-/// Целевой запас Эссенции для апгрейда Ядра: на Lv3 требуем сразу на Ядро + первый Узел.
-fn hq_upgrade_essence_target(base: &PlayerBase, hq_lv: u8, balance: &BalanceConfig) -> f32 {
-    let hq_essence = building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance).essence;
-    if hq_lv == 2 {
-        hq_essence + building::build_cost(&base.grid, BuildingKind::Node, balance).essence
-    } else {
-        hq_essence
-    }
+/// Целевой запас Эссенции для апгрейда Ядра (под чистыми тирами `HQ Lv3` само открывает весь Т3).
+fn hq_upgrade_essence_target(hq_lv: u8, balance: &BalanceConfig) -> f32 {
+    building::upgrade_cost(BuildingKind::Hq, hq_lv + 1, balance).essence
 }

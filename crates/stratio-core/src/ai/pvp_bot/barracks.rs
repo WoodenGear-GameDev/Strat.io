@@ -45,7 +45,9 @@ pub fn pick_action(
     if barracks.is_empty() {
         return None;
     }
-    barracks.sort_by_key(|entry| entry.level);
+    // Обходим Казармы от старшего уровня к младшему (`Lv3 -> Lv1`), чтобы дорогие Казармы Lv3
+    // первыми закрывали квоту Титанов, а не переводились на Рейдеров/Стрелков.
+    barracks.sort_by(|a, b| b.level.cmp(&a.level));
 
     let mut mix = adapted_army_mix(view, mem, arch, &barracks, balance);
     let mix_sum = (mix[0] + mix[1] + mix[2]).max(0.01);
@@ -53,11 +55,12 @@ pub fn pick_action(
 
     let total = barracks.len() as f32;
     let mut assigned = [0.0_f32; 3];
+    // Порядок от старшего класса к младшему: при открытой квоте Казарма берёт самый высокий доступный тир.
     let options = [
         (
-            DroneKind::Raider,
-            0usize,
-            balance.drones.spec(DroneKind::Raider).min_barracks_level,
+            DroneKind::Titan,
+            2usize,
+            balance.drones.spec(DroneKind::Titan).min_barracks_level,
         ),
         (
             DroneKind::Shooter,
@@ -65,30 +68,35 @@ pub fn pick_action(
             balance.drones.spec(DroneKind::Shooter).min_barracks_level,
         ),
         (
-            DroneKind::Titan,
-            2usize,
-            balance.drones.spec(DroneKind::Titan).min_barracks_level,
+            DroneKind::Raider,
+            0usize,
+            balance.drones.spec(DroneKind::Raider).min_barracks_level,
         ),
     ];
 
     for entry in &barracks {
-        let mut best_kind = DroneKind::Raider;
-        let mut best_deficit = f32::NEG_INFINITY;
+        let mut chosen: Option<(DroneKind, usize)> = None;
         for (kind, idx, min_lv) in options {
-            if entry.level < min_lv {
-                continue;
-            }
-            let deficit = mix[idx] - (assigned[idx] / total);
-            if deficit > best_deficit {
-                best_deficit = deficit;
-                best_kind = kind;
+            if entry.level >= min_lv && (assigned[idx] / total) < mix[idx] {
+                chosen = Some((kind, idx));
+                break;
             }
         }
-        let chosen_idx = match best_kind {
-            DroneKind::Raider => 0,
-            DroneKind::Shooter => 1,
-            DroneKind::Titan => 2,
-        };
+        let (best_kind, chosen_idx) = chosen.unwrap_or_else(|| {
+            let mut best = (DroneKind::Raider, 0usize);
+            let mut best_deficit = f32::NEG_INFINITY;
+            for (kind, idx, min_lv) in options {
+                if entry.level < min_lv {
+                    continue;
+                }
+                let deficit = mix[idx] - (assigned[idx] / total);
+                if deficit > best_deficit {
+                    best_deficit = deficit;
+                    best = (kind, idx);
+                }
+            }
+            best
+        });
         assigned[chosen_idx] += 1.0;
         if best_kind != entry.drone {
             return Some(GameCommand::SetBarracksMode {

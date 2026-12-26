@@ -58,9 +58,14 @@ pub fn pick_action(
             }
         }
         let repair_cost = (b.max_hp - b.hp) * balance.economy.repair_energy_per_hp;
-        if b.kind != BuildingKind::Hq
-            && budget.spendable < repair_cost * balance.ai.base_build.repair_partial_min_ratio
-        {
+        let critical_hq = b.kind == BuildingKind::Hq && ratio < 0.35;
+        if budget.in_combat && !critical_hq {
+            // В бою запускаем ремонт только если он полностью помещается в `spendable`
+            // и не залезает в боевой резерв турелей и побега ТП.
+            if budget.spendable < repair_cost {
+                continue;
+            }
+        } else if budget.spendable < repair_cost * balance.ai.base_build.repair_partial_min_ratio {
             continue;
         }
         let kind_weight = match b.kind {

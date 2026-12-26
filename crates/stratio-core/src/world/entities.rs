@@ -402,19 +402,20 @@ impl Attractor {
     }
 }
 
-/// Хранилище и таймер спавна PvE-Аттракторов комнаты (`WorldState.attractors`).
+/// Хранилище и раздельные по кольцам таймеры спавна PvE-Аттракторов (`WorldState.attractors`).
 pub struct AttractorState {
     pub items: Vec<Attractor>,
     pub(crate) next_id: u32,
-    pub(crate) spawn_timer_sec: f32,
+    pub(crate) spawn_timers_sec: [f32; 3],
 }
 
 impl AttractorState {
     pub fn new(balance: &BalanceConfig) -> Self {
+        let delay = balance.pve.attractor.initial_delay_sec;
         Self {
             items: Vec::new(),
             next_id: 1,
-            spawn_timer_sec: balance.pve.attractor.initial_delay_sec,
+            spawn_timers_sec: [delay; 3],
         }
     }
 }

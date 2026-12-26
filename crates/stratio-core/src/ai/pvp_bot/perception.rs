@@ -95,12 +95,21 @@ pub struct SeenBase {
 pub struct BotView<'a> {
     pub me: &'a PlayerBase,
     pub vision: Vec<VisionArea>,
+    /// Длина префикса `vision` только от своей базы и дронов (без подсветки маяков, как в `teleport.rs`).
+    pub player_vision_len: usize,
     pub my_drones: Vec<VisibleDrone>,
     pub enemy_drones: Vec<VisibleDrone>,
     pub visible_bases: Vec<VisibleBase>,
     pub attractors: Vec<VisibleAttractor>,
     pub crystals: Vec<VisibleCrystal>,
     pub red_fog: Vec<Point>,
+}
+
+impl<'a> BotView<'a> {
+    /// Собственный обзор бота (база + Узлы + свои дроны) без кругов подсветки Аттракторов.
+    pub fn player_vision(&self) -> &[VisionArea] {
+        &self.vision[..self.player_vision_len.min(self.vision.len())]
+    }
 }
 
 /// Строит честный срез `BotView` для бота `me` поверх единого `vision::collect_visible_world`
@@ -167,6 +176,7 @@ pub fn build_view<'a>(
     BotView {
         me,
         vision: visible.vision,
+        player_vision_len: visible.player_vision_len,
         my_drones,
         enemy_drones,
         visible_bases,

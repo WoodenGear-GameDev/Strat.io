@@ -22,8 +22,8 @@ use super::teleport;
 
 /// Порог прибытия базы к цели `Point` (px).
 const BASE_ARRIVE_EPS_PX: f32 = 2.0;
-/// Запас сверх `welzl_r`, чтобы орбита гарнизона (`welzl_r + 14`) не залезала в нижнее кольцо.
-const GARRISON_BORDER_PAD_PX: f32 = 30.0;
+/// Запас сверх `welzl_r`, чтобы внешний эшелон орбиты гарнизона (`v1.2.0`) не залезал в нижнее кольцо.
+const GARRISON_BORDER_PAD_PX: f32 = 75.0;
 
 /// Зажимает целевую точку движения базы в допустимых границах её кольца и арены.
 pub fn clamp_base_target(

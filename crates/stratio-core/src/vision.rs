@@ -22,6 +22,8 @@ pub struct VisionArea {
 /// Единый результат расчёта видимого мира для игрока или PvP-бота (только индексы/ID, без сетевых DTO).
 pub struct VisibleWorld {
     pub vision: Vec<VisionArea>,
+    /// Длина префикса `vision`, относящегося только к собственной базе и дронам игрока (без обзора маяков).
+    pub player_vision_len: usize,
     pub base_ids: Vec<u32>,
     pub drone_indices: Vec<usize>,
     pub crystal_indices: Vec<usize>,
@@ -122,6 +124,7 @@ pub fn collect_visible_world(
         &world.drones.items,
         balance,
     );
+    let player_vision_len = vision.len();
     append_attractor_vision(&mut vision, &world.attractors.items, balance);
 
     // 1. Базы: своя всегда видна; чужая — по кругу Вельцля с допуском `server_fog_pad`.
@@ -180,6 +183,7 @@ pub fn collect_visible_world(
 
     Some(VisibleWorld {
         vision,
+        player_vision_len,
         base_ids,
         drone_indices,
         crystal_indices,
