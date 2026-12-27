@@ -27,6 +27,28 @@ impl DirectorState {
             next_bot_name_idx: 0,
         }
     }
+
+    /// Возвращает минимальный срез таймеров директора для сохранения локального мира.
+    pub(super) fn snapshot(&self) -> (f32, bool, usize) {
+        (
+            self.bot_respawn_timer_sec,
+            self.initial_fill_done,
+            self.next_bot_name_idx,
+        )
+    }
+
+    /// Восстанавливает директора из сохранённого среза локального мира.
+    pub(super) fn from_snapshot(
+        bot_respawn_timer_sec: f32,
+        initial_fill_done: bool,
+        next_bot_name_idx: usize,
+    ) -> Self {
+        Self {
+            bot_respawn_timer_sec,
+            initial_fill_done,
+            next_bot_name_idx,
+        }
+    }
 }
 
 /// Выполняет один шаг директора: поддерживает баланс живых игроков с PvP-ботами.

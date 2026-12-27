@@ -7,13 +7,15 @@ use stratio_types::AxialCoord;
 
 use super::axial;
 
+use serde::{Deserialize, Serialize};
+
 /// Допуск `f32` при проверке попадания точки внутрь окружности.
 const CIRCLE_EPS: f32 = 1e-3;
 /// Порог коллинеарности 3 точек (защита от деления на ноль).
 const COLLINEAR_EPS: f32 = 1e-4;
 
 /// Окружность в локальных мировых координатах базы (относительно Ядра `(0, 0)`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Circle {
     pub x: f32,
     pub y: f32,

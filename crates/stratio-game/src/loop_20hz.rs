@@ -10,24 +10,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use stratio_core::BalanceConfig;
-use stratio_core::ai::{self, AiState};
-use stratio_core::command::{self, GameCommand};
-use stratio_core::tick;
-use stratio_core::types::ActionError;
+use stratio_core::command;
 use stratio_core::world::WorldState;
 use stratio_protocol::{ClientMsg, ErrorCode, MatchResultPayload, ServerMetrics, ServerMsg};
+use stratio_room::{LEADERBOARD_EVERY_TICKS, RoomCore, TICK_DT_SEC, visibility};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::meta_client::MetaClient;
 use crate::outbound::{self, ClientReceiver, ClientSender};
-use crate::visibility;
 
-/// Шаг фиксированного тика сервера: `50` мс (`20` Гц).
-const TICK_DT_SEC: f32 = 0.05;
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 const ROOM_EVENTS_CAP: usize = 512;
-/// Период рассылки `MatchLeaderboard` в тиках (`20` тиков = `1` Гц).
-const LEADERBOARD_EVERY_TICKS: u32 = 20;
 /// Порог предупреждения о медленном тике (мс) при бюджете `50` мс для `20` Гц.
 const SLOW_TICK_WARN_MS: f32 = 40.0;
 /// Минимальный интервал между предупреждениями `Slow tick`, чтобы не забивать лог при перегрузке.
@@ -69,8 +62,7 @@ async fn run_room_loop(
     meta_client: Option<MetaClient>,
 ) {
     let match_seed = generate_room_seed();
-    let mut world = WorldState::with_seed(&balance, match_seed);
-    let mut ai = AiState::with_seed(&balance, match_seed);
+    let mut room = RoomCore::with_seed(balance, match_seed);
     let mut clients: HashMap<u32, ClientSession> = HashMap::new();
     let mut pending_packets: Vec<(u32, ClientMsg)> = Vec::new();
     let mut ticker = tokio::time::interval(TICK_INTERVAL);
@@ -103,8 +95,8 @@ async fn run_room_loop(
                                 p1_ms: peak_p1_ms,
                                 step_ms: peak_step_ms,
                                 snap_ms: peak_snap_ms,
-                                bases: world.bases.len() as u16,
-                                drones: world.drones.items.len() as u16,
+                                bases: room.world.bases.len() as u16,
+                                drones: room.world.drones.items.len() as u16,
                                 clients: clients.len() as u16,
                             };
                             tick_sum_ms = 0.0;
@@ -121,29 +113,22 @@ async fn run_room_loop(
                 // Фаза 1: буферизованные команды живых игроков + системные действия и команды ИИ.
                 let t_phase1 = Instant::now();
                 for (player_id, msg) in pending_packets.drain(..) {
-                    apply_buffered_client_msg(player_id, msg, &mut world, &mut clients, &balance);
+                    apply_buffered_client_msg(player_id, msg, &mut room, &mut clients);
                 }
-                let (ai_cmds, room_actions) =
-                    ai::collect_ai_commands(&world, &mut ai, TICK_DT_SEC, &balance);
-                for action in room_actions {
-                    command::apply_room_action(&mut world, action, &balance);
-                }
-                for (participant_id, cmd) in ai_cmds {
-                    let _ = command::apply_command(&mut world, participant_id, cmd, &balance);
-                }
+                room.step_ai(TICK_DT_SEC);
                 let phase1_ms = t_phase1.elapsed().as_secs_f32() * 1000.0;
 
                 // Фазы 2–5 внутри ядра (включая деградацию скрытых целей в тумане).
                 let t_step = Instant::now();
-                tick::step_tick(&mut world, TICK_DT_SEC, &balance);
+                room.step_world(TICK_DT_SEC);
                 let step_ms = t_step.elapsed().as_secs_f32() * 1000.0;
 
                 // Фаза 6: `GameOver`, персональные снапшоты по туману войны и таблица лидеров.
                 let t_snap = Instant::now();
-                send_game_overs(&mut world, &mut clients, &players_online, meta_client.as_ref());
-                broadcast_snapshots(&world, &clients, &balance);
-                if world.tick % LEADERBOARD_EVERY_TICKS == 0 {
-                    broadcast_leaderboard(&world, &clients);
+                send_game_overs(&mut room.world, &mut clients, &players_online, meta_client.as_ref());
+                broadcast_snapshots(&room.world, &clients, &room.balance);
+                if room.world.tick % LEADERBOARD_EVERY_TICKS == 0 {
+                    broadcast_leaderboard(&room.world, &clients);
                 }
                 let snap_ms = t_snap.elapsed().as_secs_f32() * 1000.0;
 
@@ -160,9 +145,9 @@ async fn run_room_loop(
                 if total_ms > SLOW_TICK_WARN_MS && can_warn {
                     eprintln!(
                         "[WARN] slow tick #{}: total={total_ms:.1}ms (p1={phase1_ms:.1}ms step={step_ms:.1}ms snap={snap_ms:.1}ms) bases={} drones={} clients={}",
-                        world.tick,
-                        world.bases.len(),
-                        world.drones.items.len(),
+                        room.world.tick,
+                        room.world.bases.len(),
+                        room.world.drones.items.len(),
                         clients.len()
                     );
                     last_slow_warn = Some(Instant::now());
@@ -171,10 +156,10 @@ async fn run_room_loop(
             Some(event) = rx.recv() => {
                 handle_event(
                     event,
-                    &mut world,
+                    &mut room.world,
                     &mut clients,
                     &mut pending_packets,
-                    &balance,
+                    &room.balance,
                     server_tps,
                     server_metrics,
                     &players_online,
@@ -259,75 +244,28 @@ fn handle_event(
     }
 }
 
-/// Транслирует один буферизованный `ClientMsg` в `GameCommand` и исполняет через `command::apply_command`.
+/// Транслирует один буферизованный `ClientMsg` в `GameCommand` через общий `RoomCore`.
 fn apply_buffered_client_msg(
     player_id: u32,
     msg: ClientMsg,
-    world: &mut WorldState,
+    room: &mut RoomCore,
     clients: &mut HashMap<u32, ClientSession>,
-    balance: &BalanceConfig,
 ) {
     if !clients.contains_key(&player_id) {
         return;
     }
 
-    let (seq_opt, cmd_opt) = decode_client_msg(msg);
-
-    let exec_result = match cmd_opt {
-        Some(cmd) => command::apply_command(world, player_id, cmd, balance),
-        None => Ok(()),
-    };
-
+    let (seq_opt, err_code) = room.apply_client_msg(player_id, msg);
     if let Some(seq) = seq_opt
         && let Some(session) = clients.get_mut(&player_id)
     {
         session.last_ack_seq = session.last_ack_seq.max(seq);
-        if let Err(err) = exec_result {
-            let code = match err {
-                ActionError::InvalidSlot => ErrorCode::InvalidSlot,
-                ActionError::NotEnoughResources => ErrorCode::NotEnoughResources,
-            };
+        if let Some(code) = err_code {
             let err_msg = ServerMsg::ActionError { seq, code };
             if let Ok(bytes) = stratio_protocol::encode_server(&err_msg) {
                 session.sender.send_control(bytes);
             }
         }
-    }
-}
-
-fn decode_client_msg(msg: ClientMsg) -> (Option<u32>, Option<GameCommand>) {
-    match msg {
-        ClientMsg::Join { .. } | ClientMsg::Ping { .. } => (None, None),
-        ClientMsg::Build { seq, slot, kind } => {
-            (Some(seq), Some(GameCommand::Build { slot, kind }))
-        }
-        ClientMsg::Upgrade { seq, slot } => (Some(seq), Some(GameCommand::Upgrade { slot })),
-        ClientMsg::Repair { seq, slot } => (Some(seq), Some(GameCommand::Repair { slot })),
-        ClientMsg::Sell { seq, slot } => (Some(seq), Some(GameCommand::Sell { slot })),
-        ClientMsg::SetBarracksMode {
-            seq,
-            slot,
-            drone_kind,
-        } => (
-            Some(seq),
-            Some(GameCommand::SetBarracksMode { slot, drone_kind }),
-        ),
-        ClientMsg::SetTurretMode { seq, slot, mode } => {
-            (Some(seq), Some(GameCommand::SetTurretMode { slot, mode }))
-        }
-        ClientMsg::BaseTeleport { seq, x, y } => {
-            (Some(seq), Some(GameCommand::BaseTeleport { x, y }))
-        }
-        ClientMsg::SetTeleportAim { seq, active } => {
-            (Some(seq), Some(GameCommand::SetTeleportAim { active }))
-        }
-        ClientMsg::SquadOrder { seq, target } => (Some(seq), Some(GameCommand::SquadOrder(target))),
-        ClientMsg::SquadSetAutoReinforce { seq, enabled } => (
-            Some(seq),
-            Some(GameCommand::SquadSetAutoReinforce { enabled }),
-        ),
-        ClientMsg::SquadRecallHome { seq } => (Some(seq), Some(GameCommand::SquadRecallHome)),
-        ClientMsg::BaseOrder { seq, target } => (Some(seq), Some(GameCommand::BaseOrder(target))),
     }
 }
 

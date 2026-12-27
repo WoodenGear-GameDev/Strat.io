@@ -1,0 +1,11 @@
+[package]
+name = "stratio-room"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+postcard = { version = "1", features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+stratio-types = { path = "../stratio-types" }
+stratio-core = { path = "../stratio-core" }
+stratio-protocol = { path = "../stratio-protocol" }

@@ -7,6 +7,7 @@ mod arena_view;
 mod camera;
 mod hud_view;
 mod input;
+mod local_match;
 mod net;
 mod smoothing;
 mod state;

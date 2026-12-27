@@ -15,6 +15,7 @@ import {
   type JoinResponse,
   type RecentMatch,
 } from "./api";
+import { hasSavedLocalWorld } from "../storage/local_world";
 
 type AuthTab = "login" | "register";
 type ViewMode = "lobby" | "auth" | "profile";
@@ -30,9 +31,10 @@ export interface AuthJoinPayload {
   isGuest: boolean;
 }
 
-/** Колбэки наружу для запуска матча по `join_token`, реакции на сессию и открытия лидерборда. */
+/** Колбэки наружу для запуска матча (онлайн или локально), реакции на сессию и открытия лидерборда. */
 export interface AuthPanelCallbacks {
   onJoin: (payload: AuthJoinPayload) => void | Promise<void>;
+  onStartLocal?: (payload: { nickname: string; freshWorld: boolean }) => void | Promise<void>;
   onAuthChange?: (profile: AccountProfile | null) => void;
   onOpenLeaderboard?: () => void;
 }
@@ -53,6 +55,7 @@ export function mountAuthPanel(
   let view: ViewMode = "lobby";
   let tab: AuthTab = "login";
   let profile: AccountProfile | null = null;
+  let hasLocalSave = false;
   let busy = false;
   let errorText = "";
 
@@ -86,6 +89,20 @@ export function mountAuthPanel(
   const playBtn = btnEl("▶ В бой", "lobby-btn lobby-btn-primary", "submit");
   playForm.append(guestInput, playBtn);
 
+  // Локальный оффлайн-мир (хранится в IndexedDB и замораживается при выходе).
+  const localRow = el("div", "lobby-row");
+  const localPlayBtn = callbacks.onStartLocal
+    ? btnEl("Локальная игра", "lobby-btn lobby-btn-tonal", "button")
+    : null;
+  const localNewBtn = callbacks.onStartLocal
+    ? btnEl("Новый мир", "lobby-btn lobby-btn-secondary hidden", "button")
+    : null;
+  if (localPlayBtn && localNewBtn) {
+    localRow.append(localPlayBtn, localNewBtn);
+  } else {
+    localRow.classList.add("hidden");
+  }
+
   const lobbyRow = el("div", "lobby-row");
   const openAuthBtn = btnEl("Войти / Регистрация", "lobby-btn lobby-btn-secondary", "button");
   lobbyRow.append(openAuthBtn);
@@ -94,7 +111,7 @@ export function mountAuthPanel(
     : null;
   if (lbBtn) lobbyRow.append(lbBtn);
 
-  lobbyCard.append(brand, lobbyErrorEl, accountBar, playForm, lobbyRow);
+  lobbyCard.append(brand, lobbyErrorEl, accountBar, playForm, localRow, lobbyRow);
 
   // --- 2. Модалка Вход / Регистрация ---
   const authCard = el("div", "lobby-card hidden");
@@ -168,8 +185,15 @@ export function mountAuthPanel(
       guestInput, playBtn, openAuthBtn, openProfileBtn, logoutBtn,
       loginTabBtn, registerTabBtn, closeAuthBtn, userInput, passInput, authSubmitBtn, closeProfileBtn,
     ];
+    if (localPlayBtn) controls.push(localPlayBtn);
+    if (localNewBtn) controls.push(localNewBtn);
     if (lbBtn) controls.push(lbBtn);
     for (const c of controls) c.disabled = busy;
+
+    if (localPlayBtn && localNewBtn) {
+      localPlayBtn.textContent = hasLocalSave ? "Продолжить локально" : "Локальная игра";
+      localNewBtn.classList.toggle("hidden", !hasLocalSave);
+    }
 
     loginTabBtn.classList.toggle("is-active", tab === "login");
     registerTabBtn.classList.toggle("is-active", tab === "register");
@@ -209,10 +233,36 @@ export function mountAuthPanel(
     }
   };
 
-  const loadSession = (): Promise<void> => run(async () => {
-    profile = await getMe();
-    callbacks.onAuthChange?.(profile);
-  });
+  const refreshLocalSaveFlag = async (): Promise<void> => {
+    hasLocalSave = await hasSavedLocalWorld();
+    render();
+  };
+
+  const loadSession = async (): Promise<void> => {
+    void refreshLocalSaveFlag();
+    try {
+      profile = await getMe();
+      callbacks.onAuthChange?.(profile);
+    } catch {
+      // В оффлайне `stratio-meta` недоступен — не показываем ошибку при открытии лобби.
+      profile = null;
+      callbacks.onAuthChange?.(null);
+    }
+    render();
+  };
+
+  const startLocal = (freshWorld: boolean): void => {
+    if (!callbacks.onStartLocal) return;
+    const nick = profile ? profile.username : guestInput.value.trim();
+    if (!profile) saveGuestNick(nick);
+    void run(async () => callbacks.onStartLocal?.({
+      nickname: nick || "Player",
+      freshWorld,
+    }));
+  };
+
+  localPlayBtn?.addEventListener("click", () => startLocal(false));
+  localNewBtn?.addEventListener("click", () => startLocal(true));
 
   openAuthBtn.addEventListener("click", () => { view = "auth"; errorText = ""; render(); });
   closeAuthBtn.addEventListener("click", () => { view = "lobby"; errorText = ""; render(); });

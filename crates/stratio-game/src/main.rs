@@ -8,7 +8,6 @@
 mod loop_20hz;
 mod meta_client;
 mod outbound;
-mod visibility;
 mod ws;
 
 use std::sync::Arc;

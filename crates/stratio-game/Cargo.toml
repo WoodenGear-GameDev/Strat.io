@@ -7,6 +7,7 @@ edition = "2024"
 stratio-types = { path = "../stratio-types" }
 stratio-core = { path = "../stratio-core" }
 stratio-protocol = { path = "../stratio-protocol" }
+stratio-room = { path = "../stratio-room" }
 axum = { version = "0.8", features = ["ws"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net"] }

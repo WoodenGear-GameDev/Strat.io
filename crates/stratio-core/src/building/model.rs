@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::arena;
 use crate::config::BalanceConfig;
 use crate::grid::{self, Circle};
@@ -10,7 +12,7 @@ use stratio_types::AxialCoord;
 use stratio_types::{BuildingKind, DroneKind, SlotId, TurretMode};
 
 /// Специфическое состояние активного модуля (у Ядра/Генератора/Узла/Движка — `Passive`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum ModuleState {
     Passive,
     Barracks {
@@ -24,14 +26,14 @@ pub enum ModuleState {
 }
 
 /// Состояние активного плавного ремонта одного модуля.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct RepairProgress {
     pub remaining_hp: f32,
     pub hp_per_sec: f32,
 }
 
 /// Один живой модуль базы со здоровьем, уровнем, вложенными ресурсами и состоянием.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Building {
     pub kind: BuildingKind,
     pub level: u8,
@@ -45,7 +47,7 @@ pub struct Building {
 
 /// Сетка одной базы: открытые гексы, кэш окружности Вельцля, живые модули и временные руины.
 /// Используем `BTreeSet`/`BTreeMap` для строго детерминированного порядка обхода.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct BaseGrid {
     open_hexes: BTreeSet<AxialCoord>,
     /// Кэшированная окружность Вельцля по `open_hexes` (пересчитывается только при изменении сетки).

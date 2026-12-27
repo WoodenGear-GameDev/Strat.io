@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::arena;
 use crate::building::BaseGrid;
 use crate::config::BalanceConfig;
@@ -24,6 +26,7 @@ const PLAYER_COLOR_COUNT: u8 = 8;
 
 /// Состояние одной базы участника: идентификация, координаты и доменные агрегаты.
 /// Чисто сетевое поле `last_ack_seq` намеренно вынесено в `stratio-game`.
+#[derive(Serialize, Deserialize)]
 pub struct PlayerBase {
     pub id: u32,
     pub kind: ParticipantKind,
@@ -102,16 +105,20 @@ pub enum RoomAction {
 }
 
 /// Авторитетное состояние одной игровой комнаты (`room_id = 0` на старте).
+#[derive(Serialize, Deserialize)]
 pub struct WorldState {
     pub tick: u32,
     pub(crate) rng: u64,
     next_player_id: u32,
+    #[serde(skip)]
     spawn_anchors: Vec<SpawnPoint>,
     pub bases: BTreeMap<u32, PlayerBase>,
     pub drones: DronesState,
+    #[serde(skip)]
     pub combat: CombatState,
     pub attractors: AttractorState,
     pub crystals: CrystalState,
+    #[serde(skip)]
     pub(crate) spatial: SpatialScratch,
 }
 
@@ -142,6 +149,17 @@ impl WorldState {
             crystals,
             spatial,
         }
+    }
+
+    /// Восстанавливает несериализуемые кэши (`spawn_anchors`, `spatial`) после десериализации мира.
+    pub fn restore_transient(&mut self, balance: &BalanceConfig) {
+        let w = &balance.world;
+        self.spawn_anchors = spawn::generate_sunflower_points(
+            spawn::SPAWN_POINTS_COUNT,
+            w.spawn_min_radius,
+            w.spawn_max_radius,
+        );
+        self.spatial = SpatialScratch::new(w.map_radius, spatial::SPATIAL_CELL_SIZE);
     }
 
     /// Добавляет нового живого игрока в комнату со спавн-щитом `18` с и возвращает `player_id`.

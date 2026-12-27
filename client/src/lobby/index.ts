@@ -10,13 +10,20 @@ import { mountRankings } from "./rankings";
 
 const DISSOLVE_MS = 400;
 
-/** Параметры запуска матча, передаваемые наружу после успешного `POST /api/join`. */
-export interface StartMatchPayload {
-  wsUrl: string;
-  joinToken: string;
-  nickname: string;
-  isGuest: boolean;
-}
+/** Параметры запуска матча (онлайн через `stratio-game` или локальный оффлайн-мир). */
+export type StartMatchPayload =
+  | {
+      mode: "online";
+      wsUrl: string;
+      joinToken: string;
+      nickname: string;
+      isGuest: boolean;
+    }
+  | {
+      mode: "local";
+      nickname: string;
+      freshWorld: boolean;
+    };
 
 /** Колбэки экрана лобби. */
 export interface LobbyCallbacks {
@@ -54,10 +61,17 @@ export function mountLobby(container: HTMLElement, callbacks: LobbyCallbacks): L
   const auth = mountAuthPanel(overlay, {
     onJoin: ({ join, nickname, isGuest }) =>
       callbacks.onStartMatch({
+        mode: "online",
         wsUrl: join.ws_url,
         joinToken: join.join_token,
         nickname,
         isGuest,
+      }),
+    onStartLocal: ({ nickname, freshWorld }) =>
+      callbacks.onStartMatch({
+        mode: "local",
+        nickname,
+        freshWorld,
       }),
     onOpenLeaderboard: () => {
       auth.hide();

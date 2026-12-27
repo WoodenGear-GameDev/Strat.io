@@ -5,11 +5,23 @@
 mod director;
 mod pvp_bot;
 
+use serde::{Deserialize, Serialize};
+
 use crate::command::GameCommand;
 use crate::config::BalanceConfig;
 use crate::world::{RoomAction, WorldState};
 
-/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game` и `stratio-sim`).
+/// Компактный сериализуемый срез `AiState` (таймеры директора и архетипы живых ботов).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiSnapshot {
+    pub bot_respawn_timer_sec: f32,
+    pub initial_fill_done: bool,
+    pub next_bot_name_idx: usize,
+    pub pvp_rng_seed: u64,
+    pub bot_archetypes: Vec<(u32, usize)>,
+}
+
+/// Внешняя память ИИ и директора комнаты (живёт рядом с `WorldState` в `stratio-game`, `stratio-room` и `stratio-sim`).
 pub struct AiState {
     director: director::DirectorState,
     pvp: pvp_bot::PvpBotState,
@@ -27,6 +39,31 @@ impl AiState {
     /// Возвращает индекс архетипа PvP-бота `player_id` в `balance.ai.archetypes` (для отчётов/логов).
     pub fn bot_archetype_index(&self, player_id: u32) -> Option<usize> {
         self.pvp.archetype_index(player_id)
+    }
+
+    /// Снимает компактный срез `AiState` для сохранения локального мира на диск.
+    pub fn to_snapshot(&self) -> AiSnapshot {
+        let (bot_respawn_timer_sec, initial_fill_done, next_bot_name_idx) = self.director.snapshot();
+        let (pvp_rng_seed, bot_archetypes) = self.pvp.snapshot();
+        AiSnapshot {
+            bot_respawn_timer_sec,
+            initial_fill_done,
+            next_bot_name_idx,
+            pvp_rng_seed,
+            bot_archetypes,
+        }
+    }
+
+    /// Восстанавливает `AiState` из сохранённого среза `AiSnapshot`.
+    pub fn from_snapshot(snap: AiSnapshot, balance: &BalanceConfig) -> Self {
+        Self {
+            director: director::DirectorState::from_snapshot(
+                snap.bot_respawn_timer_sec,
+                snap.initial_fill_done,
+                snap.next_bot_name_idx,
+            ),
+            pvp: pvp_bot::PvpBotState::from_snapshot(balance, snap.pvp_rng_seed, snap.bot_archetypes),
+        }
     }
 }
 

@@ -35,6 +35,8 @@ const PVP_BOT_SALT: u64 = 0xD1B5_4A32_D192_ED03;
 /// Хранилище памяти всех живых PvP-ботов в комнате и переиспользуемых сеток видимости.
 pub struct PvpBotState {
     memories: HashMap<u32, BotMemory>,
+    /// Сохранённые индексы архетипов после разморозки мира (чтобы боты не меняли характер).
+    saved_archetypes: HashMap<u32, usize>,
     rng_seed: u64,
     drone_grid: SpatialGrid<usize>,
     crystal_grid: SpatialGrid<usize>,
@@ -48,6 +50,45 @@ impl PvpBotState {
         let w = &balance.world;
         Self {
             memories: HashMap::new(),
+            saved_archetypes: HashMap::new(),
+            rng_seed,
+            drone_grid: SpatialGrid::new(w.map_radius, spatial::SPATIAL_CELL_SIZE),
+            crystal_grid: SpatialGrid::new(w.map_radius, spatial::SPATIAL_CELL_SIZE),
+            stamp: QueryStamp::new(),
+        }
+    }
+
+    /// Возвращает `(rng_seed, [(bot_id, archetype_idx), ...])` для сохранения локального мира.
+    pub(super) fn snapshot(&self) -> (u64, Vec<(u32, usize)>) {
+        let mut archetypes: Vec<(u32, usize)> = self
+            .memories
+            .iter()
+            .map(|(&id, mem)| (id, mem.archetype_idx))
+            .collect();
+        for (&id, &arch_idx) in &self.saved_archetypes {
+            if !self.memories.contains_key(&id) {
+                archetypes.push((id, arch_idx));
+            }
+        }
+        archetypes.sort_unstable_by_key(|(id, _)| *id);
+        (self.rng_seed, archetypes)
+    }
+
+    /// Восстанавливает состояние PvP-ботов из сохранённого среза.
+    pub(super) fn from_snapshot(
+        balance: &BalanceConfig,
+        rng_seed: u64,
+        bot_archetypes: Vec<(u32, usize)>,
+    ) -> Self {
+        let w = &balance.world;
+        let max_arch = balance.ai.archetypes.len();
+        let saved_archetypes = bot_archetypes
+            .into_iter()
+            .filter(|(_, idx)| *idx < max_arch)
+            .collect();
+        Self {
+            memories: HashMap::new(),
+            saved_archetypes,
             rng_seed,
             drone_grid: SpatialGrid::new(w.map_radius, spatial::SPATIAL_CELL_SIZE),
             crystal_grid: SpatialGrid::new(w.map_radius, spatial::SPATIAL_CELL_SIZE),
@@ -104,7 +145,10 @@ pub fn step(
             continue;
         };
         let mem = state.memories.entry(bot_id).or_insert_with(|| BotMemory {
-            archetype_idx: pick_archetype_index(balance, &mut state.rng_seed),
+            archetype_idx: state
+                .saved_archetypes
+                .remove(&bot_id)
+                .unwrap_or_else(|| pick_archetype_index(balance, &mut state.rng_seed)),
             decision_timer_sec: arena::next_unit_f32(&mut state.rng_seed) * pacing.decision_interval_sec,
             barracks_adapt_timer_sec: balance.ai.base_build.barracks_adapt_interval_sec,
             turret_mode_cooldown_sec: 0.0,

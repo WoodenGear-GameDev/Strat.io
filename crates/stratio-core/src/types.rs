@@ -1,6 +1,8 @@
 //! Общие локальные типы ядра (`stratio-core`), не входящие в `stratio-types`.
 //! Опирается на docs/architecture.md §2, §5–§6.
 
+use serde::{Deserialize, Serialize};
+
 /// Причина отказа действия игрока над модулями, приказами или телепортом.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ActionError {
@@ -11,7 +13,7 @@ pub enum ActionError {
 }
 
 /// Тип участника в игровой комнате: живой игрок или PvP-бот.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ParticipantKind {
     Human,
     Bot,

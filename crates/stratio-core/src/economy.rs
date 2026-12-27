@@ -3,6 +3,8 @@
 //! в доменах конкретных действий (`building::costs`, `movement::teleport` и т. д.),
 //! а списание и начисление ресурсов всегда идут через методы `EconomyState`.
 
+use serde::{Deserialize, Serialize};
+
 use crate::config::BalanceConfig;
 use crate::types::ActionError;
 
@@ -14,7 +16,7 @@ pub struct ResourceCost {
 }
 
 /// Текущие запасы ресурсов одного игрока/участника (поля приватны — мутации только через методы).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct EconomyState {
     energy: f32,
     essence: f32,

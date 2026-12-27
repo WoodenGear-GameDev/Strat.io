@@ -91,6 +91,12 @@ pub(crate) struct SpatialScratch {
     pub(crate) collider_base_ids: Vec<u32>,
 }
 
+impl Default for SpatialScratch {
+    fn default() -> Self {
+        Self::new(1.0, SPATIAL_CELL_SIZE)
+    }
+}
+
 impl SpatialScratch {
     /// Создаёт набор сеток и пустых рабочих буферов под геометрию арены из `BalanceConfig`.
     pub(crate) fn new(map_radius: f32, cell_size: f32) -> Self {

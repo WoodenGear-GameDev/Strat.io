@@ -10,7 +10,8 @@ import type { StartMatchPayload } from "./lobby";
 import { joinGame } from "./lobby/api";
 import { mountMinimap } from "./renderer/minimap";
 import { mountStage } from "./renderer/stage";
-import { connectGameSocket, type GameSocketHandle } from "./transport/ws";
+import { connectLocalMatch, type LocalMatchHandle } from "./transport/local";
+import { connectGameSocket, type GameSocketHandle, type SocketCallbacks } from "./transport/ws";
 import initWasm, { ClientApp } from "./wasm-pkg/stratio_wasm";
 
 const HUD_SYNC_INTERVAL_MS = 120;
@@ -40,6 +41,7 @@ interface GameRuntime {
 let runtimePromise: Promise<GameRuntime> | null = null;
 let runtime: GameRuntime | null = null;
 let socket: GameSocketHandle | null = null;
+let localMatch: LocalMatchHandle | null = null;
 let inMatch = false;
 let currentIsGuest = true;
 let lastPayload: StartMatchPayload | null = null;
@@ -58,61 +60,83 @@ export async function startMatch(
 ): Promise<void> {
   const rt = await ensureRuntime();
   socket?.close();
+  socket = null;
+  localMatch = null;
   lastPayload = payload ?? null;
   lastHooks = hooks;
-  currentIsGuest = payload?.isGuest ?? true;
+  currentIsGuest = payload?.mode === "online" ? payload.isGuest : false;
   rt.stage.setOnOutgoing(flushOutgoing);
 
   await new Promise<void>((resolve, reject) => {
     let settled = false;
-    socket = connectGameSocket(
-      rt.engine,
-      {
-        onReady() {
-          inMatch = true;
-          rt.debugOverlay?.onConnect();
-          syncAll();
-          setMatchUiVisible(rt, true);
-          rt.stage.setActive(true);
-          hooks?.onReady?.();
+    const callbacks: SocketCallbacks = {
+      onReady() {
+        inMatch = true;
+        rt.debugOverlay?.onConnect();
+        syncAll();
+        setMatchUiVisible(rt, true);
+        rt.stage.setActive(true);
+        hooks?.onReady?.();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      },
+      onStatus(status) {
+        if (!inMatch) return;
+        rt.connBanner.hidden = status === null;
+        if (status !== null && rt.connText.textContent !== status) {
+          rt.connText.textContent = status;
+        }
+      },
+      onTitle(title) {
+        if (document.title !== title) {
+          document.title = title;
+        }
+      },
+      onDisconnect(wasReady, reason) {
+        rt.stage.resetFx();
+        rt.debugOverlay?.onDisconnect(reason);
+        if (!wasReady && !settled) {
+          settled = true;
+          reject(new Error(reason || "Не удалось подключиться к игровой ноде"));
+        }
+      },
+      onProtocolMismatch() {
+        hooks?.onProtocolMismatch?.();
+      },
+      ...(rt.debugOverlay
+        ? {
+            onDebugPacket: (bytesLen, changed, bufferedAmount, nowMs) =>
+              rt.debugOverlay?.onPacketIn(bytesLen, changed, bufferedAmount, nowMs),
+            onDebugOutgoing: (bufferedAmount, nowMs) =>
+              rt.debugOverlay?.onOutgoingCmd(bufferedAmount, nowMs),
+          }
+        : {}),
+    };
+
+    if (payload?.mode === "local") {
+      void connectLocalMatch(rt.engine, callbacks, {
+        nickname: payload.nickname,
+        freshWorld: payload.freshWorld,
+      })
+        .then((handle) => {
+          localMatch = handle;
+          socket = handle;
+        })
+        .catch((err) => {
           if (!settled) {
             settled = true;
-            resolve();
+            reject(err instanceof Error ? err : new Error("Не удалось запустить локальный мир"));
           }
-        },
-        onStatus(status) {
-          if (!inMatch) return;
-          rt.connBanner.hidden = status === null;
-          if (status !== null && rt.connText.textContent !== status) {
-            rt.connText.textContent = status;
-          }
-        },
-        onTitle(title) {
-          if (document.title !== title) {
-            document.title = title;
-          }
-        },
-        onDisconnect(wasReady, reason) {
-          rt.stage.resetFx();
-          rt.debugOverlay?.onDisconnect(reason);
-          if (!wasReady && !settled) {
-            settled = true;
-            reject(new Error(reason || "Не удалось подключиться к игровой ноде"));
-          }
-        },
-        onProtocolMismatch() {
-          hooks?.onProtocolMismatch?.();
-        },
-        ...(rt.debugOverlay
-          ? {
-              onDebugPacket: (bytesLen, changed, bufferedAmount, nowMs) =>
-                rt.debugOverlay?.onPacketIn(bytesLen, changed, bufferedAmount, nowMs),
-              onDebugOutgoing: (bufferedAmount, nowMs) =>
-                rt.debugOverlay?.onOutgoingCmd(bufferedAmount, nowMs),
-            }
-          : {}),
-      },
-      payload
+        });
+      return;
+    }
+
+    socket = connectGameSocket(
+      rt.engine,
+      callbacks,
+      payload?.mode === "online"
         ? {
             wsUrl: payload.wsUrl,
             nickname: payload.nickname,
@@ -229,6 +253,7 @@ function returnToLobby(openRegister: boolean): void {
   runtime?.stage.setActive(false);
   socket?.close();
   socket = null;
+  localMatch = null;
   if (runtime) setMatchUiVisible(runtime, false);
   lastHooks?.onReturnToLobby?.(openRegister);
 }
@@ -236,7 +261,12 @@ function returnToLobby(openRegister: boolean): void {
 function respawnMatch(): void {
   if (respawning) return;
   if (lastHooks?.onBeforeRespawn?.()) return;
-  if (!lastPayload) {
+  if (localMatch) {
+    // В локальном режиме респавним игрока в тот же уже развитый живой мир.
+    localMatch.respawn();
+    return;
+  }
+  if (!lastPayload || lastPayload.mode !== "online") {
     void startMatch(undefined, lastHooks);
     return;
   }
@@ -245,7 +275,13 @@ function respawnMatch(): void {
   void joinGame(prev.isGuest ? prev.nickname : undefined)
     .then((join) =>
       startMatch(
-        { wsUrl: join.ws_url, joinToken: join.join_token, nickname: prev.nickname, isGuest: prev.isGuest },
+        {
+          mode: "online",
+          wsUrl: join.ws_url,
+          joinToken: join.join_token,
+          nickname: prev.nickname,
+          isGuest: prev.isGuest,
+        },
         lastHooks,
       ),
     )

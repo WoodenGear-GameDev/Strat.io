@@ -3,6 +3,7 @@ members = [
     "crates/stratio-types",
     "crates/stratio-core",
     "crates/stratio-protocol",
+    "crates/stratio-room",
     "crates/stratio-game",
     "crates/stratio-meta",
     "crates/stratio-wasm",

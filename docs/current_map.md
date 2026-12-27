@@ -21,7 +21,8 @@
 | `balance/{world,buildings,economy}.toml` | 3 кольца, щиты, гравитация, телепорт, обзор, 6 модулей × 3 ур., экономика. |
 | `balance/{drones,combat,pve,ai}.toml` | 3 типа дронов, кольца, 3 режима Турели, бой, награды, Аттракторы, боты и директор. |
 | `crates/stratio-types/src/lib.rs` | Общие `serde`-типы без `Net*` и конвертеров (`AxialCoord`, `Rhombus`, `SlotId`, `BuildingKind`, `DroneKind`, `DroneRole`, `TurretMode`, `WeaponType`, `RewardKind`, `OrderTarget`). |
-| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 12`, `ClientMsg`/`ServerMsg` (`ServerMetrics` в `Pong`, `BaseOrder` с `seq`), `WorldSnapshot` (`base_target`), `join_token`. |
+| `crates/stratio-protocol/src/{lib,messages,snapshot,token}.rs` | `PROTOCOL_VERSION = 14`, `ClientMsg`/`ServerMsg` (`ServerMetrics` в `Pong`, `BaseOrder` с `seq`), `WorldSnapshot` (`base_target`), `join_token`. |
+| `crates/stratio-room/src/{lib,visibility}.rs` | Общая комната без сети (`RoomCore`, `visibility`, `RoomSave`), переиспользуемая `stratio-game` и `stratio-wasm`. |
 | `crates/stratio-core/src/{lib,types,arena,economy,vision,spatial,collisions}.rs` | Чистое ядро (0-cycle DAG): ID/координаты, кольца, `EconomyState`, туман, `SpatialGrid`, единые коллизии. |
 | `crates/stratio-core/src/{command,tick}.rs` | Единая точка `apply_command`/`apply_room_action` (с Anti-MapHack) и оркестратор тика `20` Гц. |
 | `crates/stratio-core/src/config.rs` | `BalanceConfig::embedded()` — вшивает и парсит все 7 `balance/*.toml`. |
@@ -36,14 +37,14 @@
 | `crates/stratio-core/src/pve/{mod,attractor,crystal,rewards}.rs` | Аттракторы с HP/телеграфом, золотые кристаллы, общие награды `75% / 25%`. |
 | `crates/stratio-core/src/ai/{mod,director}.rs` | `AiState`, `collect_ai_commands` и директор заполнения комнаты (`35` участников). |
 | `crates/stratio-core/src/ai/pvp_bot/{mod,memory,perception,power,budget,repair,barracks,placement,builder,missions,target_select,turrets,positioning,mobility}.rs` | PvP-боты: память, `BotView`, сила, бюджет, ремонт, Казармы, стройка, миссии, выбор цели + BFS, Турели, позиция, навигатор. |
-| `crates/stratio-game/src/{main,outbound,ws,loop_20hz,visibility}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц, туман войны, `GameOver`. |
+| `crates/stratio-game/src/{main,outbound,ws,loop_20hz}.rs` | Игровая нода Axum/Tokio: `join_token`, буфер команд до Фазы 1, `20` Гц поверх `stratio-room`, `GameOver`. |
 | `crates/stratio-meta/src/{main,db,auth,matchmaking}.rs` | Мета-сервер Axum/Tokio: SQLite `WAL`, `Argon2id` + cookie, `heartbeat` + `join_token` из `stratio-protocol`. |
-| `crates/stratio-wasm/src/{lib,state,net,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp`, двухслойный предикт (`ServerTruth` + `PredictedState` + `pending`), `tsify-next`, `Camera`. |
+| `crates/stratio-wasm/src/{lib,state,net,local_match,camera,hud_view,arena_view}.rs`, `views/{mod,dto,buildings}.rs` | WASM `ClientApp` + `LocalMatch` (оффлайн-мир `stratio-room`), двухслойный предикт, `tsify-next`, `Camera`. |
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
 | `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |
 | `client/{package.json,tsconfig.json,vite.config.ts,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `vite-plugin-pwa`, `typescript`), манифест + `version.json`, DOM-HUD. |
-| `client/src/{main.ts,game.ts,pwa.ts,sw.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard,debug_overlay}.ts}` | Старт WASM/PixiJS, PWA-автообновление (`sw.ts` + `version.json`), WS, стили B.1, `HudBridge` (`120` мс), DOM-HUD и `?dbg=1`. |
+| `client/src/{main.ts,game.ts,pwa.ts,sw.ts,storage/local_world.ts,transport/{ws,local}.ts,styles/hud.css,hud/*}` | Старт WASM/PixiJS, PWA (`sw.ts`), локальный мир (IndexedDB), WS/local транспорт, `HudBridge` (`120` мс), DOM-HUD и `?dbg=1`. |
 | `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,primitives}.ts` | Арена, 6 зданий, 3 дрона, FX + Аттракторы, туман, read-only миникарта, общие примитивы. |
 
 ## Текущий статус

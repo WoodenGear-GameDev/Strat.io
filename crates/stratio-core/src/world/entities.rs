@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::arena;
 use crate::config::{AttractorConfig, BalanceConfig};
 use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRef, WeaponType};
@@ -11,7 +13,7 @@ use stratio_types::{BuildingKind, DroneKind, OrderTarget, SlotId, StaticTargetRe
 // ─── Движение базы ────────────────────────────────────────────────────────────
 
 /// Конечный автомат движения и фокуса базы (исключает конфликт во время зарядки телепорта).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum BaseMotion {
     Idle,
     Order {
@@ -45,7 +47,7 @@ impl BaseMotion {
 // ─── Дроны и отряд ────────────────────────────────────────────────────────────
 
 /// Явный конечный автомат поведения дрона (2 роли: гарнизон базы или активный отряд).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DroneState {
     /// Гарнизон — патрулирует по окружности Вельцля своей базы и защищает её только от вражеских дронов.
     Garrison,
@@ -60,7 +62,7 @@ impl DroneState {
 }
 
 /// Приказ отряда владельца (`OrderTarget` + кэшированные последние координаты цели `last_x, last_y`).
-#[derive(Clone, Copy, PartialEq, Default)]
+#[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum SquadOrder {
     #[default]
     None,
@@ -129,7 +131,7 @@ impl SquadOrder {
 }
 
 /// Один живой дрон на арене.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Drone {
     pub id: u32,
     pub owner_id: u32,
@@ -146,7 +148,7 @@ pub struct Drone {
 }
 
 /// Данные отряда уровня одного игрока (хранятся прямо в `PlayerBase`).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct SquadState {
     pub order: SquadOrder,
     pub auto_reinforce: bool,
@@ -162,6 +164,7 @@ impl Default for SquadState {
 }
 
 /// Хранилище дронов комнаты (`WorldState.drones`).
+#[derive(Serialize, Deserialize)]
 pub struct DronesState {
     pub items: Vec<Drone>,
     pub(crate) next_id: u32,
@@ -265,7 +268,7 @@ pub struct RedFogSpot {
 }
 
 /// Конечный автомат щита базы (исключает «вечный» иммунитет к давлению колец).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum BaseShield {
     None,
     /// Спавн-щит (`18` с при входе в комнату).
@@ -302,6 +305,7 @@ impl BaseShield {
 }
 
 /// Боевые данные одного игрока (хранятся прямо в `PlayerBase`).
+#[derive(Serialize, Deserialize)]
 pub struct PlayerCombat {
     pub shield: BaseShield,
     pub last_attacked_sec: f32,
@@ -360,6 +364,7 @@ impl CombatState {
 // ─── PvE-Аттракторы ───────────────────────────────────────────────────────────
 
 /// Разрушаемая PvE-структура с собственным запасом HP и 20-секундным телеграфом появления.
+#[derive(Serialize, Deserialize)]
 pub struct Attractor {
     pub id: u32,
     /// Индекс кольца: `1` = Кольцо 2, `2` = Кольцо 3 (в Кольце 1 Аттракторов нет).
@@ -403,6 +408,7 @@ impl Attractor {
 }
 
 /// Хранилище и раздельные по кольцам (`[Кольцо 2, Кольцо 3]`) таймеры спавна PvE-Аттракторов (`WorldState.attractors`).
+#[derive(Serialize, Deserialize)]
 pub struct AttractorState {
     pub items: Vec<Attractor>,
     pub(crate) next_id: u32,
@@ -423,7 +429,7 @@ impl AttractorState {
 // ─── Энергетические кристаллы ─────────────────────────────────────────────────
 
 /// Разрушаемый золотой кристалл (мелкий или редкий большой), дающий Энергию добившему.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Crystal {
     pub id: u32,
     pub x: f32,
@@ -455,6 +461,7 @@ impl Crystal {
 }
 
 /// Хранилище и таймер респавна кристаллов комнаты (`WorldState.crystals`).
+#[derive(Serialize, Deserialize)]
 pub struct CrystalState {
     pub items: Vec<Crystal>,
     pub(crate) next_id: u32,
