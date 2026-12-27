@@ -94,19 +94,15 @@ jobs:
             install -m 0755 /opt/stratio/staging/bin/meta-server /opt/stratio/bin/meta-server.new
             mv -f /opt/stratio/bin/meta-server.new /opt/stratio/bin/meta-server
 
-            mkdir -p /opt/stratio/client
-            chmod 0755 /opt/stratio /opt/stratio/client
-            rm -rf /opt/stratio/client/dist.new /opt/stratio/client/dist.old
-            cp -r /opt/stratio/staging/client/dist /opt/stratio/client/dist.new
-            # Явно выдаём 0755 на каталоги и 0644 на файлы, чтобы nginx (www-data) всегда мог читать dist/.
-            chmod -R u=rwX,go=rX /opt/stratio/client/dist.new
-            test -f /opt/stratio/client/dist.new/index.html
-            test -f /opt/stratio/client/dist.new/sw.js
-            if [ -d /opt/stratio/client/dist ]; then
-              mv /opt/stratio/client/dist /opt/stratio/client/dist.old
-            fi
-            mv /opt/stratio/client/dist.new /opt/stratio/client/dist
-            rm -rf /opt/stratio/client/dist.old /opt/stratio/staging
+            mkdir -p /opt/stratio/client/dist
+            chmod 0755 /opt/stratio /opt/stratio/client /opt/stratio/client/dist
+            chmod -R u=rwX,go=rX /opt/stratio/staging/client/dist
+            test -f /opt/stratio/staging/client/dist/index.html
+            test -f /opt/stratio/staging/client/dist/sw.js
+            # Обновляем содержимое на месте: нельзя переименовывать саму папку dist —
+            # она смонтирована bind-mount'ом в Docker-контейнер remnawave-nginx.
+            rsync -a --delete-after /opt/stratio/staging/client/dist/ /opt/stratio/client/dist/
+            rm -rf /opt/stratio/staging
 
             systemctl restart stratio-meta stratio-game
             sleep 2
