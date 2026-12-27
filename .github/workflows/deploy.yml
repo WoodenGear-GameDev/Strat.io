@@ -86,7 +86,7 @@ jobs:
             set -euo pipefail
             rm -rf /opt/stratio/staging
             mkdir -p /opt/stratio/staging /opt/stratio/bin /opt/stratio/client
-            tar -xzf /tmp/stratio-bundle.tar.gz -C /opt/stratio/staging
+            tar --no-same-owner -xzf /tmp/stratio-bundle.tar.gz -C /opt/stratio/staging
             rm -f /tmp/stratio-bundle.tar.gz
 
             install -m 0755 /opt/stratio/staging/bin/game-node /opt/stratio/bin/game-node.new
@@ -95,8 +95,13 @@ jobs:
             mv -f /opt/stratio/bin/meta-server.new /opt/stratio/bin/meta-server
 
             mkdir -p /opt/stratio/client
+            chmod 0755 /opt/stratio /opt/stratio/client
             rm -rf /opt/stratio/client/dist.new /opt/stratio/client/dist.old
             cp -r /opt/stratio/staging/client/dist /opt/stratio/client/dist.new
+            # Явно выдаём 0755 на каталоги и 0644 на файлы, чтобы nginx (www-data) всегда мог читать dist/.
+            chmod -R u=rwX,go=rX /opt/stratio/client/dist.new
+            test -f /opt/stratio/client/dist.new/index.html
+            test -f /opt/stratio/client/dist.new/sw.js
             if [ -d /opt/stratio/client/dist ]; then
               mv /opt/stratio/client/dist /opt/stratio/client/dist.old
             fi
