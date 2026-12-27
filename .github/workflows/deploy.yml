@@ -100,7 +100,7 @@ jobs:
             test -f /opt/stratio/staging/client/dist/index.html
             test -f /opt/stratio/staging/client/dist/sw.js
             # Обновляем содержимое на месте: нельзя переименовывать саму папку dist —
-            # она смонтирована bind-mount'ом в Docker-контейнер remnawave-nginx.
+            # она смонтирована через bind-mount в Docker-контейнер remnawave-nginx.
             rsync -a --delete-after /opt/stratio/staging/client/dist/ /opt/stratio/client/dist/
             rm -rf /opt/stratio/staging
 
