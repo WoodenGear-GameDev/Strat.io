@@ -18,6 +18,10 @@ const HUD_SYNC_INTERVAL_MS = 120;
 export interface MatchLifecycleHooks {
   onReady?: () => void;
   onReturnToLobby?: (openRegister: boolean) => void;
+  /** Возвращает `true`, если инициирована перезагрузка для применения обновления PWA. */
+  onBeforeRespawn?: () => boolean;
+  /** Вызывается при `ErrorCode::ProtocolMismatch` для принудительного обновления клиента. */
+  onProtocolMismatch?: () => void;
 }
 
 interface GameRuntime {
@@ -95,6 +99,9 @@ export async function startMatch(
             settled = true;
             reject(new Error(reason || "Не удалось подключиться к игровой ноде"));
           }
+        },
+        onProtocolMismatch() {
+          hooks?.onProtocolMismatch?.();
         },
         ...(rt.debugOverlay
           ? {
@@ -228,6 +235,7 @@ function returnToLobby(openRegister: boolean): void {
 
 function respawnMatch(): void {
   if (respawning) return;
+  if (lastHooks?.onBeforeRespawn?.()) return;
   if (!lastPayload) {
     void startMatch(undefined, lastHooks);
     return;

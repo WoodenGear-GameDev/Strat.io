@@ -42,8 +42,8 @@
 | `crates/stratio-wasm/src/{tools,tactics,smoothing}.rs` | `InteractionMode`, тактика, 60 FPS сглаживание (предвычисленные `mid_x/mid_y`, `dir_rad`). |
 | `crates/stratio-wasm/src/input/{mod,gesture,controls}.rs` | `GestureTracker` (клик/пан/кисть/пинч), единый `controls.rs` (дабл-тапы + хоткеи). |
 | `crates/stratio-sim/src/{main,metrics,report,profiler,jsonl}.rs` | Headless-симулятор: CLI, оверлей `balance/*.toml`, batch, `p50/p90`, `--compare`, `--profile`, `--jsonl`. |
-| `client/{package.json,tsconfig.json,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `typescript`), `wasm-pkg/stratio_wasm.d.ts`, DOM-HUD. |
-| `client/src/{main.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard,debug_overlay}.ts}` | Старт WASM/PixiJS, WS, стили B.1, `HudBridge` (`120` мс + мгновенный sync), DOM-HUD и скрытый оверлей `?dbg=1`. |
+| `client/{package.json,tsconfig.json,vite.config.ts,index.html}` | Сборка клиента (`pixi.js` v8, `vite`, `vite-plugin-pwa`, `typescript`), манифест + `version.json`, DOM-HUD. |
+| `client/src/{main.ts,game.ts,pwa.ts,sw.ts,transport/ws.ts,styles/hud.css,hud/{bridge,index,stats,toolbar,tactical_bar,selection,leaderboard,debug_overlay}.ts}` | Старт WASM/PixiJS, PWA-автообновление (`sw.ts` + `version.json`), WS, стили B.1, `HudBridge` (`120` мс), DOM-HUD и `?dbg=1`. |
 | `client/src/renderer/{stage,buildings,drones,fx,fog,minimap,palette,primitives}.ts` | Арена, 6 зданий, 3 дрона, FX + Аттракторы, туман, read-only миникарта, общие примитивы. |
 
 ## Текущий статус

@@ -94,10 +94,14 @@ jobs:
             install -m 0755 /opt/stratio/staging/bin/meta-server /opt/stratio/bin/meta-server.new
             mv -f /opt/stratio/bin/meta-server.new /opt/stratio/bin/meta-server
 
-            mkdir -p /opt/stratio/client/dist
-            find /opt/stratio/client/dist -mindepth 1 -delete
-            cp -r /opt/stratio/staging/client/dist/. /opt/stratio/client/dist/
-            rm -rf /opt/stratio/staging
+            mkdir -p /opt/stratio/client
+            rm -rf /opt/stratio/client/dist.new /opt/stratio/client/dist.old
+            cp -r /opt/stratio/staging/client/dist /opt/stratio/client/dist.new
+            if [ -d /opt/stratio/client/dist ]; then
+              mv /opt/stratio/client/dist /opt/stratio/client/dist.old
+            fi
+            mv /opt/stratio/client/dist.new /opt/stratio/client/dist
+            rm -rf /opt/stratio/client/dist.old /opt/stratio/staging
 
             systemctl restart stratio-meta stratio-game
             sleep 2

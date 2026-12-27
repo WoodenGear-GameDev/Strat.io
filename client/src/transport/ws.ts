@@ -21,6 +21,7 @@ export interface SocketCallbacks {
   onStatus(text: string | null): void;
   onTitle(title: string): void;
   onDisconnect(wasReady: boolean, reason?: string): void;
+  onProtocolMismatch?: () => void;
   onDebugPacket?: (bytesLen: number, changed: boolean, bufferedAmount: number, nowMs: number) => void;
   onDebugOutgoing?: (bufferedAmount: number, nowMs: number) => void;
 }
@@ -90,6 +91,11 @@ export function connectGameSocket(
       lastError = err;
       console.warn("[stratio-ws]", err);
       callbacks.onTitle(`Stratio | ${err}`);
+      if (err.includes("ProtocolMismatch")) {
+        lastError = "Доступна новая версия игры — загружаем обновление...";
+        callbacks.onStatus(lastError);
+        callbacks.onProtocolMismatch?.();
+      }
     } else {
       const rtt = engine.rtt_ms();
       if (rtt >= 0) {
