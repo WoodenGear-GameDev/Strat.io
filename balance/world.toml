@@ -19,9 +19,11 @@ hq_upgrade_shield_sec = 15.0
 max_base_speed = 155.0
 zone_repulsion_strength = 120.0
 
-# Гиперпрыжок на общей с Движками массе базы: `round(total_mass * teleport_mass_cost + dist * teleport_dist_factor)`.
-teleport_mass_cost = 7.5
-teleport_dist_factor = 0.05
+# Гиперпрыжок на общей с Движками массе базы:
+# `round(total_mass^teleport_mass_exp * teleport_mass_cost + dist * teleport_dist_factor)`.
+teleport_mass_cost = 2.0
+teleport_mass_exp = 1.45
+teleport_dist_factor = 0.03
 teleport_charge_sec = 1.05
 
 # Обзор базы, Узлов и бонус Турелей (docs/network_and_meta.md §3).

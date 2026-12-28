@@ -69,7 +69,7 @@ pub(crate) fn start_teleport(
 }
 
 /// Вычисляет стоимость Гиперпрыжка в Энергии на единой с Движками физической массе базы:
-/// `round(total_mass * teleport_mass_cost + dist * teleport_dist_factor)`.
+/// `round(total_mass^teleport_mass_exp * teleport_mass_cost + dist * teleport_dist_factor)`.
 pub fn teleport_cost(
     grid_data: &BaseGrid,
     from_x: f32,
@@ -78,10 +78,10 @@ pub fn teleport_cost(
     to_y: f32,
     balance: &BalanceConfig,
 ) -> f32 {
-    let mass = building::total_mass(grid_data, balance);
+    let mass = building::total_mass(grid_data, balance).max(0.0);
     let dist = (to_x - from_x).hypot(to_y - from_y);
     let w = &balance.world;
-    (mass * w.teleport_mass_cost + dist * w.teleport_dist_factor).round()
+    (mass.powf(w.teleport_mass_exp) * w.teleport_mass_cost + dist * w.teleport_dist_factor).round()
 }
 
 /// Проверяет, допустим ли Гиперпрыжок в точку `(to_x, to_y)`:

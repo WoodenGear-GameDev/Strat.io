@@ -63,6 +63,7 @@ pub struct WorldConfig {
     pub max_base_speed: f32,
     pub zone_repulsion_strength: f32,
     pub teleport_mass_cost: f32,
+    pub teleport_mass_exp: f32,
     pub teleport_dist_factor: f32,
     pub teleport_charge_sec: f32,
     pub node_vision_extra: f32,
